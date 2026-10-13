@@ -1,0 +1,29 @@
+# Personal data never lives in this repository.
+#
+# data/ is a separate, PRIVATE git repository nested inside this working tree
+# (see DATA_ARCHITECTURE.md §4-5). Ignoring the whole directory is the first
+# line of defence against committing personal financial data to a repository
+# that is meant to be public. Do not add exceptions to this rule.
+data/
+
+# Derived data (T3) is a disposable build artifact. If a build ever writes into
+# the tree rather than under data/, keep it out of git here too.
+derived/
+*.duckdb
+*.duckdb-wal
+*.parquet
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

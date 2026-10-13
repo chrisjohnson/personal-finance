@@ -1,0 +1,136 @@
+# AGENTS.md — working in this repository
+
+`DATA_ARCHITECTURE.md` is the specification and the source of truth. Read it
+before making substantive changes. This file is the short list of rules that
+bite hardest, not a substitute for it. When this file and the specification
+disagree, the specification wins and this file is a bug.
+
+## What this repository is
+
+The **public** code and documentation repository: software, schemas,
+non-personal reference material, synthetic tests. It is currently private on its
+host and is held to the public standard regardless, so that nothing needs
+scrubbing later.
+
+The household's data lives in `data/`, which is gitignored here and is its own
+separate **private** repository. The private repository never gets a remote on
+any third-party host — if it has one at all, it is a bare repo on the household
+NAS. Never push data anywhere else.
+
+## Rule 1 — no personal data, ever
+
+Nothing personal may enter this repository, in **any** file: code, comments,
+tests, fixtures, commit messages, PR/issue text, example output, or docs.
+Specifically excluded:
+
+- institution account numbers, **including last-four digits**
+- names of the household's employers, payees, or institutions where the name
+  would reveal a relationship
+- categorization rules and pay-stub label maps (they embed payee and employer
+  names)
+- dates such as the marriage date
+- amounts
+
+Full account numbers and SSNs exist only in `raw/` and are never transcribed
+into extractions, the registry, configuration, the ledger, the tax record, or
+derived data. Other tiers identify accounts by slug and last four, and people
+as `self` or `spouse`.
+
+**Test fixtures are synthetic.** They may imitate real formats. They must never
+be produced by redacting real documents — redaction is error-prone, and a
+missed field is permanent history in a public repo.
+
+**Format-specific logic is allowed.** A parser for a particular bank's CSV
+layout is fine: a format is not personal data. The *mapping* from that
+institution to this household's accounts is private configuration.
+
+Watch for this when porting material from the predecessor local-only
+repository: its `finance/docs/` references are good design input but contain
+real account numbers and client identifiers. Rewrite them against the public
+standard; do not copy them in.
+
+Before any commit, confirm nothing above is present. The `.gitignore` rule for
+`data/` is the only automated guard until the pre-commit leak check described
+in §5.2 is built.
+
+## Rule 2 — tier discipline
+
+- **Never modify, rename, or delete anything in `raw/`.** New files enter only
+  through registration from `inbox/`, with a complete registry record: a clear
+  `description` and enough `retrieval` detail to obtain the document again.
+- **Generated output is regenerated, never hand-edited.** Every judgment —
+  a category, a transfer match, an ownership classification, an ignored record
+  — is expressed as a rule or override in `config/` so regeneration reproduces
+  it. `ledger/generated/` is machine-owned; `ledger/manual/` is for entries
+  with no automatable source, each carrying `fidelity: "manual"`.
+- **Extraction carries no judgment.** Transcribe what a document says in the
+  document's own terms. No categorizing, no account selection, no reconciling
+  in T1. Preserve raw descriptions verbatim; normalized forms go alongside,
+  never in place.
+- **Never estimate silently.** Record the gap in configuration and mark
+  affected entries with the correct fidelity (`itemized`, `net-only`,
+  `synthetic`, `estimated`, `manual`).
+- **Amounts are exact decimals.** No floating-point arithmetic anywhere amounts
+  are stored or computed.
+- **Importers are single-sided.** Each importer knows only its own account;
+  household transfers and payroll route through clearing accounts so each side
+  can be imported independently and matched later.
+
+## Rule 3 — provenance is not optional
+
+The chain is always ledger or tax entry → `source-doc` → registry record →
+`path` → raw file. Every generated transaction carries `import-id` and
+`source-doc`. Documents are referenced by **document identifier**
+(`d-` + first 16 hex of the file's SHA-256), never by file path — the ledger
+must validate on a machine with no raw files present. A number without
+provenance is a defect.
+
+## Rule 4 — say which view of the truth an answer uses
+
+The ledger is what *happened*. Filed returns are what was *reported*. IRS
+transcripts are what the IRS has *on record*. These are never merged, and they
+differ in explainable ways. State which view an answer comes from, and for
+years with amended returns say whether the original or the current filing is
+used.
+
+Surface fidelity caveats whenever they affect an answer. The standing one:
+`spouse`'s income comes from deposits and W-2s rather than pay stubs, so it
+reflects Medicare wages rather than true gross pay, its deductions are not
+itemized, and in a year whose W-2 has not arrived it exists only as "net pay
+received to date" from the payroll clearing balance. A large or negative
+unitemized residual means missing or misattributed data, not a real expense.
+
+Present ownership tracing with the allocation method named, and never as a
+legal determination of marital versus separate property.
+
+Do not copy sensitive identifiers into chat output, notes, or derived data.
+
+## Rule 5 — check the invariants
+
+§13 of the specification lists them. Ingestion must not report success with any
+of them violated unless the violation is explicitly acknowledged in
+configuration. The ones most often broken in practice: regenerating
+`ledger/generated/` from unchanged inputs must produce no diff; every balance
+assertion passes on a machine with no raw files; clearing accounts net to zero
+or are reported as unmatched; no full account number or SSN appears outside
+`raw/`.
+
+## Rule 6 — portability
+
+Resolve every path relative to the repository root, never the working
+directory, and locate the data root through configuration (default `data/`).
+Code must be runnable against synthetic fixtures with no data present, and
+nothing may depend on where the repository is cloned.
+
+## When the specification does not cover something
+
+Stop and ask, or propose an amendment to `DATA_ARCHITECTURE.md` in the same
+change. Do not invent a convention. If an implementation must deviate from the
+document, update the document in the same commit so the two never disagree.
+
+## Commit conventions
+
+Code changes go to this repository and never touch `data/`. Changes to the
+private data repository — each ingestion run, configuration change, or manual
+ledger edit — are committed there separately, with a message explaining the
+decision. Commit messages here must satisfy Rule 1 like any other file.
