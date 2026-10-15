@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chrisjohnson/personal-finance/schemas/config-rules.schema.json",
+  "title": "Categorization and transfer rules",
+  "description": "Configuration for data/config/rules/rules.yaml (\u00a79.12). Rules choose the counterparty account for a transaction and mark household transfers. This file is private: a rule set encodes where a household's money goes, which is exactly the judgment Rule 1 keeps out of the public repository. The schema is public because a format is not a household's data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "rules": {
+      "type": "array",
+      "description": "Categorization rules. First match wins in file order; specificity does not reorder them.",
+      "items": {
+        "$ref": "#/$defs/categorizationRule"
+      }
+    },
+    "transfers": {
+      "type": "array",
+      "description": "Rules identifying a movement to another household account, which posts against the transfers clearing account (\u00a79.6) rather than an income or expense account.",
+      "items": {
+        "$ref": "#/$defs/transferRule"
+      }
+    }
+  },
+  "$defs": {
+    "match": {
+      "type": "object",
+      "description": "All conditions must hold. An unrecognized key is rejected rather than ignored: a silently dropped condition widens the rule without saying so.",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "type": "string",
+          "description": "Account slug from config/accounts.yaml."
+        },
+        "institution": {
+          "type": "string"
+        },
+        "doc-type": {
+          "type": "string"
+        },
+        "description-regex": {
+          "type": "string",
+          "description": "Searches raw-description, case-insensitive."
+        },
+        "description-contains": {
+          "$ref": "#/$defs/stringOrList"
+        },
+        "merchant-contains": {
+          "$ref": "#/$defs/stringOrList"
+        },
+        "website-contains": {
+          "$ref": "#/$defs/stringOrList"
+        },
+        "category-level-1": {
+          "type": "string"
+        },
+        "category-level-2": {
+          "type": "string"
+        },
+        "direction": {
+          "enum": [
+            "inflow",
+            "outflow"
+          ],
+          "description": "Evaluated against the accounting-signed amount, so it means the same thing regardless of how the source signs its numbers."
+        },
+        "amount-is": {
+          "$ref": "#/$defs/amount",
+          "description": "Compared against the magnitude of the amount, not its sign \u2014 `direction` is the condition for sign. A rule author writing \"between 10 and 20\" means size."
+        },
+        "amount-between": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/amount"
+            },
+            {
+              "$ref": "#/$defs/amount"
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Compared against the magnitude of the amount, not its sign \u2014 `direction` is the condition for sign. A rule author writing \"between 10 and 20\" means size."
+        },
+        "amount-under": {
+          "$ref": "#/$defs/amount",
+          "description": "Compared against the magnitude of the amount, not its sign \u2014 `direction` is the condition for sign. A rule author writing \"between 10 and 20\" means size."
+        },
+        "amount-over": {
+          "$ref": "#/$defs/amount",
+          "description": "Compared against the magnitude of the amount, not its sign \u2014 `direction` is the condition for sign. A rule author writing \"between 10 and 20\" means size."
+        },
+        "currency": {
+          "type": "string"
+        },
+        "payment-channel": {
+          "type": "string"
+        },
+        "trade-kind": {
+          "type": "string",
+          "description": "The semantic kind from reference/plaid-investment-kinds.yaml."
+        },
+        "liability-type": {
+          "type": "string"
+        }
+      }
+    },
+    "categorizationRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "match",
+        "into"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reported in the ledger's classified-by metadata and in generation reports, so a misfiring rule can be named."
+        },
+        "match": {
+          "$ref": "#/$defs/match"
+        },
+        "into": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Za-z0-9-]*(?::[A-Z][A-Za-z0-9-]*)+$",
+          "description": "Ledger account name."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "transferRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "match",
+        "transfer"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "match": {
+          "$ref": "#/$defs/match"
+        },
+        "transfer": {
+          "type": "string",
+          "description": "The other household account's slug."
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "stringOrList": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "amount": {
+      "type": [
+        "string",
+        "number"
+      ],
+      "description": "Decimals are strings in configuration too, so a value cannot arrive pre-rounded by a JSON parser."
+    }
+  }
+}

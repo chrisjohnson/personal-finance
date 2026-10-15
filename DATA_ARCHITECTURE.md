@@ -440,6 +440,58 @@ Each account has a coverage start date (the earliest date for which registered d
 
 The counterparty account for ordinary income and spending is chosen by rules in `config/rules/`, matched against T1 fields (raw description, amount, account). Transactions no rule matches go to `Expenses:Uncategorized` or the corresponding uncategorized income account. Corrections to individual transactions are expressed as overrides keyed by `import-id` in `config/overrides/`. An agent may propose categories, but a proposal only takes effect once recorded as a rule or override, so that regeneration reproduces it.
 
+**The rule file format.** The section originally named rules without defining them, which left the first implementation free to invent a convention; the format is now specified here and implemented in `src/personal_finance/rules.py`.
+
+`config/rules/rules.yaml` holds two ordered lists. `rules:` choose a counterparty account; `transfers:` mark a movement to another household account, which posts against `Assets:Clearing:Transfers` per §9.6.
+
+```yaml
+version: 1
+rules:
+  - id: groceries                # required: names the rule in reports and logs
+    match:                       # at least one condition; all must hold
+      account: example-checking  # account slug
+      description-contains: CORNER GROCERY
+    into: "Expenses:Food:Groceries"
+    tags: [reimbursable]         # optional, from the tag vocabulary
+transfers:
+  - id: to-savings
+    match: {account: example-checking, description-contains: TRANSFER TO SAVINGS}
+    transfer: example-savings    # the other household account's slug
+```
+
+Matchable fields: `account`, `institution`, `doc-type`, `description-regex`,
+`description-contains`, `merchant-contains`, `website-contains`,
+`category-level-1`, `category-level-2`, `direction` (`inflow`/`outflow`),
+`amount-is`, `amount-between`, `amount-under`, `amount-over`, `currency`,
+`payment-channel`, `trade-kind`, `liability-type`. The amount conditions compare
+**magnitude**, not sign: `direction` is the condition for sign, and a rule reading
+"between 10 and 20" means size. Making every amount test carry a sign would mean
+a rule for spending and a rule for refunds that neither author expects.
+
+Three rules govern how they are read:
+
+- **First match wins, in file order.** Precedence by specificity is more elegant and worse in practice: it makes a rule's effect depend on the entire set of other rules, so adding one can silently change what another matches. Order is visible in the file.
+- **An unknown match field is a hard error.** A condition the implementation does not recognize would be silently ignored, making the rule match far more than its author intended.
+- **An unmatched transaction is not an error.** It goes to the uncategorized account and is reported. Refusing to generate would mean a household could not see their ledger until every merchant in existence had a rule.
+
+`config/overrides/overrides.yaml` holds per-record corrections keyed by
+`import-id`, and takes precedence over every rule. An override may redirect a
+record (`into:`) or suppress it entirely (`ignore: true` with a `reason:`) —
+suppression is how a household says "this row is real but has no ledger
+consequence" without editing generated output.
+
+```yaml
+version: 1
+overrides:
+  - import-id: "example-checking:txn-odd"
+    into: "Expenses:Gifts:Charitable"
+    reason: one-off donation the merchant name does not reveal
+```
+
+Every generated entry records how its counterparty was chosen, in
+`classified-by`, so a reader can tell a decision from a default without
+re-running the matcher.
+
 ---
 
 ## 10. Tier 2-T: The tax record
@@ -492,7 +544,7 @@ Personal configuration, in `data/config/`, is where all human judgment about the
 
 `employers.yaml` records each employer's slug, which person it employs, the date ranges for which pay stubs are available, and the per-employer mapping from printed pay stub labels to ledger accounts. Payroll providers rename line items over time, so the label map accumulates every label variant seen.
 
-`rules/` holds categorization rules and transfer matching rules. `overrides/` holds per-record corrections keyed by `import-id`, including instructions to ignore a record (with a reason).
+`rules/` holds categorization rules and transfer matching rules; `overrides/` holds per-record corrections keyed by `import-id`, including instructions to ignore a record (with a reason). Both formats are specified in §9.12.
 
 ---
 
@@ -599,3 +651,29 @@ What a household that needs tracing would have to restore: §9.9's classificatio
 Rewritten as identification followed by finalization. Phase one moves the file to `raw/_inbox/<doc-id>.<ext>` — a name derived only from content — and writes a record whose judgment fields are explicit markers. Phase two, which refuses to run while any marker remains, computes the §6.5 name, moves the file, and logs the move in `history` under the allowance §6.4 already grants to `path`. §6.5 now names the staging location.
 
 The practical reason is the same one behind every other "gaps are explicit" rule in this document: an unattended pass over a few hundred downloaded statements should be safe, and it is only safe if the files it cannot yet classify stay visibly unclassified rather than being filed under a confident-looking guess.
+
+### 2026-10-15 — the rule and override file format is specified
+
+§9.12 said categorization came from rules in `config/rules/` and corrections
+came from overrides in `config/overrides/`, and then stopped. That is not a
+specification: it names a mechanism with no syntax, so the first implementation
+to need one would have to invent it and the document would immediately disagree
+with the code.
+
+The format is now written into §9.12 and implemented in
+`src/personal_finance/rules.py`, with schemas at `schemas/config-rules.schema.json`
+and `schemas/config-overrides.schema.json`.
+
+Two choices are worth recording because they are not the obvious ones. First
+match wins in file order rather than most specific match: specificity precedence
+reads better and makes every rule's behavior depend on the whole set, so adding
+a rule can silently change what an unrelated one matches. And an unknown match
+field is a hard error rather than ignored, because an ignored condition widens a
+rule quietly — the transactions it then swallows look categorized and are not.
+
+Generation also now opens accounts that a rule names but `config/accounts.yaml`
+does not declare, into `ledger/generated/openings/`. The name still comes from
+configuration, so nothing is invented, but the alternative was refusing to
+generate a ledger until a household had transcribed every expense account by
+hand. The report says which accounts were auto-opened so the tree stays
+something one can decide to make explicit.

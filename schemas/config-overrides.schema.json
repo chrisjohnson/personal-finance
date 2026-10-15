@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chrisjohnson/personal-finance/schemas/config-overrides.schema.json",
+  "title": "Per-record overrides",
+  "description": "Configuration for data/config/overrides/overrides.yaml (§9.12). A correction to one specific extracted record, keyed by import-id, so regeneration reproduces it instead of erasing a hand edit. Private like all configuration: it names this household's transactions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "version": { "const": 1 },
+    "overrides": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["import-id"],
+        "oneOf": [
+          { "required": ["into"] },
+          { "required": ["transfer"] },
+          { "required": ["ignore", "reason"] }
+        ],
+        "properties": {
+          "import-id": {
+            "type": "string",
+            "minLength": 3,
+            "description": "The T1 record-id, exactly as it appears in the extraction. An override that matches nothing is inert, which is why `pf check` reports unmatched overrides."
+          },
+          "into": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9-]*(?::[A-Z][A-Za-z0-9-]*)+$" },
+          "transfer": { "type": "string" },
+          "ignore": { "const": true, "description": "The record is real but has no ledger consequence. Suppression rather than deletion: the raw document still says what it says." },
+          "reason": { "type": "string", "minLength": 1, "description": "Required when ignoring. An unexplained suppression is indistinguishable from a mistake." },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

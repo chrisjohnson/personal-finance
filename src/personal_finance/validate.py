@@ -25,6 +25,8 @@ SCHEMAS = {
     "config-accounts": "accounts.yaml",
     "config-employers": "employers.yaml",
     "config-plaid": "plaid.yaml",
+    "config-rules": "rules/rules.yaml",
+    "config-overrides": "overrides/overrides.yaml",
     "tax-record": "tax record",
 }
 
@@ -116,6 +118,8 @@ def schema_for_path(roots: Roots, path: Path) -> str | None:
             "accounts.yaml": "config-accounts",
             "employers.yaml": "config-employers",
             "plaid.yaml": "config-plaid",
+            "rules/rules.yaml": "config-rules",
+            "overrides/overrides.yaml": "config-overrides",
         }.get(str(rel))
     if parts[0] == "tax":
         return "tax-record"

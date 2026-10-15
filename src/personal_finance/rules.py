@@ -110,19 +110,24 @@ class Rule:
                 return False
             if want == "outflow" and not (amount < 0):
                 return False
+        # Amount conditions compare magnitude. A rule author writing
+        # "between 10 and 20" means size, and sign has its own condition in
+        # `direction` — making every amount test carry a sign would mean a rule
+        # for spending and a rule for refunds that never fire in the way their
+        # authors expect.
+        value = abs(_amount_of(record))
         if (exact := m.get("amount-is")) is not None:
-            if _amount_of(record) != Decimal(str(exact)):
+            if value != abs(Decimal(str(exact))):
                 return False
         if (between := m.get("amount-between")):
-            low, high = Decimal(str(between[0])), Decimal(str(between[1]))
-            value = _amount_of(record)
+            low, high = abs(Decimal(str(between[0]))), abs(Decimal(str(between[1])))
             if not (low <= value <= high):
                 return False
         if (under := m.get("amount-under")) is not None:
-            if not (_amount_of(record) < Decimal(str(under))):
+            if not (value < abs(Decimal(str(under)))):
                 return False
         if (over := m.get("amount-over")) is not None:
-            if not (_amount_of(record) > Decimal(str(over))):
+            if not (value > abs(Decimal(str(over)))):
                 return False
 
         if (channel := m.get("payment-channel")):
