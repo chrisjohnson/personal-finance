@@ -14,7 +14,9 @@ The system holds the complete financial record of a married household of two peo
 
 The initial focus is transaction history and balances for bank accounts, credit accounts, brokerage accounts, and retirement accounts, along with payroll detail and the historical tax record. The design anticipates later growth into physical assets (real estate, vehicles), purchase history, and valuation histories, and those areas are described here so that early decisions do not foreclose them.
 
-Two cross-cutting requirements shape the whole design. First, assets must be traceable as **marital or separate (non-marital)** property, including accounts that existed before the marriage and later received marital contributions. Second, the **tax record** (what was reported to taxing authorities, including amended returns) must be kept distinct from, and cross-referenceable against, the record of what actually happened.
+One cross-cutting requirement shapes the whole design: the **tax record** (what was reported to taxing authorities, including amended returns) must be kept distinct from, and cross-referenceable against, the record of what actually happened.
+
+The household consists of two people, and an account or a transaction records *which* of them holds it, because tax documents, payroll, and per-person tax attributes are individual. The system does not classify property as marital or separate, and does not trace the character of contributions; see §9.9.
 
 ---
 
@@ -24,7 +26,7 @@ Two cross-cutting requirements shape the whole design. First, assets must be tra
 
 **Every fact is traceable.** Any number in the ledger or tax record can be followed to a registered source document and, where possible, a specific record within it. The chain is always: ledger or tax entry → document registry → raw file. A number without provenance is a defect.
 
-**Faithfulness and judgment live in different tiers.** Transcribing what a document says (extraction) is kept separate from interpreting it (choosing accounts, categories, ownership character). This makes it possible to verify ingestion against the institution's own data independently of any accounting decisions.
+**Faithfulness and judgment live in different tiers.** Transcribing what a document says (extraction) is kept separate from interpreting it (choosing accounts and categories). This makes it possible to verify ingestion against the institution's own data independently of any accounting decisions.
 
 **There are three views of the truth, and they are never merged.** The ledger records what *happened*. The filed returns record what was *reported*. IRS transcripts record what the IRS has *on record*. They are expected to differ in explainable ways, and those differences are themselves useful information.
 
@@ -137,7 +139,7 @@ The tooling resolves every path relative to the repository root, not the current
 
 ### 5.2 The public repository
 
-The public repository holds everything that is useful without the household's data: software, documentation, schemas, non-personal reference material, and tests. It must contain **no personal financial data of any kind**, including in code comments, test fixtures, commit messages, issue text, or example output. In particular it must not contain institution account numbers or last-four digits, names of the household's employers, payees, or institutions where they would reveal the household's relationships, categorization rules or pay stub label maps (which embed payee and employer names), dates such as the marriage date, or amounts.
+The public repository holds everything that is useful without the household's data: software, documentation, schemas, non-personal reference material, and tests. It must contain **no personal financial data of any kind**, including in code comments, test fixtures, commit messages, issue text, or example output. In particular it must not contain institution account numbers or last-four digits, names of the household's employers, payees, or institutions where they would reveal the household's relationships, categorization rules or pay stub label maps (which embed payee and employer names), personal dates such as the date a household was formed, or amounts.
 
 Software may contain logic specific to an institution's or payroll provider's *file format* (for example, a parser for a particular bank's CSV layout), since a format is not personal data. The *mapping* from that institution to the household's accounts lives in private configuration.
 
@@ -235,7 +237,7 @@ Because an aggregator's payload is a *transmission* rather than a printed statem
 
 ### Purpose
 
-T1 is a faithful transcription of each registered document into structured data. It exists so that ingestion can be verified against the institution's own numbers before any accounting judgment is applied. Extraction does not categorize, choose ledger accounts, determine marital character, or reconcile anything. It records what the document says, in the document's own terms, minus full account numbers and SSNs (§5.6).
+T1 is a faithful transcription of each registered document into structured data. It exists so that ingestion can be verified against the institution's own numbers before any accounting judgment is applied. Extraction does not categorize, choose ledger accounts, or reconcile anything. It records what the document says, in the document's own terms, minus full account numbers and SSNs (§5.6).
 
 ### Structure
 
@@ -267,7 +269,7 @@ The ledger must validate whether or not raw files are present on the machine. It
 
 `ledger/generated/` is produced entirely by ingestion from T1, the registry, and configuration. It is never hand-edited; any correction (a recategorization, a fix to a mismatched transfer, an ignored duplicate) is expressed as a rule or override in `config/` so that regeneration reproduces it.
 
-`ledger/accounts.beancount` is **generated**, not curated, even though it sits outside `ledger/generated/`. `config/accounts.yaml` is the single source of truth for the account tree: every `open` directive, its `owner` and `ownership` metadata, its opening date, and its commodity declarations are derived from that file, and the copy in `ledger/` exists only so that Beancount can read the ledger without loading configuration. Hand-editing it is a defect; regeneration overwrites the edit. It lives beside `main.beancount` rather than under `generated/` purely because it is stable enough to read comfortably.
+`ledger/accounts.beancount` is **generated**, not curated, even though it sits outside `ledger/generated/`. `config/accounts.yaml` is the single source of truth for the account tree: every `open` directive, its `owner` metadata, its opening date, and its commodity declarations are derived from that file, and the copy in `ledger/` exists only so that Beancount can read the ledger without loading configuration. Hand-editing it is a defect; regeneration overwrites the edit. It lives beside `main.beancount` rather than under `generated/` purely because it is stable enough to read comfortably.
 
 `ledger/manual/` holds entries that have no automatable source: opening balances at the start of each account's coverage, physical asset purchases and valuations, and rare one-off adjustments. Every manual entry carries `fidelity: "manual"` and, where a supporting document exists, a `source-doc` reference.
 
@@ -306,7 +308,7 @@ Expenses:Uncategorized                             awaiting a rule
 Equity:Opening-Balances
 ```
 
-Ownership and marital character are **not** encoded in account names (see §9.9). Institution and account components use the same slugs as `config/accounts.yaml`, in the capitalized form Beancount requires.
+Which person holds an account is recorded as metadata, not encoded in account names (see §9.9). Institution and account components use the same slugs as `config/accounts.yaml`, in the capitalized form Beancount requires.
 
 ### 9.4 Dates
 
@@ -326,7 +328,6 @@ Three Beancount mechanisms annotate entries, each with a distinct purpose.
 | `txn-date` | transaction | Original transaction date when it differs from the posted date. |
 | `tax-doc` | transaction | Tax record identifier of a related tax document or filing (see §10). |
 | `derived-from` | transaction | For synthetic entries, the identifier(s) of the data used to construct them. |
-| `character` | posting | `separate` or `marital`, on inflows to mixed accounts (see §9.9). |
 | `owner` | transaction | `self`, `spouse`, or `joint`, when it differs from the account's owner. |
 | `ytd-<item>` | transaction | Year-to-date figures from a pay stub, e.g. `ytd-gross`, `ytd-fed-withholding`. |
 | `price-source` | price | Where a valuation came from: `statement`, `market`, `appraisal`, `assessment`, `estimate`. |
@@ -403,27 +404,19 @@ Balance assertions on a parent account include its subaccounts, so a single stat
 
 A waiver is a statement about verification, not about the data's usefulness: transactions on a waived account are still imported, still carry provenance, and still net against clearing accounts. What is lost is the independent check that the transaction stream is *complete*, which is precisely what a balance assertion catches. The derived data-quality table (§12) must therefore report every waived account alongside accounts whose assertions pass or fail, and no output may describe a waived account as reconciled. If a statement later becomes available for a waived account, the waiver is removed in configuration and the assertion is generated like any other.
 
-A balance assertion is also recorded for every account that existed on the **marriage date** (recorded in `config/household.yaml`). Because statements rarely end exactly on that date, the marriage-date balance is anchored by the statements bracketing it, and the supporting document identifiers are listed in the account's registry entry. This snapshot is the most important single data point for marital tracing.
-
 ### 9.8 Investments
 
 Securities are declared as Beancount commodities with metadata for name, security type, and asset class. Purchases are recorded as lots with cost basis and acquisition date. Each account's booking method (how lots are relieved on sale) is configured to match the method the institution actually uses, so ledger cost basis agrees with institution-reported basis. Reinvested dividends are recorded as income plus a purchase. Realized gains post to `Income:Invest:Gains`; their short-term and long-term character, and wash-sale adjustments, are taken from the 1099-B in the tax record, which is authoritative for tax purposes.
 
-Lots acquired before the marriage date carry the lot label `"premarital"` in their cost specification, e.g. `20 VTI {150.00 USD, "premarital"}`, so that premarital holdings remain identifiable through later sales and reorganizations.
-
 Security prices are generated as `price` directives from statement holdings (`price-source: "statement"`) and optionally from market data (`price-source: "market"`), stored under `ledger/generated/prices/`.
 
-### 9.9 Ownership and marital character
+### 9.9 Ownership
 
-Ownership facts are recorded as metadata, not account names, because legal characterization can change over time and renaming accounts would rewrite history.
+Every account belongs to one of the household's people, or to them jointly, and that fact is recorded as metadata rather than encoded in the account name: an account's ownership can change over time, and renaming it would rewrite history.
 
-Every account's `open` directive carries `owner` (`self`, `spouse`, or `joint`) and `ownership` (`separate`, `marital`, or `mixed`), mirroring `config/accounts.yaml`.
+Every account's `open` directive carries `owner` (`self`, `spouse`, or `joint`), mirroring `config/accounts.yaml`. A transaction may carry its own `owner` when it differs from the account's — a payment made from a joint account by one person, for example.
 
-For accounts that are entirely separate or entirely marital, the account-level `ownership` value is sufficient.
-
-For **mixed** accounts, such as accounts opened before the marriage that later received marital contributions, the ledger records the facts needed for tracing without itself deciding how appreciation is allocated. Those facts are: the marriage-date balance assertion (§9.7); the `"premarital"` lot label on investment lots acquired before the marriage (§9.8); and `character` metadata on every inflow posting after the marriage date (contributions, deposits, rollovers, principal payments on a mixed property's loan) indicating whether the money came from separate or marital funds. Postings without explicit `character` default to `marital` if dated on or after the marriage date and `separate` if before.
-
-How growth, income, and commingling are allocated between separate and marital portions depends on legal rules and judgment, so that allocation is performed only in the derived tier (§12) under an explicitly named method. The system records facts to support tracing; it does not make legal determinations, and no output should be presented as one.
+The system records **who holds an account**, which is an observable fact, and does not classify property as marital or separate, trace the character of contributions, or allocate appreciation between portions of an account. Those are legal determinations that depend on jurisdiction and judgment; a household that needs them must decide them outside this system, from the dated facts the ledger does record.
 
 ### 9.10 Physical assets and purchases
 
@@ -483,9 +476,9 @@ Tax payments, estimated payments, and refunds are ledger transactions linked to 
 
 Personal configuration, in `data/config/`, is where all human judgment about the household's data lives. It is versioned in the private repository, and commit messages for configuration changes should explain the decision. Non-personal reference material (vocabularies, the tax concept map, account naming conventions) lives in `reference/`, tracked by the public repository.
 
-`household.yaml` records the two people (`self`, `spouse`), the marriage date, filing status by year, and any other household facts that affect interpretation.
+`household.yaml` records the two people (`self`, `spouse`), filing status by year, and any other household facts that affect interpretation.
 
-`accounts.yaml` is the account registry. Each entry records the account's slug, ledger account name, institution, type, last four digits, owner, ownership (`separate`, `marital`, `mixed`), tax treatment (`taxable`, `pretax`, `roth`, `hsa`, `none`), opened and closed dates, coverage start date, known gaps, the booking method for investment accounts, whether balance assertions are `asserted` or `waived` with the reason for a waiver (§9.7), and for accounts that existed at the marriage date, the document identifiers of the statements anchoring the marriage-date balance.
+`accounts.yaml` is the account registry. Each entry records the account's slug, ledger account name, institution, type, last four digits, owner (`self`, `spouse`, or `joint`), tax treatment (`taxable`, `pretax`, `roth`, `hsa`, `none`), opened and closed dates, coverage start date, known gaps, the booking method for investment accounts, and whether balance assertions are `asserted` or `waived` with the reason for a waiver (§9.7).
 
 `plaid.yaml` maps aggregator identifiers to this household's account slugs: each item (one linked institution) records its item identifier and institution, and each of its accounts records the aggregator's own account identifier alongside the local `accounts.yaml` slug it corresponds to. Aggregator identifiers are relationship-revealing and so are private configuration like everything else here, but they are **not** credentials: API keys, secrets, and access tokens live outside both repositories and are never stored in `data/config/`, because the private repository's history is meant to be readable and diffable, and a token in git history is a token to rotate. The tooling reads credentials from the environment or from a file outside the repository tree, and nothing in this system writes them into a versioned file.
 
@@ -507,15 +500,13 @@ The derived tier is expected to provide at least the following. Additional table
 
 **Documents.** The registry as a table, one row per document, including whether its raw file is present and verified on the current machine, with join keys to every ledger entry and tax record element that cites it. This is the table through which analysis moves from a ledger entry to its source file.
 
-**Balances and valuation.** Daily balances for every account and commodity in units and at cost; daily market valuations using the most recent price on or before each date, with the age of the price used; and a net worth series broken down by owner, ownership character, asset class, tax treatment, and institution.
+**Balances and valuation.** Daily balances for every account and commodity in units and at cost; daily market valuations using the most recent price on or before each date, with the age of the price used; and a net worth series broken down by owner, asset class, tax treatment, and institution.
 
 **Holdings.** Current and historical lot-level holdings with acquisition date, cost, label, and unrealized gain.
 
 **Flows.** Monthly cash flow by category; per-account investment flows separating contributions, withdrawals, income, realized gains, and market change.
 
 **Payroll.** Annual payroll per employer and person: gross (or Medicare wages, for synthetic years), each tax, each deduction category, net, and the fidelity of the year's data.
-
-**Ownership tracing.** Separate and marital portions of each mixed account over time, computed under one or more explicitly named allocation methods, with the method name stored alongside every figure.
 
 **Tax.** Flattened form fields for every filing version; concept values per year per filing version (via the tax concept map), with a view of current filings; and the IRS transcript figures in the same shape.
 
@@ -551,8 +542,6 @@ State which view of the truth an answer comes from: what happened (ledger), what
 
 Surface fidelity caveats whenever they affect an answer. In particular, `spouse`'s income is recorded from deposits and W-2s rather than pay stubs, so it reflects Medicare wages rather than true gross pay, its deductions are not itemized, and in years whose W-2 has not arrived it exists only as net pay received.
 
-Present ownership tracing results with the allocation method used, and never as a legal determination of what is marital or separate property.
-
 Do not copy sensitive identifiers into chat output, notes, or derived data.
 
 ---
@@ -560,13 +549,10 @@ Do not copy sensitive identifiers into chat output, notes, or derived data.
 ## 15. Glossary
 
 **Clearing account:** an asset account holding money in transit between two independently imported documents; it should net to zero when both are ingested.
-**Character:** whether a specific inflow is from separate or marital funds.
 **Document identifier:** `d-` plus the first 16 hex characters of a raw file's SHA-256 hash; the only way the system refers to a source document.
 **Document registry:** the versioned catalog of every raw file, recording identity, provenance, location, and history.
 **Fidelity:** how completely a ledger entry reflects the underlying reality (§9.5).
 **Import-id:** the T1 record identifier(s) a ledger entry was generated from.
-**Mixed account:** an account containing both separate and marital property.
-**Ownership:** an account's overall classification as separate, marital, or mixed.
 **Registration:** bringing a file from the inbox into `raw/` and creating its registry record.
 **Synthetic entry:** a ledger entry constructed by rule from other data rather than transcribed from a document.
 **Tax record identifier:** the identifier of a logical tax document or filing, distinct from the document identifier of the file it was transcribed from.
@@ -587,3 +573,13 @@ Made at the same time as the first implementation scaffold (`src/`, `schemas/`, 
 - **§9.7, §13 — per-account balance-assertion waiver.** Aggregator payloads carry no period-end balance, so an account fed only that way cannot produce the assertion §13 demanded of every account. Added an explicit, per-account waiver with a required reason, scoped the invariant to it, and required the data-quality table to report waived accounts so the loss of verification stays visible.
 
 Deliberately **not** changed: the operating currency remains USD (§9.1), and the household remains two people, `self` and `spouse` (§1). Reusing this repository for a different currency or household shape means amending those sections first.
+
+### 2026-10-15 — marital property removed from scope
+
+The original specification named marital-versus-separate tracing as one of two cross-cutting requirements, and built three mechanisms for it: a balance assertion anchored on the marriage date (§9.7), `"premarital"` lot labels (§9.8), and a `character` marker on inflows with a default that inferred it from the date (§9.9). All three are removed, along with the `ownership` classification, the §12 tracing table, and the household's marriage date.
+
+The reason is that the ledger's job is to record what happened, and the character of a contribution is a legal conclusion rather than an observation. The §9.9 default in particular — an unmarked post-marriage inflow is presumed marital — put a presumption into generated output, which is the same failure §2 forbids for amounts: nothing may be inferred silently. Removing the layer means the ledger is purely financial, and reasoning about a period of life becomes a dated query against facts that are all still recorded.
+
+What is preserved: acquisition dates on lots, dated balance assertions on every account, and `owner` on accounts and transactions. The two-person household remains, because tax documents, payroll routing, and per-person attributes such as HSA limits are individual — that is identity, not marital status.
+
+What a household that needs tracing would have to restore: §9.9's classification and its §11 configuration fields, the marriage-date assertion in §9.7, the lot label in §9.8, and an allocation method for the §12 table. The dated facts are in the ledger either way, so the restoration is additive and does not require re-ingesting anything, provided the raw statements that bracket the date were kept.
