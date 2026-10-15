@@ -248,7 +248,7 @@ def itx(txid="it-1", tx_type="buy", subtype="buy", **extra):
         "name": "BUY VTI",
         "quantity": 10,
         "price": 250.0,
-        "amount": -2500.0,
+        "amount": 2500.0,
         "fees": 0.0,
         "type": tx_type,
         "subtype": subtype,
@@ -277,8 +277,10 @@ def test_buy_is_classified_as_purchase(ready):
     trade = next(r for r in doc["records"] if r["type"] == "trade")
     assert trade["kind"] == "purchase"
     assert trade["source-type"] == "buy/buy"
-    assert trade["amount"] == "-2500.00"
-    assert trade["amount-accounting"] == "2500.00"
+    # Plaid: "Positive values when cash is debited, e.g. purchases of stock."
+    # A purchase takes cash out of the account, so the accounting sign is negative.
+    assert trade["amount"] == "2500.00"
+    assert trade["amount-accounting"] == "-2500.00"
 
 
 def test_dividend_under_fee_type_is_still_income(ready):

@@ -1,0 +1,615 @@
+"""T1 + configuration -> the generated ledger (§9).
+
+Everything written here is derived output: regenerated, never hand-edited
+(Rule 2). A correction belongs in `config/rules/` or `config/overrides/` so that
+regeneration reproduces it rather than erasing it.
+
+Three constraints shape the whole module.
+
+**Provenance on every entry.** Each generated transaction carries `import-id` and
+`source-doc` (§9.5). An entry that cannot say which record produced it is a
+defect, so generation refuses to emit one.
+
+**The ledger must validate with no raw files present** (§9.1). Document
+references are therefore `custom` directives carrying a document identifier, not
+Beancount `document` directives pointing at paths.
+
+**Byte-determinism** (§13). No timestamps, no wall clock, no set iteration
+without sorting. Regenerating from unchanged inputs must produce no diff, which
+is what makes the ledger reviewable in git.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Iterable
+
+from .config import Config, load as load_config
+from .paths import Roots
+from .registry import load_registry
+from .rules import Rules, categorize
+from .vocab import slug_to_component
+
+GENERATED_NOTE = """\
+;;; {title}
+;;;
+;;; GENERATED FILE — do not edit by hand (§9.2).
+;;; Produced by `scripts/pf generate` from data/extracted/ and data/config/.
+;;; A correction belongs in config/rules/ or config/overrides/, or it will be
+;;; erased on the next regeneration.
+"""
+
+#: Kinds the trade generator knows how to book. Anything else is reported as
+#: skipped rather than guessed at — an unbooked trade is a visible gap, a wrongly
+#: booked one is a wrong cost basis years later.
+BOOKABLE_KINDS = {
+    "purchase", "sale", "income-dividend", "income-interest",
+    "income-capital-gain", "contribution", "withdrawal", "distribution",
+    "expense", "tax", "sweep-in", "sweep-out", "basis-reduction",
+}
+
+CASH = "USD"
+
+
+class GenerationError(RuntimeError):
+    """Generation cannot proceed, rather than producing a plausible ledger."""
+
+
+@dataclass
+class Report:
+    transactions: int = 0
+    assertions: int = 0
+    documents: int = 0
+    opened: int = 0
+    #: import-id -> why it did not become an entry.
+    skipped: dict[str, str] = field(default_factory=dict)
+    #: accounts a rule referenced that config does not declare.
+    auto_opened: list[str] = field(default_factory=list)
+    uncategorized: list[str] = field(default_factory=list)
+
+    def render(self) -> str:
+        lines = [
+            f"transactions: {self.transactions}",
+            f"balance assertions: {self.assertions}",
+            f"document references: {self.documents}",
+        ]
+        if self.auto_opened:
+            lines.append(
+                f"accounts opened from rules: {len(self.auto_opened)} "
+                "(declare them in config/accounts.yaml to make the tree explicit)"
+            )
+        if self.uncategorized:
+            lines.append(
+                f"unmatched by any rule: {len(self.uncategorized)} "
+                "— add rules in config/rules/rules.yaml (§9.12)"
+            )
+        if self.skipped:
+            lines.append(f"skipped: {len(self.skipped)}")
+        return "\n".join("  " + line for line in lines)
+
+
+# --- inputs --------------------------------------------------------------------
+
+
+def load_extractions(roots: Roots) -> list[tuple[dict, dict]]:
+    """Every (registry record, extraction document) pair available.
+
+    A registered document with no extraction file is not an error here — it is
+    normal for a register-only PDF before its extractor exists — but the caller
+    can see the gap by comparing against the registry.
+    """
+    pairs: list[tuple[dict, dict]] = []
+    import json
+
+    for path in sorted((roots.extracted).rglob("*.json")):
+        if path.name.startswith("_"):
+            continue
+        document = json.loads(path.read_text(encoding="utf-8"))
+        doc_id = document.get("header", {}).get("doc-id")
+        record = _record_by_doc_id(roots, doc_id)
+        if record is None:
+            raise GenerationError(
+                f"{roots.relative(path)}: extraction for {doc_id!r} which is not in "
+                "the registry. Provenance is broken at the first link (§3)."
+            )
+        pairs.append((record, document))
+    return pairs
+
+
+_record_cache: dict[tuple[str, float], dict[str, dict]] = {}
+
+
+def _record_by_doc_id(roots: Roots, doc_id: str | None) -> dict | None:
+    key = (str(roots.data), 0.0)
+    cache = _record_cache.setdefault(key, {})
+    if not cache:
+        for record in load_registry(roots).values():
+            cache[record.get("doc-id")] = record
+    return cache.get(doc_id)
+
+
+def clear_caches() -> None:
+    """Test hook: the registry cache is keyed by data root, not by content."""
+    _record_cache.clear()
+
+
+# --- account naming --------------------------------------------------------------
+
+
+class AccountMap:
+    """slug -> ledger account name, plus the accounts generation had to open."""
+
+    def __init__(self, config: Config):
+        from .ledger import ledger_account_for
+        from .vocab import account_type_prefixes
+
+        self._prefixes = account_type_prefixes(config.roots)
+        self._by_slug: dict[str, dict] = {}
+        self._names: dict[str, str] = {}
+        self._declared: set[str] = set()
+        for entry in config.accounts:
+            slug = entry.get("slug")
+            if not slug:
+                continue
+            self._by_slug[slug] = entry
+            name = ledger_account_for(entry, self._prefixes)
+            self._names[slug] = name
+            self._declared.add(name)
+
+    def name_for(self, slug: str) -> str:
+        if slug not in self._names:
+            raise GenerationError(
+                f"extraction references account slug {slug!r}, which is not in "
+                "config/accounts.yaml. An entry posted to an account nobody named "
+                "is a silent orphan (§11)."
+            )
+        return self._names[slug]
+
+    def entry_for(self, slug: str) -> dict:
+        return self._by_slug[slug]
+
+    def is_declared(self, name: str) -> bool:
+        return name in self._declared
+
+    def declare(self, name: str) -> None:
+        self._declared.add(name)
+
+    @property
+    def slugs(self):
+        return set(self._names)
+
+
+# --- formatting --------------------------------------------------------------------
+
+
+def _d(value) -> str:
+    return f"{Decimal(str(value)):.2f}"
+
+
+def _q(value) -> str:
+    """A security quantity. Shares are fractional and a rounded quantity is a
+    wrong position, so this keeps six places where money keeps two."""
+    return f"{Decimal(str(value)):.6f}".rstrip("0").rstrip(".") or "0"
+
+
+def _meta(pairs: Iterable[tuple[str, str | None]], indent: str = "  ") -> list[str]:
+    lines = []
+    for key, value in pairs:
+        if value is None or value == "":
+            continue
+        text = str(value).replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f"{indent}{key}: \"{text}\"")
+    return lines
+
+
+def _payee(document: dict, record: dict) -> str:
+    for key in ("normalized-description", "raw-description", "name"):
+        value = record.get(key)
+        if value:
+            return str(value).replace('"', "'").strip()
+    return str(document.get("header", {}).get("doc-type") or "imported")
+
+
+# --- transactions --------------------------------------------------------------------
+
+
+def generate_transactions(
+    roots: Roots, config: Config, rules: Rules, accounts: AccountMap,
+    extractions: list[tuple[dict, dict]], report: Report,
+) -> dict[str, str]:
+    """One file per account-year under `generated/transactions/`."""
+    # security_id -> ticker, gathered from every security record in T1.
+    tickers: dict[str, str] = {}
+    for _, document in extractions:
+        for record in document.get("records") or []:
+            if record.get("type") == "security" and record.get("security-id"):
+                ticker = record.get("ticker-symbol") or record["security-id"]
+                tickers[record["security-id"]] = str(ticker).upper()
+
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for registry_record, document in extractions:
+        doc_id = document["header"]["doc-id"]
+        institution = registry_record.get("institution")
+        for record in document.get("records") or []:
+            kind = record.get("type")
+            if kind == "transaction-row":
+                lines = _transaction_entry(
+                    record, doc_id, document, rules, accounts, institution, report
+                )
+                if lines:
+                    slug = record["account-slug"]
+                    buckets[f"{slug}-{record['date'][:4]}.beancount"].extend(lines)
+                    buckets[f"{slug}-{record['date'][:4]}.beancount"].append("")
+                    report.transactions += 1
+            elif kind == "trade":
+                lines = _trade_entry(
+                    record, doc_id, document, accounts, report, tickers
+                )
+                if lines:
+                    slug = record["account-slug"]
+                    buckets[f"{slug}-{record['date'][:4]}.beancount"].extend(lines)
+                    buckets[f"{slug}-{record['date'][:4]}.beancount"].append("")
+                    report.transactions += 1
+
+    files: dict[str, str] = {}
+    for name in sorted(buckets):
+        body = "\n".join(buckets[name]).rstrip() + "\n"
+        files[f"transactions/{name}"] = (
+            GENERATED_NOTE.format(title=f"Generated transactions — {name}") + "\n" + body
+        )
+    return files
+
+
+def _transaction_entry(record, doc_id, document, rules, accounts, institution, report):
+    if record.get("pending"):
+        # §9.4: pending is never ingested. Recorded in T1, absent here, and the
+        # header warning on the extraction is what says so out loud.
+        report.skipped[record["record-id"]] = "pending (§9.4)"
+        return None
+
+    amount = Decimal(str(record.get("amount-accounting") or record.get("amount") or "0"))
+    if amount == 0:
+        report.skipped[record["record-id"]] = "zero amount"
+        return None
+    slug = record["account-slug"]
+    account = accounts.name_for(slug)
+    counterparty, how, rule = categorize(
+        rules, record, account_slug=slug, institution=institution
+    )
+    if how == "ignored":
+        report.skipped[record["record-id"]] = "ignored by override"
+        return None
+    if how == "uncategorized":
+        report.uncategorized.append(record["record-id"])
+    if not accounts.is_declared(counterparty):
+        accounts.declare(counterparty)
+        report.auto_opened.append(counterparty)
+
+    tags = list((rule.tags if rule else []))
+    payee = _payee(document, record)
+    lines = [f"{record['date']} * \"{payee}\""]
+    if tags:
+        lines[0] += " " + " ".join(f"#{t.lstrip('#')}" for t in tags)
+    lines.extend(_meta([
+        ("import-id", record["record-id"]),
+        ("source-doc", doc_id),
+        ("fidelity", "itemized"),
+        ("txn-date", record.get("transaction-date")),
+        ("merchant", record.get("merchant-name")),
+        ("category", (record.get("category") or {}).get("level-2")),
+        ("classified-by", how if how != "rule" else (rule.id if rule else "rule")),
+    ]))
+    lines.append(f"  {account}  {_d(amount)} {CASH}")
+    lines.append(f"  {counterparty}")
+    return lines
+
+
+def _trade_entry(record, doc_id, document, accounts, report, tickers):
+    """Book one investment transaction.
+
+    Cash and position legs both live in the investment account, which is how
+    Beancount models a brokerage: the account holds a cash balance and lots.
+    Gains are left to the booking method to compute from the lots, so the
+    generator never invents a cost basis (§9.8).
+    """
+    kind = record.get("kind")
+    import_id = record["record-id"]
+    if record.get("needs-review") or kind in (None, "ambiguous", "ignore"):
+        report.skipped[import_id] = f"kind {kind!r} cannot be booked without a decision"
+        return None
+    if kind not in BOOKABLE_KINDS:
+        report.skipped[import_id] = f"kind {kind!r} has no booking rule yet"
+        return None
+
+    slug = record["account-slug"]
+    account = accounts.name_for(slug)
+    amount = Decimal(str(record.get("amount-accounting") or "0"))
+    quantity = Decimal(str(record.get("quantity"))) if record.get("quantity") else None
+    price = Decimal(str(record.get("price"))) if record.get("price") else None
+    ticker = tickers.get(str(record.get("security-id"))) if record.get("security-id") else None
+
+    lines = [f"{record['date']} * \"{_payee(document, record)}\""]
+    lines.extend(_meta([
+        ("import-id", import_id),
+        ("source-doc", doc_id),
+        ("fidelity", "itemized"),
+        ("trade-kind", kind),
+    ]))
+
+    if kind == "purchase":
+        if not (ticker and quantity):
+            report.skipped[import_id] = "purchase without a quantity or ticker"
+            return None
+        cost = f" {{{_d(abs(amount) / quantity)} {CASH}}}"
+        lines.append(f"  {account}  {_q(quantity)} {ticker}{cost}")
+        lines.append(f"  {account}  {_d(amount)} {CASH}")
+        return lines
+
+    if kind == "sale":
+        if not (ticker and quantity):
+            report.skipped[import_id] = "sale without a quantity or ticker"
+            return None
+        lines.append(f"  {account}  {_q(quantity)} {ticker}")
+        lines.append(f"  {account}  {_d(amount)} {CASH}")
+        lines.append("  Income:Invest:Gains")
+        accounts.declare("Income:Invest:Gains")
+        report.auto_opened.append("Income:Invest:Gains")
+        return lines
+
+    if kind in ("income-dividend", "income-interest", "income-capital-gain"):
+        bucket = {
+            "income-dividend": "Income:Invest:Dividends:Ordinary",
+            "income-interest": "Income:Invest:Interest",
+            "income-capital-gain": "Income:Invest:Gains",
+        }[kind]
+        if record.get("tax-character") == "qualified":
+            bucket = "Income:Invest:Dividends:Qualified"
+        if quantity and ticker:
+            # Reinvested: income and a purchase in the same account, no cash
+            # leaving it (§9.8). Both legs or the totals will not agree.
+            lines.append(f"  {account}  {_q(quantity)} {ticker}")
+            lines.append(f"  {bucket}")
+            accounts.declare(bucket)
+            report.auto_opened.append(bucket)
+            return lines
+        if not accounts.is_declared(bucket):
+            accounts.declare(bucket)
+            report.auto_opened.append(bucket)
+        lines.append(f"  {account}  {_d(amount)} {CASH}")
+        lines.append(f"  {bucket}")
+        return lines
+
+    if kind in ("contribution", "withdrawal", "distribution"):
+        target = ("Assets:Clearing:Transfers" if kind == "contribution"
+                  else "Assets:Clearing:Transfers")
+        if not accounts.is_declared(target):
+            accounts.declare(target)
+            report.auto_opened.append(target)
+        lines.append(f"  {account}  {_d(amount)} {CASH}")
+        lines.append(f"  {target}")
+        return lines
+
+    if kind in ("expense", "tax", "basis-reduction"):
+        target = "Expenses:Investment:Fees" if kind == "expense" else (
+            "Expenses:Taxes:Withheld" if kind == "tax" else "Income:Invest:ReturnOfPrincipal")
+        if not accounts.is_declared(target):
+            accounts.declare(target)
+            report.auto_opened.append(target)
+        lines.append(f"  {account}  {_d(amount)} {CASH}")
+        lines.append(f"  {target}")
+        return lines
+
+    if kind in ("sweep-in", "sweep-out"):
+        # An internal movement that must net to zero inside the account. Both
+        # legs are cash-valued at 1.00 because a money-market position is cash
+        # at par; anything else would manufacture a gain on a transfer.
+        position = ticker or "MMF"
+        signed = quantity if quantity is not None else abs(amount)
+        if kind == "sweep-in":
+            lines.append(f"  {account}  {_q(signed)} {position} {{1.00 {CASH}}}")
+            lines.append(f"  {account}  {_d(-signed)} {CASH}")
+        else:
+            lines.append(f"  {account}  {_q(-abs(signed))} {position}")
+            lines.append(f"  {account}  {_d(abs(amount) or abs(signed))} {CASH}")
+        return lines
+
+    report.skipped[import_id] = f"kind {kind!r} fell through"
+    return None
+
+
+# --- balance assertions (§9.7) -------------------------------------------------------
+
+
+def next_day(text: str) -> str:
+    return (date.fromisoformat(text) + timedelta(days=1)).isoformat()
+
+
+def generate_balance_assertions(
+    roots: Roots, config: Config, accounts: AccountMap,
+    extractions: list[tuple[dict, dict]], report: Report,
+) -> dict[str, str]:
+    """Statement closing balances become assertions at D+1.
+
+    Beancount checks an assertion at the *start* of the named day, so a balance
+    as of D must be asserted on D+1 or it fights the day's own postings.
+    """
+    waived = {
+        slug for slug, entry in (
+            (a.get("slug"), a) for a in config.accounts
+        ) if entry.get("balance-assertions") == "waived"
+    }
+    lines_by_year: dict[str, list[str]] = defaultdict(list)
+    for registry_record, document in extractions:
+        doc_id = document["header"]["doc-id"]
+        for record in document.get("records") or []:
+            if record.get("type") != "statement-summary":
+                continue
+            slug = record.get("account-slug")
+            as_of = record.get("as-of") or record.get("period-end")
+            balance = record.get("closing-balance")
+            if not (slug and as_of):
+                report.skipped[f"{doc_id}:assertion"] = "statement summary missing account or date"
+                continue
+            if slug in waived:
+                # The waiver is a deliberate, enumerable decision (§9.7), so
+                # honoring it is not a silent skip.
+                report.skipped[slug] = "balance assertions waived in config"
+                continue
+            account = accounts.name_for(slug)
+            body = _meta([
+                ("source-doc", doc_id),
+                ("fidelity", "itemized"),
+                ("note", record.get("note")),
+            ])
+            lines_by_year[as_of[:4]].append(f"{next_day(as_of)} balance {account}  {_d(balance)} {CASH}")
+            lines_by_year[as_of[:4]].extend(body)
+            lines_by_year[as_of[:4]].append("")
+            report.assertions += 1
+
+    files: dict[str, str] = {}
+    for year in sorted(lines_by_year):
+        files[f"balances/{year}.beancount"] = (
+            GENERATED_NOTE.format(title=f"Balance assertions — {year}") + "\n"
+            + "\n".join(lines_by_year[year]).rstrip() + "\n"
+        )
+    return files
+
+
+# --- document references (§9.5) ------------------------------------------------------
+
+
+def generate_document_references(
+    roots: Roots, config: Config, accounts: AccountMap,
+    extractions: list[tuple[dict, dict]], report: Report,
+) -> dict[str, str]:
+    """Account-level `custom` directives listing each account's statements.
+
+    Not Beancount `document` directives: those point at file paths, and the
+    ledger has to validate on a machine with no raw files (§9.1, §9.5).
+    """
+    lines_by_slug: dict[str, list[str]] = defaultdict(list)
+    for registry_record, document in extractions:
+        doc_id = document["header"]["doc-id"]
+        doc_type = document["header"].get("doc-type") or registry_record.get("doc-type")
+        as_of = (registry_record.get("period-end") or registry_record.get("document-date")
+                 or registry_record.get("retrieved"))
+        if not as_of:
+            continue
+        for slug in document["header"].get("accounts") or registry_record.get("accounts") or []:
+            if slug not in accounts.slugs:
+                continue
+            account = accounts.name_for(slug)
+            lines_by_slug[slug].append(
+                f'{as_of} custom "{doc_type}" {account} "{doc_id}"'
+            )
+            lines_by_slug[slug].append(f'  note: "{registry_record.get("description") or ""}"')
+            lines_by_slug[slug].append("")
+            report.documents += 1
+
+    files: dict[str, str] = {}
+    for slug in sorted(lines_by_slug):
+        files[f"documents/{slug}.beancount"] = (
+            GENERATED_NOTE.format(title=f"Document references — {slug}") + "\n"
+            + "\n".join(lines_by_slug[slug]).rstrip() + "\n"
+        )
+    return files
+
+
+# --- accounts opened by rules -------------------------------------------------------------
+
+
+def generate_openings(
+    roots: Roots, config: Config, accounts: AccountMap, earliest: str,
+    report: Report,
+) -> dict[str, str]:
+    """`open` directives for accounts a rule named but config never declared.
+
+    The name still comes from configuration — a rule's `into:` — so this is not
+    an invented convention, but the tree stops being one file's job. Declaring
+    them in `config/accounts.yaml` is what makes the tree explicit; until then
+    the ledger at least validates.
+    """
+    extra = sorted({a for a in report.auto_opened if not _declared_elsewhere(a, roots)})
+    if not extra:
+        return {}
+    lines = [GENERATED_NOTE.format(title="Accounts opened from rules")]
+    lines.append(";;; Each account below was named by a rule in config/rules/ or")
+    lines.append(";;; config/overrides/ but is not declared in config/accounts.yaml.")
+    lines.append("")
+    for name in extra:
+        lines.append(f"{earliest} open {name}")
+    return {"openings/rules.beancount": "\n".join(lines) + "\n"}
+
+
+def _declared_elsewhere(name: str, roots: Roots) -> bool:
+    """True if accounts.beancount already opens this account."""
+    path = roots.ledger / "accounts.beancount"
+    if not path.exists():
+        return False
+    return re.search(rf"^\d{{4}}-\d{{2}}-\d{{2}} open {re.escape(name)}\b",
+                     path.read_text(encoding="utf-8"), re.MULTILINE) is not None
+
+
+# --- the top-level operation ---------------------------------------------------------------
+
+
+def generate(roots: Roots, *, config: Config | None = None, rules: Rules | None = None):
+    """Build every generated ledger file. Returns (files, report)."""
+    config = config or load_config(roots)
+    rules = rules if rules is not None else _load_rules(roots)
+    accounts = AccountMap(config)
+    extractions = load_extractions(roots)
+    report = Report()
+
+    files: dict[str, str] = {}
+    files.update(generate_transactions(roots, config, rules, accounts, extractions, report))
+    files.update(generate_balance_assertions(roots, config, accounts, extractions, report))
+    files.update(generate_document_references(roots, config, accounts, extractions, report))
+    files.update(generate_openings(roots, config, accounts, _earliest_date(extractions, config), report))
+    return files, report
+
+
+def _load_rules(roots: Roots) -> Rules:
+    from .rules import load as load_rules
+    return load_rules(roots)
+
+
+def _earliest_date(extractions, config: Config) -> str:
+    dates = [str(a.get("opened") or a.get("coverage-start")) for a in config.accounts if a.get("slug")]
+    dates = [d for d in dates if re.match(r"^\d{4}-\d{2}-\d{2}$", d or "")]
+    for _, document in extractions:
+        for record in document.get("records") or []:
+            value = str(record.get("date") or "")
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", value):
+                dates.append(value)
+    return min(dates) if dates else "2000-01-01"
+
+
+def write_generated(roots: Roots, files: dict[str, str]) -> list[str]:
+    """Write under `ledger/generated/`, leaving unchanged files untouched.
+
+    Files no longer produced are removed — a stale generated file would keep
+    posting into the ledger after the record that justified it was gone, and the
+    ledger would be wrong in a way that looks like real history.
+    """
+    target = roots.ledger / "generated"
+    changed: list[str] = []
+    wanted = {target / name for name in files}
+    for name, text in sorted(files.items()):
+        path = target / name
+        if path.exists() and path.read_text(encoding="utf-8") == text:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        changed.append(roots.relative(path))
+    for path in sorted(target.rglob("*.beancount")):
+        if path in wanted or path.name == "_placeholder.beancount":
+            continue
+        path.unlink()
+        changed.append(f"(removed) {roots.relative(path)}")
+    return changed

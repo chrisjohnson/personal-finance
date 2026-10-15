@@ -183,6 +183,48 @@ def _register_finalize(roots, doc_ids: list[str], *, dry_run: bool = False) -> i
     return 1 if blocked else 0
 
 
+def _cmd_generate(args, roots) -> int:
+    """`pf generate` — rebuild ledger/generated/ from T1 plus configuration."""
+    from . import generate
+    from .rules import RuleError
+
+    try:
+        files, report = generate.generate(roots)
+    except RuleError as exc:
+        print(f"generate: a rule file is malformed\n  {exc}", file=sys.stderr)
+        return 1
+    except generate.GenerationError as exc:
+        print(f"generate: {exc}", file=sys.stderr)
+        return 1
+
+    print("generate:")
+    print(report.render())
+    for import_id, reason in sorted(report.skipped.items())[:20]:
+        print(f"  skipped {import_id}: {reason}")
+    if len(report.skipped) > 20:
+        print(f"  ... and {len(report.skipped) - 20} more")
+
+    if args.dry_run:
+        print(f"\ngenerate: --dry-run, {len(files)} file(s) would be written")
+        for name in sorted(files):
+            print(f"  ~ {name}")
+        return 0
+
+    changed = generate.write_generated(roots, files)
+    print(f"\ngenerate: wrote {len(changed)} file(s)")
+    for path in changed:
+        print(f"  ~ {path}")
+
+    if args.check:
+        from .ledger import bean_check
+        passed, output = bean_check(roots)
+        print(f"\nbean-check: {'ok' if passed else 'FAILED'}")
+        if output:
+            print(output)
+        return 0 if passed else 1
+    return 0
+
+
 def _cmd_extract(args, roots) -> int:
     """`pf extract` — transcribe registered documents into T1."""
     from . import extraction, registry
@@ -285,6 +327,20 @@ def build_parser() -> argparse.ArgumentParser:
         "are missing or do not match their hash",
     )
 
+    gen = sub.add_parser(
+        "generate",
+        help="regenerate the ledger from T1 and configuration (§9)",
+        description=(
+            "Every file under ledger/generated/ is derived output: regenerated, "
+            "never hand-edited. A correction belongs in config/rules/ or "
+            "config/overrides/ so regeneration reproduces it. Generation is "
+            "byte-deterministic, so an unchanged input produces no diff."
+        ),
+    )
+    _add_root_options(gen)
+    gen.add_argument("--dry-run", action="store_true", help="report what would change")
+    gen.add_argument("--check", action="store_true", help="also run bean-check on the result")
+
     ext = sub.add_parser(
         "extract",
         help="transcribe registered documents into T1 (§8)",
@@ -342,6 +398,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "register":
         return _cmd_register(args, roots)
+
+    if args.command == "generate":
+        return _cmd_generate(args, roots)
 
     if args.command == "extract":
         return _cmd_extract(args, roots)

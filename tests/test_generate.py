@@ -1,0 +1,525 @@
+"""Tests for ledger generation (§9).
+
+The important test in this file is the one that runs Beancount's own checker over
+the generated output. Everything else here checks that the generator said what it
+meant; that one checks that what it meant is a valid ledger. A generator can
+produce text that reads correctly and does not parse, and the failure mode is a
+ledger nobody can open.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from decimal import Decimal
+
+import pytest
+
+from personal_finance import extraction as ex
+from personal_finance import generate as gen
+from personal_finance.bootstrap import run as bootstrap_run
+from personal_finance.config import load as load_config
+from personal_finance.extraction import ExtractorRegistry
+from personal_finance.ledger import bean_check, write_ledger
+from personal_finance.plaid import AccountResolver
+from personal_finance.plaid_extractors import build_extractors
+from personal_finance.registry import save_record
+from personal_finance.rules import RuleError, load as load_rules
+
+ACCOUNTS = """\
+version: 1
+accounts:
+  - slug: example-checking
+    institution: example-fcu
+    type: bank
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: asserted
+  - slug: example-visa
+    institution: example-fcu
+    type: credit
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: waived
+    waiver-reason: aggregator-fed, no printed period-end total
+  - slug: example-brokerage
+    institution: example-custodian
+    type: brokerage
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    booking-method: FIFO
+    balance-assertions: asserted
+    commodities:
+      - ticker: TMIX
+        name: Total Market Index Fund
+"""
+
+RULES = """\
+version: 1
+rules:
+  - id: groceries
+    match:
+      account: example-checking
+      description-contains: CORNER GROCERY
+    into: "Expenses:Food:Groceries"
+  - id: payroll
+    match:
+      account: example-checking
+      direction: inflow
+    into: "Income:Salary:Example"
+  - id: utility
+    match:
+      account: example-visa
+      merchant-contains: Electric
+    into: "Expenses:Utilities:Electric"
+transfers:
+  - id: to-savings
+    match:
+      account: example-checking
+      description-contains: TRANSFER TO SAVINGS
+    transfer: example-savings
+"""
+
+OVERRIDES = """\
+version: 1
+overrides:
+  - import-id: "example-checking:txn-odd"
+    into: "Expenses:Gifts:Charitable"
+    reason: one-off donation the merchant name does not reveal
+"""
+
+
+@pytest.fixture
+def world(roots):
+    """A bootstrapped sandbox with config, rules, and no extractions yet."""
+    bootstrap_run(roots)
+    (roots.config / "accounts.yaml").write_text(ACCOUNTS, encoding="utf-8")
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+    (roots.config / "household.yaml").write_text(
+        "version: 1\nhousehold:\n  tax-jurisdictions:\n    state: IL\n", encoding="utf-8")
+    (roots.config / "plaid.yaml").write_text("""\
+version: 1
+items:
+  - slug: example-fcu-item
+    institution: example-fcu
+    accounts:
+      - plaid-account-id: ex-acct-checking
+        account-slug: example-checking
+      - plaid-account-id: ex-acct-visa
+        account-slug: example-visa
+  - slug: example-custodian-item
+    institution: example-custodian
+    accounts:
+      - plaid-account-id: ex-acct-brokerage
+        account-slug: example-brokerage
+""", encoding="utf-8")
+    (roots.config / "rules").mkdir(parents=True, exist_ok=True)
+    (roots.config / "rules" / "rules.yaml").write_text(RULES, encoding="utf-8")
+    (roots.config / "overrides").mkdir(parents=True, exist_ok=True)
+    (roots.config / "overrides" / "overrides.yaml").write_text(OVERRIDES, encoding="utf-8")
+    write_ledger(roots, load_config(roots).accounts)
+    gen.clear_caches()
+    return roots
+
+
+def add_document(roots, doc_id, doc_type, payload, *, institution="example-fcu",
+                 period_end="2024-03-31", accounts=None):
+    record = {
+        "doc-id": doc_id, "sha256": doc_id[-16:].replace("d-", "") * 4, "size": 10,
+        "path": f"_inbox/{doc_id}.json", "original-filename": f"{doc_id}.json",
+        "doc-type": doc_type, "institution": institution,
+        "accounts": accounts or [], "owner": "self",
+        "period-end": period_end, "retrieved": "2024-04-01",
+        "registered": "2024-04-01T00:00:00+00:00",
+        "retrieval": "plaid api", "description": "test document",
+        "status": "active", "history": [],
+    }
+    path = roots.raw / record["path"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    save_record(roots, record)
+    extractors = ExtractorRegistry(build_extractors(AccountResolver(roots)))
+    ex.extract_document(roots, record, extractors)
+    gen.clear_caches()
+    return record
+
+
+def tx(txid, account="ex-acct-checking", amount="10.00", date="2024-03-05", **extra):
+    base = {"transaction_id": txid, "account_id": account, "date": date,
+            "name": "Charge", "amount": amount, "pending": False,
+            "iso_currency_code": "USD"}
+    base.update(extra)
+    return base
+
+
+def generated(roots, name):
+    path = roots.ledger / "generated" / name
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+# --- transactions ----------------------------------------------------------------
+
+
+def test_rule_matched_transaction_becomes_a_balanced_entry(world):
+    add_document(world, "d-" + "1" * 16, "plaid-transactions", {"transactions": [
+        tx("txn-grocery", amount="84.15", name="Corner Grocery",
+           original_description="SQ 4471 CORNER GROCERY #12"),
+    ]})
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    assert text is not None
+    assert '2024-03-05 * "Corner Grocery"' in text
+    assert "Expenses:Food:Groceries" in text
+    assert 'import-id: "example-checking:txn-grocery"' in text
+    assert 'source-doc: "d-' in text
+    assert 'fidelity: "itemized"' in text
+    assert report.transactions == 1
+
+
+def test_every_generated_entry_carries_provenance(world):
+    """Rule 3: a number without provenance is a defect. Asserted structurally
+    over the whole file rather than spot-checked in one example."""
+    add_document(world, "d-" + "2" * 16, "plaid-transactions", {"transactions": [
+        tx("a", amount="5.00"), tx("b", amount="-20.00"), tx("c", amount="7.25"),
+    ]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    entries = re.split(r"\n(?=\d{4}-)", text)
+    for entry in entries:
+        if not entry.startswith("2024"):
+            continue
+        assert "import-id:" in entry, f"entry without provenance:\n{entry}"
+        assert "source-doc:" in entry, f"entry without a document:\n{entry}"
+
+
+def test_pending_transactions_never_reach_the_ledger(world):
+    """§9.4. The row is in T1 and absent here, and the skip is reported rather
+    than invisible."""
+    add_document(world, "d-" + "3" * 16, "plaid-transactions", {"transactions": [
+        tx("pending-one", pending=True),
+    ]})
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.transactions == 0
+    assert any("pending" in reason for reason in report.skipped.values())
+
+
+def test_unmatched_transaction_goes_to_uncategorized_and_says_so(world):
+    """§9.12. Refusing to generate would mean no ledger until every merchant in
+    existence had a rule; guessing would mean a plausible wrong category."""
+    add_document(world, "d-" + "4" * 16, "plaid-transactions", {"transactions": [
+        tx("mystery", amount="33.00", name="UNKNOWN MERCHANT"),
+    ]})
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    assert "Expenses:Uncategorized" in text
+    assert report.uncategorized == ["example-checking:mystery"]
+
+
+def test_override_beats_the_rule(world):
+    """Rule 2: a correction must survive regeneration, which means it has to be
+    data, not an edit to the generated file."""
+    add_document(world, "d-" + "5" * 16, "plaid-transactions", {"transactions": [
+        tx("txn-odd", amount="84.15", original_description="SQ 4471 CORNER GROCERY #12"),
+    ]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    assert "Expenses:Gifts:Charitable" in text
+    assert "Expenses:Food:Groceries" not in text
+    assert 'classified-by: "override"' in text
+
+
+def test_inflow_and_outflow_sign_the_postings_correctly(world):
+    """Plaid's positive means money leaving; the ledger's positive means the
+    asset grew. Getting this backwards produces a balanced, plausible ledger
+    with every sign inverted."""
+    add_document(world, "d-" + "6" * 16, "plaid-transactions", {"transactions": [
+        tx("spend", amount="40.00", name="Corner Grocery Store"),
+        tx("earn", amount="-100.00", name="Payroll"),
+    ]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    assert "Assets:Bank:ExampleFcu:ExampleChecking  -40.00 USD" in text
+    assert "Assets:Bank:ExampleFcu:ExampleChecking  100.00 USD" in text
+
+
+def test_transfer_rule_posts_against_clearing(world):
+    """§9.6: each side of a household transfer is imported independently against
+    a clearing account, so the residual is the visible signal of a missing side."""
+    add_document(world, "d-" + "7" * 16, "plaid-transactions", {"transactions": [
+        tx("move", amount="500.00", name="Transfer to Savings",
+           original_description="ONLINE TRANSFER TO SAVINGS"),
+    ]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-checking-2024.beancount")
+    assert "Assets:Clearing:Transfers" in text
+
+
+# --- balance assertions (§9.7) -------------------------------------------------------
+
+
+def test_statement_balance_asserts_on_the_next_day(world):
+    """Beancount checks an assertion at the start of the day, so a balance as of
+    D must be asserted D+1 or it fights that day's postings."""
+    doc_id = "d-" + "8" * 16
+    record = {
+        "doc-id": doc_id, "sha256": doc_id[-16:].replace("d-", "") * 4, "size": 10,
+        "path": f"_inbox/{doc_id}.json", "original-filename": "statement.json",
+        "doc-type": "statement", "institution": "example-fcu",
+        "accounts": ["example-checking"], "owner": "self",
+        "period-end": "2024-03-31", "retrieved": "2024-04-01",
+        "registered": "2024-04-01T00:00:00+00:00", "retrieval": "portal",
+        "description": "March statement", "status": "active", "history": [],
+    }
+    save_record(world, record)
+    document = {
+        "header": {"doc-id": doc_id, "sha256": record["sha256"],
+                   "extractor": {"name": "test", "version": "1"},
+                   "extracted-at": "2024-04-01T00:00:00+00:00",
+                   "doc-type": "statement", "source-format": "test/summary",
+                   "accounts": ["example-checking"]},
+        "records": [{"record-id": f"{doc_id}:summary", "type": "statement-summary",
+                     "source-doc": doc_id, "account-slug": "example-checking",
+                     "as-of": "2024-03-31", "closing-balance": "3710.00"}],
+    }
+    path = ex.extraction_path(world, record)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    gen.clear_caches()
+
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "balances/2024.beancount")
+    assert text, report
+    assert "2024-04-01 balance Assets:Bank:ExampleFcu:ExampleChecking  3710.00 USD" in text
+    assert report.assertions == 1
+
+
+def test_waived_account_produces_no_assertion(world):
+    """§9.7: the waiver is per account and deliberate, so honoring it must not
+    look like an accident of provenance."""
+    doc_id = "d-" + "9" * 16
+    record = {
+        "doc-id": doc_id, "sha256": doc_id[-16:].replace("d-", "") * 4, "size": 10,
+        "path": f"_inbox/{doc_id}.json", "original-filename": "visa-statement.json",
+        "doc-type": "statement", "institution": "example-fcu",
+        "accounts": ["example-visa"], "owner": "self",
+        "period-end": "2024-03-31", "retrieved": "2024-04-01",
+        "registered": "2024-04-01T00:00:00+00:00", "retrieval": "portal",
+        "description": "Card statement", "status": "active", "history": [],
+    }
+    save_record(world, record)
+    document = {
+        "header": {"doc-id": doc_id, "sha256": record["sha256"],
+                   "extractor": {"name": "test", "version": "1"},
+                   "extracted-at": "2024-04-01T00:00:00+00:00",
+                   "doc-type": "statement", "source-format": "test/summary",
+                   "accounts": ["example-visa"]},
+        "records": [{"record-id": f"{doc_id}:summary", "type": "statement-summary",
+                     "source-doc": doc_id, "account-slug": "example-visa",
+                     "as-of": "2024-03-31", "closing-balance": "1200.00"}],
+    }
+    path = ex.extraction_path(world, record)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    gen.clear_caches()
+
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.assertions == 0
+    assert "example-visa" in report.skipped
+
+
+# --- document references (§9.5) --------------------------------------------------------
+
+
+def test_document_reference_is_a_custom_directive_not_a_path(world):
+    """§9.1: the ledger must validate with no raw files present, so references
+    carry a document identifier and never a path."""
+    add_document(world, "d-" + "a" * 16, "plaid-transactions", {"transactions": [tx("z")]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "documents/example-checking.beancount")
+    assert text
+    assert 'custom "plaid-transactions"' in text
+    assert "d-" in text
+    assert "/home/" not in text and "raw/" not in text
+
+
+# --- trades ---------------------------------------------------------------------------
+
+SEC = {"security_id": "sec-tmix", "name": "Total Market Index Fund",
+       "ticker_symbol": "TMIX", "type": "etf", "is_cash_equivalent": False}
+
+
+def test_purchase_books_a_lot_with_cost(world):
+    add_document(world, "d-" + "b" * 16, "plaid-investments", {
+        "investment_transactions": [{
+            "investment_transaction_id": "inv-1", "account_id": "ex-acct-brokerage",
+            "security_id": "sec-tmix", "date": "2024-03-10", "name": "BUY TMIX",
+            "quantity": 10, "amount": 2500.0, "price": 250.0, "fees": 0.0,
+            "type": "buy", "subtype": "buy"}],
+        "securities": [SEC]}, institution="example-custodian")
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-brokerage-2024.beancount")
+    assert text
+    assert "10 TMIX {250.00 USD}" in text
+    assert "-2500.00 USD" in text
+
+
+def test_ambiguous_trade_is_skipped_not_guessed(world):
+    """A mis-directed trade corrupts cash and position totals at once and stays
+    invisible until a balance assertion fails, so it waits for a decision."""
+    add_document(world, "d-" + "c" * 16, "plaid-investments", {
+        "investment_transactions": [{
+            "investment_transaction_id": "inv-2", "account_id": "ex-acct-brokerage",
+            "security_id": "sec-tmix", "date": "2024-03-12", "name": "TRANSFER",
+            "quantity": 5, "amount": -100.0, "price": 20.0,
+            "type": "transfer", "subtype": "trade"}],
+        "securities": [SEC]}, institution="example-custodian")
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.transactions == 0
+    assert any("cannot be booked" in reason for reason in report.skipped.values())
+
+
+# --- integrity --------------------------------------------------------------------------
+
+
+def test_generation_is_byte_deterministic(world):
+    """§13: regenerating from unchanged inputs produces no diff. This is what
+    makes the ledger reviewable in git, and a timestamp would defeat it."""
+    add_document(world, "d-" + "d" * 16, "plaid-transactions", {"transactions": [
+        tx("one"), tx("two", amount="-5.00")]})
+    first, _ = gen.generate(world)
+    second, _ = gen.generate(world)
+    assert first == second
+
+
+def test_stale_generated_file_is_removed(world):
+    """A leftover generated file keeps posting after the record that justified it
+    is gone, and the ledger is then wrong in a way that looks like history."""
+    add_document(world, "d-" + "e" * 16, "plaid-transactions", {"transactions": [tx("keep")]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    assert generated(world, "transactions/example-checking-2024.beancount")
+    stale = world.ledger / "generated" / "transactions" / "gone-2024.beancount"
+    stale.write_text("2024-01-01 * \"orphan\"\n  Assets:Bank:ExampleFcu:ExampleChecking  1.00 USD\n")
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    assert not stale.exists()
+
+
+def test_unknown_account_slug_is_a_hard_error(world):
+    """An entry posted to an account nobody named is a silent orphan."""
+    doc_id = "d-" + "f" * 16
+    record = {
+        "doc-id": doc_id, "sha256": doc_id[-16:].replace("d-", "") * 4, "size": 10,
+        "path": f"_inbox/{doc_id}.json", "original-filename": "ghost.json",
+        "doc-type": "statement", "institution": "example-fcu", "accounts": ["ghost-account"],
+        "owner": "self", "period-end": "2024-03-31", "retrieved": "2024-04-01",
+        "registered": "2024-04-01T00:00:00+00:00", "retrieval": "portal",
+        "description": "ghost", "status": "active", "history": [],
+    }
+    save_record(world, record)
+    path = ex.extraction_path(world, record)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "header": {"doc-id": doc_id, "sha256": record["sha256"],
+                   "extractor": {"name": "t", "version": "1"},
+                   "extracted-at": "2024-04-01T00:00:00+00:00",
+                   "doc-type": "statement", "source-format": "t/x",
+                   "accounts": ["ghost-account"]},
+        "records": [{"record-id": "ghost-account:t1", "type": "transaction-row",
+                     "source-doc": doc_id, "account-slug": "ghost-account",
+                     "date": "2024-03-05", "amount": "5.00",
+                     "amount-accounting": "-5.00", "raw-description": "Mystery"}]},
+        indent=2), encoding="utf-8")
+    gen.clear_caches()
+    with pytest.raises(gen.GenerationError, match="not in config/accounts.yaml"):
+        files, _ = gen.generate(world)
+        gen.write_generated(world, files)
+
+
+def test_malformed_rule_is_a_hard_error(world):
+    """A silently ignored match condition makes a rule catch more than intended,
+    so an unknown field stops generation."""
+    (world.config / "rules" / "rules.yaml").write_text(
+        'version: 1\nrules:\n  - id: typo\n    match:\n      description-contains: X\n'
+        '      ammount-under: 10\n    into: "Expenses:Typo"\n', encoding="utf-8")
+    with pytest.raises(RuleError, match="unknown match field"):
+        load_rules(world)
+
+
+def test_rule_without_an_id_is_rejected(world):
+    (world.config / "rules" / "rules.yaml").write_text(
+        'version: 1\nrules:\n  - match:\n      account: example-checking\n'
+        '    into: "Expenses:Nameless"\n', encoding="utf-8")
+    with pytest.raises(RuleError, match="needs an id"):
+        load_rules(world)
+
+
+# --- the real verification -----------------------------------------------------------------
+
+
+def test_generated_ledger_passes_bean_check(world):
+    """The test that matters. Everything else checks the generator said what it
+    meant; this checks what it meant is a valid ledger."""
+    add_document(world, "d-" + "1" * 16, "plaid-transactions", {"transactions": [
+        tx("g1", amount="84.15", name="Corner Grocery",
+           original_description="SQ 4471 CORNER GROCERY #12"),
+        tx("g2", amount="-3200.00", name="Payroll"),
+        tx("g3", amount="112.03", name="Electric Utility", merchant_name="Electric Utility Co",
+           account="ex-acct-visa"),
+    ]})
+    add_document(world, "d-" + "b" * 16, "plaid-investments", {
+        "investment_transactions": [{
+            "investment_transaction_id": "inv-1", "account_id": "ex-acct-brokerage",
+            "security_id": "sec-tmix", "date": "2024-03-10", "name": "BUY TMIX",
+            "quantity": 10, "amount": 2500.0, "price": 250.0, "fees": 0.0,
+            "type": "buy", "subtype": "buy"}],
+        "securities": [SEC]}, institution="example-custodian")
+
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    passed, output = bean_check(world)
+    assert passed, f"bean-check failed:\n{output}\n\nreport:\n{report.render()}"
+
+
+def test_bean_check_is_not_vacuous(world):
+    """Negative control.
+
+    A test that asserts a checker passes is worthless if the checker can silently
+    no-op. This writes the same valid ledger, confirms it passes, then adds one
+    posting to an undeclared account and confirms the checker notices. If this
+    test ever fails, every `bean_check` assertion in this file stops meaning
+    anything and needs re-examining."""
+    add_document(world, "d-" + "1" * 16, "plaid-transactions", {"transactions": [
+        tx("ok", amount="12.00", name="Corner Grocery Store"),
+    ]})
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    passed, output = bean_check(world)
+    assert passed, f"the valid ledger did not validate: {output}"
+
+    broken = world.ledger / "generated" / "transactions" / "broken-2024.beancount"
+    broken.write_text(
+        '2024-03-20 * "phantom"\n'
+        '  Assets:Nowhere:Nothing  1.00 USD\n'
+        '  Expenses:Food:Groceries\n',
+        encoding="utf-8",
+    )
+    passed, output = bean_check(world)
+    assert not passed, "bean-check accepted an undeclared account; it is not running"
+    assert "unknown account" in output.lower()
+    broken.unlink()

@@ -46,6 +46,7 @@ option "operating_currency" "USD"
 
 include "accounts.beancount"
 include "manual/*.beancount"
+include "generated/openings/*.beancount"
 include "generated/transactions/*.beancount"
 include "generated/balances/*.beancount"
 include "generated/documents/*.beancount"
