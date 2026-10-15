@@ -1,12 +1,37 @@
-# Values declared as synthetic, one per line, for scripts/leakcheck.py.
+# Values declared as synthetic, for scripts/leakcheck.py.
 #
-# Listing a number here is an assertion that it is fake. Every entry must carry
-# a comment saying what it is and where it appears, so that a reviewer can tell
-# a documented synthetic value apart from a real one that someone gave up on.
+# Listing a number here is an assertion that it is fake. Every entry carries a
+# comment saying what it is and where it appears, so a reviewer can tell a
+# documented synthetic value apart from a real one someone gave up on.
 #
-# Test fixtures may imitate real formats. They must never be produced by
-# redacting real documents (DATA_ARCHITECTURE.md §5.2), so anything in this
-# file was invented, not scrubbed.
+# Test fixtures may imitate real formats but must never be produced by
+# redacting real documents (DATA_ARCHITECTURE.md §5.2). Everything below was
+# invented, and the files that use them are the tests for the leak check
+# itself — the check has to contain the shapes it catches in order to prove it
+# catches them.
+#
+# An entry must match the scanner's matched text exactly. If a finding reports
+# a longer string than what is listed, the pattern is matching past the value
+# and the pattern should be tightened, not the entry padded.
 
-# --- examples ---
-# (none yet)
+# --- invented account numbers, used in tests/test_leakcheck.py ---------------
+123456789012
+4111111111111111
+
+# --- invented SSN-shaped string, tests/test_leakcheck.py ---------------------
+# Made up for the test. It is not the SSA's published sample range, so there
+# is no chance of it colliding with a real number issued from that block.
+123-45-6789
+
+# --- fabricated aggregator token, tests/test_leakcheck.py --------------------
+sandbox-0123456789abcdef0123456789ab
+access-sandbox-0123456789abcdef0123456789ab
+access_token: "access-sandbox-0123456789abcdef0123456789ab
+
+# --- fabricated secret assignment, tests/test_leakcheck.py -------------------
+client_secret = superdupersecretvalue
+
+# --- PEM armor line, tests/test_leakcheck.py ---------------------------------
+# The header alone contains no key material; it is here because the scanner
+# matches on shape and the test has to plant the shape.
+-----BEGIN RSA PRIVATE KEY-----
