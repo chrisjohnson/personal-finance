@@ -189,17 +189,23 @@ def _cmd_extract(args, roots) -> int:
     from .plaid import default_extractors
 
     records = registry.load_registry(roots)
+    missing: list[str] = []
     if args.all:
         targets = sorted(records.values(), key=lambda r: r.get("doc-id", ""))
     elif args.doc_ids:
         wanted = set(args.doc_ids)
         targets = [r for r in records.values() if r.get("doc-id") in wanted]
-        for doc_id in sorted(wanted - {r.get("doc-id") for r in targets}):
+        missing = sorted(wanted - {r.get("doc-id") for r in targets})
+        for doc_id in missing:
             print(f"extract: no registry record for {doc_id}", file=sys.stderr)
     else:
         print("extract: name document identifiers, or pass --all", file=sys.stderr)
         return 2
     if not targets:
+        # A typo'd identifier is a failure, not "nothing to do": exiting 0 here
+        # would let a script believe the named document had been extracted.
+        if missing:
+            return 1
         print("extract: nothing to do")
         return 0
 
@@ -223,7 +229,9 @@ def _cmd_extract(args, roots) -> int:
             print(f"  + {doc_id} -> {roots.relative(path)}")
 
     verb = "would write" if args.dry_run else "wrote"
-    print(f"\nextract: {verb} {written}, unchanged {unchanged}, failed {len(failures)}")
+    suffix = f", {len(missing)} not found" if missing else ""
+    print(f"\nextract: {verb} {written}, unchanged {unchanged}, "
+          f"failed {len(failures)}{suffix}")
     for failure in failures:
         print(f"  ! {failure}")
     return 1 if failures else 0
