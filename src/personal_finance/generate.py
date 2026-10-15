@@ -71,6 +71,8 @@ class Report:
     #: accounts a rule referenced that config does not declare.
     auto_opened: list[str] = field(default_factory=list)
     uncategorized: list[str] = field(default_factory=list)
+    #: documents excluded because their extraction is suspect (§7.1, Rule 2).
+    quarantined: list[str] = field(default_factory=list)
 
     def render(self) -> str:
         lines = [
@@ -90,6 +92,11 @@ class Report:
             )
         if self.skipped:
             lines.append(f"skipped: {len(self.skipped)}")
+        if self.quarantined:
+            lines.append(
+                f"QUARANTINED, not generated from: {len(self.quarantined)} "
+                "— fix the parser and re-extract; the raw files are untouched"
+            )
         return "\n".join("  " + line for line in lines)
 
 
@@ -594,6 +601,19 @@ def generate(roots: Roots, *, config: Config | None = None, rules: Rules | None 
     accounts = AccountMap(config)
     extractions = load_extractions(roots)
     report = Report()
+
+    # A quarantined document is excluded here rather than defended against in
+    # every downstream generator. One gate, one place to look. Its previously
+    # generated files fall out of `files` and are deleted by write_generated,
+    # which is the correct outcome: suspect data should leave the ledger, not
+    # linger in it from an earlier run.
+    usable = []
+    for record, document in extractions:
+        if record.get("status") == "quarantined":
+            report.quarantined.append(str(record.get("doc-id")))
+            continue
+        usable.append((record, document))
+    extractions = usable
 
     files: dict[str, str] = {}
     files.update(generate_transactions(roots, config, rules, accounts, extractions, report))

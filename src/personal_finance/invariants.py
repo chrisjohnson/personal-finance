@@ -14,6 +14,7 @@ questions get asked. `check_ledger` runs the real parser separately.
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -189,6 +190,9 @@ def check_ledger_provenance(roots: Roots, records: dict[str, dict]) -> list[Find
 def check_t1_maps_to_ledger(roots: Roots, records: dict[str, dict]) -> list[Finding]:
     """Every T1 transaction record is booked once or explicitly ignored."""
     findings: list[Finding] = []
+    quarantined = {
+        doc_id for doc_id, rec in records.items() if rec.get("status") == "quarantined"
+    }
     booked: set[str] = set()
     for text in _ledger_text(roots).values():
         booked.update(_IMPORT_ID_RE.findall(text))
@@ -212,6 +216,10 @@ def check_t1_maps_to_ledger(roots: Roots, records: dict[str, dict]) -> list[Find
                 continue
             import_id = record.get("record-id")
             if not import_id:
+                continue
+            if header.get("doc-id") in quarantined:
+                # Deliberately excluded, and reported as such by
+                # check_quarantine_below. Not a coverage violation.
                 continue
             if record.get("pending"):
                 continue  # §9.4: pending is transcribed and never ingested
@@ -322,6 +330,36 @@ def check_clearing_accounts(roots: Roots) -> list[Finding]:
     return []
 
 
+def check_quarantine(records: dict[str, dict]) -> list[Finding]:
+    """Quarantined documents are an acknowledged violation, not a silent one.
+
+    Reported as pending rather than failing: §13 says ingestion must not report
+    success with an invariant violated *unless the violation is explicitly
+    acknowledged in configuration*, and a quarantine is precisely that
+    acknowledgement. A permanent red would train everyone to ignore the check —
+    the same reasoning behind the clearing-account treatment. What matters is
+    that the count is on screen and each document is named.
+    """
+    flagged = sorted(
+        (rec for rec in records.values() if rec.get("status") == "quarantined"),
+        key=lambda r: r.get("doc-id", ""),
+    )
+    out: list[Finding] = []
+    for rec in flagged:
+        reason = ""
+        for entry in reversed(rec.get("history") or []):
+            if "status" in str(entry.get("change", "")) and "quarantined" in str(entry.get("change", "")):
+                reason = str(entry.get("reason", ""))
+                break
+        out.append(Finding(
+            "quarantine",
+            f"{rec.get('doc-id')} excluded from generation"
+            + (f": {reason}" if reason else " (no reason recorded)"),
+            severity="pending",
+        ))
+    return out
+
+
 # --- the aggregate ---------------------------------------------------------------------
 
 
@@ -338,14 +376,18 @@ def check(roots: Roots) -> InvariantReport:
         ("regeneration stability", check_regeneration_is_stable),
         ("identifiers outside raw", check_no_identifiers_outside_raw),
         ("clearing accounts", check_clearing_accounts),
+        ("quarantine", check_quarantine),
     ]
     for name, stage in stages:
         report.checked.append(name)
         try:
-            findings = (
-                stage(roots, records) if "records" in stage.__code__.co_varnames
-                else stage(roots)
-            )
+            # Arity decides the call shape, not a guess at parameter names: a
+            # check that only needs the records must not be handed roots too.
+            params = inspect.signature(stage).parameters
+            if len([p for p in params.values() if p.default is p.empty]) > 1:
+                findings = stage(roots, records)
+            else:
+                findings = stage(records) if "records" in params else stage(roots)
         except Exception as exc:  # a crashing check must not hide the others
             findings = [Finding(name, f"check could not run: {exc.__class__.__name__}: {exc}")]
         report.findings.extend(findings)

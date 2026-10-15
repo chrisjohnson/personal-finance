@@ -474,6 +474,41 @@ def load_record(roots: Roots, doc_id: str) -> dict | None:
     return None
 
 
+def set_status(roots: Roots, record: dict, status: str, reason: str) -> Path:
+    """Change a record's status and log why.
+
+    The reason is required, not optional. A status that says "something is wrong
+    with this" without saying what is indistinguishable from an accident, and
+    the whole value of quarantine as a state is that a later reader can tell
+    *deliberate exclusion* from *forgotten file*.
+    """
+    if status not in {"active", "superseded", "lost", "quarantined"}:
+        raise RegistrationError(f"unknown status {status!r}")
+    if not reason or not reason.strip():
+        raise RegistrationError(
+            f"{record.get('doc-id')}: a status change requires a reason "
+            "(§6.4 — the history must say why, not just what)"
+        )
+    prior = record.get("status")
+    if prior == status:
+        return save_record(roots, record)
+    record["status"] = status
+    record.setdefault("history", []).append({
+        "date": date.today().isoformat(),
+        "change": f"status {prior} -> {status}: {reason.strip()}",
+        "reason": reason.strip(),
+    })
+    return save_record(roots, record)
+
+
+def quarantined(roots: Roots) -> list[dict]:
+    """Records excluded from generation because their data is suspect."""
+    return sorted(
+        (r for r in load_registry(roots).values() if r.get("status") == "quarantined"),
+        key=lambda r: r.get("doc-id", ""),
+    )
+
+
 def verify_raw(roots: Roots) -> list[str]:
     """§13: every record not marked `lost` has its file present with a matching
     hash. Returns human-readable problems; empty means healthy."""

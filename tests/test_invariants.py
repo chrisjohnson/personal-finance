@@ -16,6 +16,7 @@ import pytest
 from personal_finance import extraction as ex
 from personal_finance import generate as gen
 from personal_finance import invariants
+from personal_finance import registry
 from personal_finance.bootstrap import run as bootstrap_run
 from personal_finance.check import check_invariants
 from personal_finance.config import load as load_config
@@ -110,7 +111,7 @@ def violated(report, invariant):
 def test_a_healthy_sandbox_reports_no_violations(world):
     report = invariants.check(world)
     assert not failures(report), "\n".join(f"{f.invariant}: {f.detail}" for f in failures(report))
-    assert len(report.checked) == 7
+    assert len(report.checked) == 8
 
 
 def test_every_invariant_slot_is_accounted_for(world):
@@ -119,7 +120,7 @@ def test_every_invariant_slot_is_accounted_for(world):
     assert set(report.checked) == {
         "raw <-> registry", "extractions", "ledger provenance",
         "T1 -> ledger coverage", "regeneration stability",
-        "identifiers outside raw", "clearing accounts",
+        "identifiers outside raw", "clearing accounts", "quarantine",
     }
 
 
@@ -302,3 +303,93 @@ def test_a_crashing_check_reports_itself_rather_than_disappearing(world, monkeyp
     report = invariants.check(world)
     assert violated(report, "extractions")
     assert "could not run" in violated(report, "extractions")[0].detail
+
+
+# --- quarantine (§7.1, Rule 2) ---------------------------------------------------
+
+
+def _quarantine(roots, reason="audit found the parser read the wrong column"):
+    record = next(iter(load_registry(roots).values()))
+    registry.set_status(roots, record, "quarantined", reason)
+    gen.clear_caches()
+    return record
+
+
+def test_quarantine_requires_a_reason(roots):
+    """A status that says "something is wrong" without saying what is
+    indistinguishable from an accident."""
+    from personal_finance.registry import RegistrationError
+    _ = roots  # no fixture setup needed; the guard is argument-level
+    with pytest.raises(RegistrationError, match="requires a reason"):
+        registry.set_status(roots, {"doc-id": "d-x"}, "quarantined", "   ")
+
+
+def test_quarantined_document_is_excluded_from_generation(world):
+    record = _quarantine(world)
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert record["doc-id"] in report.quarantined
+    assert report.transactions == 0
+
+
+def test_quarantine_removes_previously_generated_output(world):
+    """Suspect data should leave the ledger, not linger in it from an earlier
+    run. This is the property that makes quarantine a real control rather than a
+    label."""
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    assert any("import-id" in p.read_text(encoding="utf-8")
+               for p in (world.ledger / "generated").rglob("*.beancount"))
+    _quarantine(world)
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    assert not any("import-id" in p.read_text(encoding="utf-8")
+                   for p in (world.ledger / "generated").rglob("*.beancount"))
+
+
+def test_quarantine_is_pending_not_a_failure(world):
+    """§13 allows a violated invariant when the violation is explicitly
+    acknowledged, and a quarantine is that acknowledgement. A permanent red
+    would train everyone to ignore the check."""
+    _quarantine(world)
+    report = invariants.check(world)
+    assert report.ok, [f.detail for f in report.failures]
+    flagged = [f for f in report.pending if f.invariant == "quarantine"]
+    assert flagged and "wrong column" in flagged[0].detail
+
+
+def test_quarantine_does_not_trigger_the_coverage_check(world):
+    """The whole point: an intentional exclusion must not also be reported as a
+    gap, or the report cries wolf and the real gaps get lost in it."""
+    _quarantine(world)
+    report = invariants.check(world)
+    assert not violated(report, "T1 -> ledger coverage")
+
+
+def test_quarantine_still_verifies_the_raw_file(world):
+    """Quarantine is a statement about the derivation, not the source. The raw
+    file stays immutable and its hash must still match — if it does not, that is
+    a different and worse problem."""
+    record = _quarantine(world)
+    (world.raw / record["path"]).write_text("tampered", encoding="utf-8")
+    gen.clear_caches()
+    report = invariants.check(world)
+    assert violated(report, "raw <-> registry"), "tampering with a quarantined raw file must still fail"
+
+
+def test_status_change_is_logged_in_history(world):
+    record = _quarantine(world, reason="duplicate of d-2 after re-download")
+    fresh = next(iter(load_registry(world).values()))
+    entry = fresh["history"][-1]
+    assert "quarantined" in entry["change"]
+    assert entry["reason"] == "duplicate of d-2 after re-download"
+
+
+def test_unquarantine_is_a_status_change_not_a_deletion(world):
+    record = _quarantine(world)
+    fresh = next(iter(load_registry(world).values()))
+    registry.set_status(world, fresh, "active", "parser fixed, re-extracted clean")
+    gen.clear_caches()
+    _, report = gen.generate(world)
+    assert report.quarantined == []
+    assert report.transactions > 0
