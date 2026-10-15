@@ -183,6 +183,19 @@ class VanguardWorkplacePlan(StatementFormat):
     OPENING = re.compile(r"Value on ([A-Z][a-z]+ \d{1,2},? \d{4})\s+\$([\d,]+\.\d{2})")
 
     def parse(self, rows_by_page) -> StatementSummary:
+        # Count every anchor in the document before committing to one. In the
+        # measured corpus exactly one document repeats the anchor on two pages
+        # with two different values; taking the first happened to be right, and
+        # "happened to be right" is not a property worth relying on. Surfaced as
+        # a warning rather than a refusal, because refusing would discard a
+        # correct extraction — the opposite of what a check is for.
+        anchor_pages = [
+            page_no + 1
+            for page_no, rows in enumerate(rows_by_page)
+            for row in rows
+            if self.ANCHOR.search(row.text)
+        ]
+
         for page_no, rows in enumerate(rows_by_page):
             anchor_index = None
             as_of = None
@@ -247,6 +260,12 @@ class VanguardWorkplacePlan(StatementFormat):
                 warnings.append(
                     "account total is zero — possible only for an unfunded or "
                     "closed account; confirm against the document before use"
+                )
+            if len(anchor_pages) > 1:
+                warnings.append(
+                    f"the account-value anchor appears on {len(anchor_pages)} pages "
+                    f"({', '.join(str(x) for x in anchor_pages)}); the first was used "
+                    "— confirm the figure against the document"
                 )
             return StatementSummary(
                 account_total=total, as_of=as_of, format_name=self.name,

@@ -199,6 +199,22 @@ def test_identification_is_by_label_not_by_position(tmp_path):
     assert extract(path).account_total == Decimal("777.77")
 
 
+def test_repeated_anchor_is_warned_not_silently_resolved(tmp_path):
+    """One document in the measured corpus repeats the account-value anchor on
+    two pages with different values. Taking the first was right by luck; the
+    warning is what turns luck into something a reviewer can see."""
+    path = tmp_path / "two-anchors.pdf"
+    path.write_bytes(build_pdf([
+        (40, 190, "Total account value as of March 31, 2024"),
+        (40, 210, "Total $1,111.11"),
+        (40, 400, "Total account value as of March 31, 2024"),
+        (40, 420, "Total $2,222.22"),
+    ]))
+    summary = extract(path)
+    assert summary.account_total == Decimal("1111.11")
+    assert any("anchor appears on 2 pages" in w for w in summary.warnings), summary.warnings
+
+
 # --- batch behaviour ---------------------------------------------------------------
 
 
