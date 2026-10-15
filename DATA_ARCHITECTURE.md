@@ -237,7 +237,66 @@ Every file in `raw/` is registered, and every registered file not marked `lost` 
 
 **Aggregator responses are documents too.** Data obtained from an aggregation API (currently Plaid) enters `raw/` as the JSON payload exactly as the API returned it, serialized to a file, with one document **per fetch** rather than one per account. An aggregator delivers changes as cursor-based deltas — transactions appear in `added`, are rewritten in `modified`, and disappear in `removed` — and a mutable "current state" file would violate the immutability rule above and make the ledger's provenance point at something that no longer exists. So each fetch is a distinct, hash-addressed document; the reconciled current state is a *derived* view assembled from the sequence of fetches, never a hand-maintained file. The cursor returned by a fetch is recorded on the registry record so that the next fetch can be shown to continue from it, and a fetch that supersedes an earlier one for the same account is linked with `supersedes` (§6.4).
 
-Because an aggregator's payload is a *transmission* rather than a printed statement, it carries no closing balance for the period it covers. Accounts fed only this way are handled by the waiver in §9.7.
+Because an aggregator's payload is a *transmission* rather than a printed statement, it carries no **period-end** balance for the range it covers. Some aggregator responses do include a *current* balance as of the fetch — an investment holdings response, for example, reports the total asset value at the moment it was retrieved, sometimes cached from an earlier refresh. A current balance is not a period-end balance: it verifies the ledger only up to the instant of the fetch, and it cannot be re-derived later. Accounts whose only balance source is a current figure are therefore handled by the waiver in §9.7, and a household that wants true period-end assertions needs the printed statement.
+
+### 7.1 Source hierarchy
+
+A given data type can usually be obtained several ways. They are not equivalent,
+and the choice is deliberate rather than a matter of convenience. In order of
+preference:
+
+1. **An API the institution or an authorized aggregator provides.** Structured,
+   versioned by the provider, refreshable on a schedule, and drivable by code.
+   The cost is a dependency: a third party stands between the household and its
+   own data, and the payload is a *re-serialization* rather than a document the
+   institution would recognize.
+2. **A native bulk export the institution itself produces** — CSV, OFX/QFX, QIF,
+   JSON. Preferred over an API when it carries more: greater historical depth,
+   stable institution-scoped transaction identifiers, fields an aggregator drops,
+   or a taxonomy the aggregator does not model. Frequently worse on automation,
+   since these are often behind a download button in an authenticated web
+   session rather than an endpoint.
+3. **An official document: a statement, confirmation, or tax form.** Human-
+   auditable, dated, and the only source for some data. Needs parsing, and the
+   parse must be verified rather than trusted.
+4. **A scraped rendering of a web page.** Last resort. The HTML an authenticated
+   session returns is an implementation detail of a site, changes without notice,
+   and is not something the institution stands behind.
+
+**Only institution-served originals enter `raw/`.** A file that some program —
+including an agent's own script — assembled, reformatted, paginated-and-
+concatenated, or summarized is a *derived* artifact, and it is not migrated into
+this system even when it is the only copy available. The reasons are the same
+ones behind every other tier rule:
+
+- A derived file's provenance points at the program that made it, not at the
+  institution, so the chain in §3 terminates in code nobody specified.
+- Errors in a derived artifact are invisible. A hand-assembled export can be
+  internally consistent and still wrong, and there is no document to check it
+  against.
+- If the source can be reached again, the derived copy is redundant; if it cannot,
+  the copy is unverifiable. Either way it does not belong in the tier whose entire
+  purpose is being the thing you can go back to.
+
+The correct response to "we only have a derived copy" is to **re-acquire the
+original** — download the native export, request the statement again, ask the
+institution for the document — not to import the derivative. Where re-acquisition
+is genuinely impossible, the gap is recorded in configuration as a gap (§9.11),
+which is ugly and honest, rather than filled with a file that looks like a source.
+
+**"No structured source exists" is a normal state, not a failure.** Tax lots,
+information returns, and period-end balances typically have no machine-readable
+form at all at many institutions. Tier 3 of the hierarchy is where the
+authoritative record for those lives, permanently. Extraction from a document is
+then a parsing problem, and §8's rule that an extraction must satisfy its
+document's own internal totals is what makes a parser trustworthy — a parse that
+cannot be checked against arithmetic is a parse that should not be ingested.
+
+**Which source is used for which data type is private configuration.** The
+selection of institutions is itself relationship-revealing and so is excluded
+from this repository by Rule 1. What lives here is the *policy*; the per-
+institution, per-data-type decisions and their evidence live in the private
+repository alongside the credentials and account mappings.
 
 ---
 
@@ -677,3 +736,28 @@ configuration, so nothing is invented, but the alternative was refusing to
 generate a ledger until a household had transcribed every expense account by
 hand. The report says which accounts were auto-opened so the tree stays
 something one can decide to make explicit.
+
+### 2026-10-15 — source hierarchy added (§7.1)
+
+The specification described what `raw/` holds but never said which source to
+prefer when the same data is available several ways, or whether a program-made
+file counts as a source document. Both gaps became load-bearing at once: a
+migration of a few hundred historical files was proposed, and the corpus turned
+out to be roughly half institution-served originals and half files an agent had
+assembled by paginating web reports and extracting text from rendered pages.
+
+Added §7.1: API > native export > official document > scrape, and the rule that
+**only institution-served originals enter `raw/`**. Derived artifacts are
+re-acquired from the source or recorded as gaps, never imported — because a
+derived file's provenance terminates in unspecified code, and its errors are
+internally consistent and therefore invisible.
+
+Also corrected §7's claim that aggregator payloads carry no balance. Some do
+carry a *current* balance; what they do not carry is a *period-end* balance,
+which is the thing §9.7's assertion needs. The waiver rationale survives; the
+sentence did not.
+
+The per-institution decisions and their evidence are deliberately not in this
+document: naming which institutions a household banks with is a Rule 1
+disclosure, and it is disclosure by *selection* rather than by content, which no
+pattern-matching guard catches.
