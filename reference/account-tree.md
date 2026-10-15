@@ -61,10 +61,11 @@ validation time rather than producing a ledger that will not parse.
 
 ## What is deliberately *not* in a name
 
-Ownership and marital character. §9.9 records them as metadata on the `open`
-directive (`owner`, `ownership`) because legal characterization can change over
-time and renaming an account would rewrite history — and history is the one
-thing this system is trying to preserve.
+Which person holds an account. §9.9 records it as metadata on the `open`
+directive (`owner`) because ownership can change over time and renaming an
+account would rewrite history — and history is the one thing this system is
+trying to preserve. The system goes no further than that: it does not classify
+property as marital or separate.
 
 ## Clearing accounts
 
@@ -86,5 +87,6 @@ configuration entry that tries to.
 2. Regenerate `ledger/accounts.beancount`. It is generated output (§9.2);
    hand-editing it is a defect and the next regeneration will erase the edit.
 3. Record the coverage start date, and any known gaps, in the same commit.
-4. If the account existed on the marriage date, record the document identifiers
-   of the statements bracketing that date so the §9.7 assertion can be anchored.
+4. Set `owner` to `self`, `spouse`, or `joint`. Nothing in the tree encodes
+   whose it is, so an account that is genuinely one person's still has to say
+   so here.

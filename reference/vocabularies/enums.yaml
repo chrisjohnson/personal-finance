@@ -21,23 +21,6 @@ vocabularies:
       - id: joint
         description: Shared between the two, used for accounts and owners of a transaction.
 
-  ownership:
-    description: >
-      An account's overall marital character (§9.9). Legal characterization can
-      change over time, which is why this is metadata and not part of the
-      account name.
-    values:
-      - id: separate
-        description: Entirely one person's property.
-      - id: marital
-        description: Entirely marital property.
-      - id: mixed
-        description: >
-          Both, typically an account opened before the marriage that later
-          received marital contributions. Requires the tracing facts in §9.9:
-          a marriage-date balance assertion, `premarital` lot labels, and
-          `character` on later inflows.
-
   tax-treatment:
     description: >
       The account's tax character (§11), which drives how gains, interest, and

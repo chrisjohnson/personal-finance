@@ -37,9 +37,3 @@ values:
       Applied to entries constructed to bridge a coverage gap (§9.11) and to
       anything whose period has no registered documents. Surfaced by the
       data-quality table (§12).
-  - id: premarital
-    question: "Was this acquired before the marriage date?"
-    description: >
-      Used as the lot label in cost specifications (§9.8) rather than as a
-      transaction tag, but listed here because it is the same idea: a fact
-      that survives later sales and reorganizations.

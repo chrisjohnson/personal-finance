@@ -44,23 +44,13 @@ values:
     description: >
       For synthetic entries, the identifier(s) of the data used to construct
       them (§9.6).
-  - id: character
-    on: [posting]
-    description: >
-      `separate` or `marital`, on inflows to a mixed account. Postings without
-      it default by date relative to the marriage date (§9.9).
   - id: owner
     on: [transaction, directive]
     description: >
       `self`, `spouse`, or `joint`. On an `open` directive it is the account's
       owner; on a transaction it overrides the account's owner when they
-      differ (§9.9).
-  - id: ownership
-    on: [directive]
-    description: >
-      `separate`, `marital`, or `mixed`, mirroring config/accounts.yaml
-      (§9.9). Ownership is metadata rather than part of the account name so
-      that a reclassification does not rewrite history.
+      differ (§9.9). Who holds an account is a recorded fact; the system does
+      not classify property further.
   - id: ytd-gross
     on: [transaction]
     pattern: "ytd-<item>"
