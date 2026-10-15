@@ -49,9 +49,13 @@ repository: its `finance/docs/` references are good design input but contain
 real account numbers and client identifiers. Rewrite them against the public
 standard; do not copy them in.
 
-Before any commit, confirm nothing above is present. The `.gitignore` rule for
-`data/` is the only automated guard until the pre-commit leak check described
-in §5.2 is built.
+Before any commit, confirm nothing above is present. Two automated guards exist:
+the `.gitignore` rule for `data/`, and `.githooks/pre-commit`, which runs
+`scripts/leakcheck.py` over staged content and refuses data-like filenames
+outside `tests/fixtures/` and `reference/`, plus content matching account-number,
+SSN, and credential shapes. A synthetic value that legitimately trips the check
+belongs in `leakcheck.allow` with a comment saying what it is — never behind a
+`--no-verify`.
 
 ## Rule 2 — tier discipline
 

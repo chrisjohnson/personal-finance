@@ -12,9 +12,17 @@ sense, and the tests should still pass.
 
 ## Status
 
-Design complete, implementation not started. The repository currently contains
-the specification and nothing else. See [Status](#status-1) below for what
-exists and what does not.
+The specification is complete, and the repository now carries the scaffold it
+describes: schemas, controlled vocabularies, the tooling package, tests, and a
+reusable setup skill.
+
+**No data has been ingested.** The ledger is an empty, valid skeleton; the
+document registry is empty; `pf register` and `pf extract` are interfaces, not
+implementations. Ingestion — registration, the Plaid extractors, the fixture
+corpus — is the next body of work and is deliberately not part of this scaffold.
+
+See [Setting up](#setting-up) to create the data layer for a household, and
+[Status](#status-1) below for the exact inventory.
 
 ## The privacy model
 
@@ -92,6 +100,47 @@ marker on each later inflow — and does the allocation only in the derived tier
 under an explicitly named method. It never presents an output as a legal
 determination of what is marital or separate property.
 
+## Setting up
+
+The data layer is a separate **private** git repository nested at `data/`. It is
+created by tooling, not by hand, and there is a skill that walks an agent through
+it end to end:
+
+```
+.agents/skills/personal-finance-setup/     the setup procedure and the interview
+```
+
+By hand, from a fresh clone:
+
+```bash
+scripts/setup-env.sh          # .venv with PyYAML, jsonschema, beancount; enables .githooks
+scripts/pf check --preflight  # verify the public/private boundary before writing anything
+scripts/pf bootstrap --dry-run
+scripts/pf bootstrap
+scripts/pf status
+scripts/pf check
+```
+
+`scripts/pf` resolves the repository root from its own location, so it works from
+any directory. The data root defaults to `data/` at the repository root and can be
+moved with the `FINANCE_DATA_ROOT` environment variable; `--data PATH` overrides
+both.
+
+Configuration lives in `data/config/` and is where every human judgment about the
+household's data goes: which accounts exist, whose they are, whether they predate
+the marriage, which employers send pay stubs. The templates document every field
+inline. `scripts/pf check --config` reports precisely which fields are still
+unanswered, using one rule throughout:
+
+> **an absent key has not been answered; a key present with `null` has been
+> answered, and the answer is "none".**
+
+Tests run with the venv:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
 ## Layout
 
 ```
@@ -100,21 +149,28 @@ personal-finance/                 this (public) repository
 ├── README.md                     this file
 ├── AGENTS.md                     rules for agents working in this repository
 ├── .gitignore                    ignores data/ entirely
-├── src/                          ingestion, extraction, matching, build tooling
-├── schemas/                      schemas for registry, extraction, tax, and config files
+├── .githooks/pre-commit          runs the leak check on every commit
+├── .agents/skills/               the setup skill, for agents and for people
+├── scripts/
+│   ├── pf                        CLI wrapper: bootstrap, register, extract, check, status
+│   ├── setup-env.sh              create .venv and enable the git hooks
+│   └── leakcheck.py              stdlib-only guard against committing personal data
+├── src/personal_finance/         bootstrap, preflight, schemas, ledger generation, status
+├── schemas/                      JSON Schema for registry, extraction, config, tax records
 ├── reference/                    non-personal reference material
 │   ├── tax-concepts.yaml         cross-year map of tax concepts to form fields
-│   ├── vocabularies/             doc types, metadata keys, tags, fidelity levels
+│   ├── vocabularies/             controlled vocabularies: doc types, metadata keys,
+│   │                             tags, fidelity levels, account types, enums
 │   └── account-tree.md           account naming conventions
 ├── tests/
-│   └── fixtures/                 SYNTHETIC sample data only
+│   └── fixtures/                 SYNTHETIC sample data only (empty until ingestion lands)
 │
 └── data/                         PRIVATE repository (own .git) — ignored by this one
 ```
 
-Tooling resolves every path relative to the repository root and locates the
-data root through configuration, so the system works wherever it is cloned and
-can run against synthetic fixtures with no data present at all.
+Tooling resolves every path relative to the repository root and locates the data
+root through configuration, so the system works wherever it is cloned and can run
+against synthetic fixtures with no data present at all.
 
 ## Where the design lives
 
@@ -130,20 +186,47 @@ files summarize.
 
 What exists today:
 
-- `DATA_ARCHITECTURE.md` — the specification.
+- `DATA_ARCHITECTURE.md` — the specification, including §16 recording the
+  amendments made alongside the first scaffold.
 - `README.md`, `AGENTS.md` — this overview and the agent rules.
 - `.gitignore` — excludes `data/`.
+- `schemas/` — JSON Schema for the registry record, the T1 extraction and its
+  record types, the four configuration files, and the tax record.
+- `reference/` — controlled vocabularies (doc types, metadata keys, tags,
+  fidelity levels, account types, closed enums), the account naming conventions,
+  and `tax-concepts.yaml` in its documented-but-unpopulated shape.
+- `src/personal_finance/` — path resolution, the data layout, preflight boundary
+  checks, `bootstrap`, `check`, `status`, schema validation, ledger generation,
+  and the register/extract **interfaces**.
+- `scripts/` — `pf` (the CLI), `setup-env.sh`, and `leakcheck.py`.
+- `.githooks/pre-commit` — runs the leak check on every commit.
+- `tests/` — 68 tests covering the bootstrap's idempotency, the boundary checks,
+  vocabulary/schema agreement, ledger generation against real `bean-check`, and
+  the leak check itself.
+- `.agents/skills/personal-finance-setup/` — the setup procedure and the
+  household interview, written so someone reusing this repository can run it
+  against their own facts.
 
-What does not exist yet: `src/`, `schemas/`, `reference/`, `tests/`, and the
-`data/` tree with its private repository. The repository is currently private
-on its host and is held to the public standard from the first commit, so that
-nothing has to be scrubbed later.
+What does not exist yet:
 
-Two safeguards described in the specification are not yet built: the schema
-definitions in `schemas/`, and the pre-commit check that refuses commits adding
-data-like files outside `tests/fixtures/` or content matching account-number
-and SSN patterns. Until that check exists, the `.gitignore` rule and review are
-the only thing standing between this repository and a leaked number.
+- **Ingestion.** `pf register` and `pf extract` are interfaces. No document has
+  ever been registered, and `data/raw/`, `data/documents/`, and
+  `data/extracted/` are empty by construction.
+- **The Plaid extractors** for transactions, investments, and liabilities, and
+  the synthetic fixture corpus in `tests/fixtures/` that would exercise them.
+- **Categorization rules, transfer matching, clearing-account reconciliation,
+  the derived tier (T3), and the tax record writers.** All specified, none built.
+- **`reference/tax-concepts.yaml` content.** The shape is documented; the
+  cross-year form map is not filled in, because a mapping written from memory
+  would be worse than none.
+- **Backups.** §5.4 requires raw files to have at least one copy outside the
+  NAS, and the private repository's only permitted remote is a bare repo on the
+  NAS. Neither is configured. Nothing errors about this, which is what makes it
+  easy to forget — and it is the one gap that can turn a disk failure into
+  permanent loss.
+
+The repository is currently private on its host and is held to the public
+standard from the first commit, so that nothing has to be scrubbed later.
 
 ## Working here
 
