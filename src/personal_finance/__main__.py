@@ -363,6 +363,8 @@ def build_parser() -> argparse.ArgumentParser:
     chk.add_argument("--schemas", action="store_true", help="validate data files against schemas/")
     chk.add_argument("--ledger", action="store_true", help="regenerate and bean-check the ledger")
     chk.add_argument("--leak", action="store_true", help="scan tracked files for personal data")
+    chk.add_argument("--invariants", action="store_true",
+                     help="check the §13 invariants over the tiers that exist")
     chk.add_argument("--staged", action="store_true", help="with --leak: scan staged content")
     chk.add_argument("--no-regenerate", action="store_true", help="with --ledger: do not rewrite")
 
@@ -412,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             "schemas": args.schemas,
             "ledger": args.ledger,
             "leak": args.leak,
+            "invariants": args.invariants,
             "staged": args.staged,
             "no_regenerate": args.no_regenerate,
         }

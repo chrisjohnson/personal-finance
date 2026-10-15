@@ -25,6 +25,11 @@
 9876543210
 5551234500
 
+# --- fabricated account number, tests/test_invariants.py ----------------------
+# Planted into a synthetic T1 record to prove the §13 "no identifiers outside
+# raw/" check fires. The test asserts the invariant catches it.
+1234567890123
+
 # --- invented SSN-shaped string, tests/test_leakcheck.py ---------------------
 # Made up for the test. It is not the SSA's published sample range, so there
 # is no chance of it colliding with a real number issued from that block.

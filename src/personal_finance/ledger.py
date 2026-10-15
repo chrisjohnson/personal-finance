@@ -192,13 +192,39 @@ def _default_prefixes() -> dict[str, str]:
         }
 
 
+def ensure_placeholders(roots: Roots) -> list[str]:
+    """Create any include-glob placeholder that is missing.
+
+    Bootstrap writes these once, but a data directory created by an older
+    bootstrap predates directories added since — and Beancount treats a glob
+    that matches nothing as an error, so the ledger stops validating with no
+    explanation a reader can act on. Checking on every ledger write makes the
+    problem self-healing instead of a trap for anyone who adopted the repo
+    earlier than today.
+    """
+    from . import layout as layout_module
+
+    created: list[str] = []
+    for entry in layout_module.LAYOUT.entries:
+        path = str(entry.path)
+        if not (path.startswith("ledger/") and path.endswith("_placeholder.beancount")):
+            continue
+        target = roots.data / path
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(entry.content or PLACEHOLDER, encoding="utf-8")
+        created.append(roots.relative(target))
+    return created
+
+
 def write_ledger(roots: Roots, accounts: list[dict], household: dict | None = None) -> list[str]:
     """Write main.beancount and accounts.beancount. Returns changed paths.
 
     Files whose content would not change are left untouched, so the mtime of an
     unchanged ledger does not churn.
     """
-    changed: list[str] = []
+    changed: list[str] = list(ensure_placeholders(roots))
 
     main_path = roots.ledger / "main.beancount"
     if _write_if_changed(main_path, MAIN_BEANCOUNT):

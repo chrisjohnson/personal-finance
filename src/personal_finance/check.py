@@ -123,6 +123,29 @@ def check_ledger(roots: Roots, *, regenerate: bool = True) -> Section:
     return Section("ledger (beancount)", ok, lines)
 
 
+def check_invariants(roots: Roots) -> Section:
+    """The §13 invariants that the current tiers make checkable."""
+    from . import invariants
+
+    report = invariants.check(roots)
+    lines: list[str] = []
+    for finding in report.failures:
+        lines.append(f"[fail] {finding.invariant}: {finding.detail}")
+    for finding in report.pending:
+        lines.append(f"[pending] {finding.invariant}: {finding.detail}")
+    if report.ok and not report.pending:
+        lines.append(f"{len(report.checked)} invariants checked, none violated")
+    elif report.ok:
+        lines.append(
+            f"{len(report.checked)} invariants checked, none violated "
+            f"({len(report.pending)} awaiting an unimplemented feature)"
+        )
+    status = None
+    if report.ok and report.pending:
+        status = f"ok, with {len(report.pending)} pending"
+    return Section("invariants (§13)", report.ok, lines, status=status)
+
+
 def check_leak(roots: Roots, *, staged: bool = False) -> Section:
     """Run the same scanner the pre-commit hook runs, over tracked files."""
     script = roots.repo / "scripts" / "leakcheck.py"
@@ -140,7 +163,9 @@ def check_leak(roots: Roots, *, staged: bool = False) -> Section:
 
 def run(roots: Roots, flags: dict) -> tuple[bool, list[Section]]:
     sections: list[Section] = []
-    every = not any(flags.get(k) for k in ("preflight", "config", "schemas", "ledger", "leak"))
+    every = not any(
+        flags.get(k) for k in ("preflight", "config", "schemas", "ledger", "leak", "invariants")
+    )
     if every or flags.get("preflight"):
         sections.append(check_preflight(roots))
     if every or flags.get("config"):
@@ -149,6 +174,8 @@ def run(roots: Roots, flags: dict) -> tuple[bool, list[Section]]:
         sections.append(check_schemas(roots))
     if every or flags.get("ledger"):
         sections.append(check_ledger(roots, regenerate=not flags.get("no_regenerate")))
+    if every or flags.get("invariants"):
+        sections.append(check_invariants(roots))
     if every or flags.get("leak"):
         sections.append(check_leak(roots, staged=flags.get("staged", False)))
     return all(section.ok for section in sections), sections
