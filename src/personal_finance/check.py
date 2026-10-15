@@ -31,19 +31,30 @@ class Section:
     name: str
     ok: bool
     lines: list[str] = field(default_factory=list)
+    #: Overrides the ok/FAILED word when the truth is neither — a passing check
+    #: that still has warnings worth surfacing.
+    status: str | None = None
 
     def render(self) -> str:
-        head = f"{self.name}: {'ok' if self.ok else 'FAILED'}"
+        verdict = self.status or ("ok" if self.ok else "FAILED")
+        head = f"{self.name}: {verdict}"
         return "\n".join([head, *[f"  {line}" for line in self.lines]])
 
 
 def check_preflight(roots: Roots) -> Section:
     checks = preflight(roots, allow_existing=True)
     fatal = failed(checks)
+    warned = [c for c in checks if not c.ok and not c.fatal]
+    status = None
+    if not fatal and warned:
+        # "all checks passed" beside a visible [warn] line teaches a reader to
+        # ignore both, so the summary has to agree with the detail.
+        status = f"ok, with {len(warned)} warning(s)"
     return Section(
         "preflight (repository boundary)",
         not fatal,
         [c.render() for c in checks],
+        status,
     )
 
 

@@ -144,7 +144,13 @@ def main(argv: list[str] | None = None) -> int:
         for section in sections:
             print(section.render())
             print()
-        print("check: " + ("all checks passed" if ok else "FAILURES ABOVE"))
+        warned = [s for s in sections if s.status]
+        if not ok:
+            print("check: FAILURES ABOVE")
+        elif warned:
+            print(f"check: passed, with warnings in {len(warned)} section(s)")
+        else:
+            print("check: all checks passed")
         return 0 if ok else 1
 
     if args.command == "status":

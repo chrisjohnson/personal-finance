@@ -173,8 +173,8 @@ def check_data_state(roots: Roots, allow_existing: bool) -> Check:
         return Check(
             "data-empty-or-forced",
             True,
-            f"data/ has {len(children)} entr(y/ies); proceeding without deleting "
-            "anything",
+            f"data/ has {len(children)} entries; the bootstrap will top up what "
+            "is missing and overwrite nothing",
             fatal=False,
         )
     return Check(
