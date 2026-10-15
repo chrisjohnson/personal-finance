@@ -2,17 +2,28 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/personal-finance/schemas/extraction.schema.json",
   "title": "Tier 1 extraction file",
-  "description": "Faithful transcription of one registered document, stored at data/extracted/<YYYY>/<doc-id>.json. Extraction carries no judgment: no categories, no ledger accounts, no reconciliation (§8).",
+  "description": "Faithful transcription of one registered document, stored at data/extracted/<YYYY>/<doc-id>.json. Extraction carries no judgment: no categories, no ledger accounts, no reconciliation (\u00a78).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["header", "records"],
+  "required": [
+    "header",
+    "records"
+  ],
   "properties": {
     "header": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["doc-id", "sha256", "extractor", "extracted-at"],
+      "required": [
+        "doc-id",
+        "sha256",
+        "extractor",
+        "extracted-at"
+      ],
       "properties": {
-        "doc-id": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
+        "doc-id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{16}$"
+        },
         "sha256": {
           "type": "string",
           "description": "Must match the registry record for doc-id; a mismatch means the extraction is stale or the file changed.",
@@ -21,10 +32,19 @@
         "extractor": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["name", "version"],
+          "required": [
+            "name",
+            "version"
+          ],
           "properties": {
-            "name": { "type": "string", "minLength": 1 },
-            "version": { "type": "string", "minLength": 1 }
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
         "extracted-at": {
@@ -32,10 +52,15 @@
           "format": "date-time",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})$"
         },
-        "doc-type": { "type": "string" },
+        "doc-type": {
+          "type": "string"
+        },
         "accounts": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" }
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          }
         },
         "source-format": {
           "type": "string",
@@ -43,28 +68,47 @@
         },
         "warnings": {
           "type": "array",
-          "description": "Non-fatal observations an extractor wants a human to see — pending rows excluded from the ledger, a missing cursor. Recorded in the file so the caveat travels with the data instead of living in a log nobody reads.",
-          "items": { "type": "string" }
+          "description": "Non-fatal observations an extractor wants a human to see \u2014 pending rows excluded from the ledger, a missing cursor. Recorded in the file so the caveat travels with the data instead of living in a log nobody reads.",
+          "items": {
+            "type": "string"
+          }
         },
         "totals-check": {
           "type": "object",
-          "description": "Result of §8's verification against the document's own internal totals. An extraction that fails is not ingested further.",
+          "description": "Result of \u00a78's verification against the document's own internal totals. An extraction that fails is not ingested further.",
           "additionalProperties": false,
-          "required": ["passed"],
+          "required": [
+            "passed"
+          ],
           "properties": {
-            "passed": { "type": "boolean" },
+            "passed": {
+              "type": "boolean"
+            },
             "checks": {
               "type": "array",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "passed"],
+                "required": [
+                  "name",
+                  "passed"
+                ],
                 "properties": {
-                  "name": { "type": "string" },
-                  "passed": { "type": "boolean" },
-                  "expected": { "type": "string" },
-                  "actual": { "type": "string" },
-                  "tolerance": { "type": "string" }
+                  "name": {
+                    "type": "string"
+                  },
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "expected": {
+                    "type": "string"
+                  },
+                  "actual": {
+                    "type": "string"
+                  },
+                  "tolerance": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -74,13 +118,15 @@
     },
     "records": {
       "type": "array",
-      "items": { "$ref": "#/$defs/record" }
+      "items": {
+        "$ref": "#/$defs/record"
+      }
     }
   },
   "$defs": {
     "amount": {
       "type": "string",
-      "description": "Exact decimal, never a float (§2). Sign follows the source document's own convention; normalization lives alongside, never in place.",
+      "description": "Exact decimal, never a float (\u00a72). Sign follows the source document's own convention; normalization lives alongside, never in place.",
       "pattern": "^-?\\d+(\\.\\d{1,6})?$"
     },
     "date": {
@@ -89,11 +135,14 @@
     },
     "record": {
       "type": "object",
-      "required": ["record-id", "type"],
+      "required": [
+        "record-id",
+        "type"
+      ],
       "properties": {
         "record-id": {
           "type": "string",
-          "description": "Stable identity (§8): <account-slug>:<institution-id> when the institution provides one, otherwise a hash of account slug, posted date, amount, and raw description plus an occurrence index.",
+          "description": "Stable identity (\u00a78): <account-slug>:<institution-id> when the institution provides one, otherwise a hash of account slug, posted date, amount, and raw description plus an occurrence index.",
           "minLength": 3
         },
         "type": {
@@ -112,10 +161,18 @@
             "raw-payload"
           ]
         },
-        "source-doc": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
-        "account-slug": { "type": "string" },
+        "source-doc": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{16}$"
+        },
+        "account-slug": {
+          "type": "string"
+        },
         "institution-id": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "The identifier the source itself uses, verbatim: an OFX FITID, a Plaid transaction_id, a brokerage trade number."
         },
         "occurrence": {
@@ -125,124 +182,298 @@
         },
         "pending": {
           "type": "boolean",
-          "description": "Recorded faithfully because the document says so. Pending rows are never ingested into the ledger (§9.4), and the importer filters on this field rather than dropping it here."
+          "description": "Recorded faithfully because the document says so. Pending rows are never ingested into the ledger (\u00a79.4), and the importer filters on this field rather than dropping it here."
         }
       },
       "allOf": [
         {
-          "if": { "properties": { "type": { "const": "transaction-row" } } },
-          "then": {
-            "required": ["date", "amount", "raw-description"],
+          "if": {
             "properties": {
-              "date": { "$ref": "#/$defs/date" },
-              "posted-date": { "$ref": "#/$defs/date" },
-              "transaction-date": { "$ref": "#/$defs/date" },
+              "type": {
+                "const": "transaction-row"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "date",
+              "amount",
+              "raw-description"
+            ],
+            "properties": {
+              "date": {
+                "$ref": "#/$defs/date"
+              },
+              "posted-date": {
+                "$ref": "#/$defs/date"
+              },
+              "transaction-date": {
+                "$ref": "#/$defs/date"
+              },
               "amount": {
                 "$ref": "#/$defs/amount",
-                "description": "The value exactly as the source states it, including the source's own sign convention. Never rewritten in place (§8)."
+                "description": "The value exactly as the source states it, including the source's own sign convention. Never rewritten in place (\u00a78)."
               },
               "amount-accounting": {
                 "$ref": "#/$defs/amount",
                 "description": "The same magnitude normalized so that positive increases the balance of an asset account. Stored alongside the verbatim value, never instead of it. The rule that produced it is recorded in the header's `sign-convention`."
               },
               "sign-convention": {
-                "type": ["string", "null"],
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "description": "How the source signs amounts, e.g. 'positive-is-outflow'. Makes the normalization auditable rather than folklore."
               },
               "delta": {
-                "type": ["string", "null"],
-                "description": "For a cursor-based feed (§7): whether this fetch added or modified the record. A removed transaction is a separate `delta-removal` record, because it has no amount to transcribe.",
-                "enum": ["added", "modified", null]
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "For a cursor-based feed (\u00a77): whether this fetch added or modified the record. A removed transaction is a separate `delta-removal` record, because it has no amount to transcribe.",
+                "enum": [
+                  "added",
+                  "modified",
+                  null
+                ]
               },
-              "currency": { "type": "string" },
+              "currency": {
+                "type": "string"
+              },
               "raw-description": {
                 "type": "string",
                 "description": "Verbatim, in the document's own terms. Never overwritten."
               },
               "normalized-description": {
                 "type": "string",
-                "description": "Stored alongside the original, never in place of it (§8)."
+                "description": "Stored alongside the original, never in place of it (\u00a78)."
               },
-              "payee": { "type": ["string", "null"] },
-              "merchant-name": { "type": ["string", "null"] },
-              "website": { "type": ["string", "null"] },
-              "payment-channel": { "type": ["string", "null"] },
-              "running-balance": { "$ref": "#/$defs/amount" },
+              "payee": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "merchant-name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "website": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "payment-channel": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "running-balance": {
+                "$ref": "#/$defs/amount"
+              },
               "category": {
                 "type": "object",
-                "description": "A third party's categorization, transcribed verbatim because the document contains it. It is not the ledger account: judgment enters only through config rules (§9.12).",
+                "description": "A third party's categorization, transcribed verbatim because the document contains it. It is not the ledger account: judgment enters only through config rules (\u00a79.12).",
                 "additionalProperties": false,
                 "properties": {
-                  "scheme": { "type": "string", "examples": ["plaid-personal-finance-category"] },
-                  "level-1": { "type": "string" },
-                  "level-2": { "type": "string" },
-                  "confidence": { "type": ["string", "null"] }
+                  "scheme": {
+                    "type": "string",
+                    "examples": [
+                      "plaid-personal-finance-category"
+                    ]
+                  },
+                  "level-1": {
+                    "type": "string"
+                  },
+                  "level-2": {
+                    "type": "string"
+                  },
+                  "confidence": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
                 }
               },
-              "check-number": { "type": ["string", "null"] },
+              "check-number": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "original-description": {
-                "type": ["string", "null"],
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "description": "The institution's unparsed description line, when the source provides one separately from the cleaned name."
               }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "delta-removal" } } },
-          "then": {
-            "description": "A transaction the feed reports as no longer existing. Recorded rather than dropped: §7 keeps every fetch immutable, so the removal has to be part of the record or the deletion is invisible to everything downstream.",
-            "required": ["removed-transaction-id", "account-slug"],
+          "if": {
             "properties": {
-              "removed-transaction-id": { "type": "string", "minLength": 1 },
-              "account-slug": { "type": "string" },
-              "reason": { "type": ["string", "null"] }
+              "type": {
+                "const": "delta-removal"
+              }
             }
-          }
-        },
-        {
-          "if": { "properties": { "type": { "const": "statement-summary" } } },
+          },
           "then": {
-            "required": ["period-start", "period-end"],
+            "description": "A transaction the feed reports as no longer existing. Recorded rather than dropped: \u00a77 keeps every fetch immutable, so the removal has to be part of the record or the deletion is invisible to everything downstream.",
+            "required": [
+              "removed-transaction-id",
+              "account-slug"
+            ],
             "properties": {
-              "period-start": { "$ref": "#/$defs/date" },
-              "period-end": { "$ref": "#/$defs/date" },
-              "opening-balance": { "$ref": "#/$defs/amount" },
-              "closing-balance": { "$ref": "#/$defs/amount" },
-              "total-credits": { "$ref": "#/$defs/amount" },
-              "total-debits": { "$ref": "#/$defs/amount" },
-              "as-of": { "$ref": "#/$defs/date" },
-              "balance-kind": {
+              "removed-transaction-id": {
                 "type": "string",
-                "description": "Whether the balance is a printed period-end total or an as-of-now figure. Only the former supports a §9.7 assertion.",
-                "enum": ["period-end", "as-of-now", "available", "led"]
+                "minLength": 1
+              },
+              "account-slug": {
+                "type": "string"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "holding" } } },
-          "then": {
-            "required": ["security-id", "quantity", "as-of"],
+          "if": {
             "properties": {
-              "security-id": { "type": "string" },
-              "quantity": { "$ref": "#/$defs/amount" },
-              "price": { "$ref": "#/$defs/amount" },
-              "market-value": { "$ref": "#/$defs/amount" },
-              "cost-basis": { "$ref": "#/$defs/amount" },
-              "as-of": { "$ref": "#/$defs/date" },
+              "type": {
+                "const": "statement-summary"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "period-start",
+              "period-end"
+            ],
+            "properties": {
+              "period-start": {
+                "$ref": "#/$defs/date"
+              },
+              "period-end": {
+                "$ref": "#/$defs/date"
+              },
+              "opening-balance": {
+                "$ref": "#/$defs/amount"
+              },
+              "closing-balance": {
+                "$ref": "#/$defs/amount"
+              },
+              "total-credits": {
+                "$ref": "#/$defs/amount"
+              },
+              "total-debits": {
+                "$ref": "#/$defs/amount"
+              },
+              "as-of": {
+                "$ref": "#/$defs/date"
+              },
+              "balance-kind": {
+                "type": "string",
+                "description": "Whether the balance is a printed period-end total or an as-of-now figure. Only the former supports a \u00a79.7 assertion.",
+                "enum": [
+                  "period-end",
+                  "as-of-now",
+                  "available",
+                  "led"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "holding"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "security-id",
+              "quantity",
+              "as-of"
+            ],
+            "properties": {
+              "security-id": {
+                "type": "string"
+              },
+              "quantity": {
+                "$ref": "#/$defs/amount"
+              },
+              "price": {
+                "$ref": "#/$defs/amount"
+              },
+              "market-value": {
+                "$ref": "#/$defs/amount"
+              },
+              "cost-basis": {
+                "$ref": "#/$defs/amount"
+              },
+              "as-of": {
+                "$ref": "#/$defs/date"
+              },
+              "price-as-of": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "vested-quantity": {
+                "$ref": "#/$defs/amount"
+              },
+              "vested-value": {
+                "$ref": "#/$defs/amount"
+              },
               "tax-lots": {
                 "type": "array",
                 "description": "Lot detail as reported. An empty array means the institution provides none, which is a fact about the source, not an omission.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["quantity"],
+                  "required": [
+                    "quantity"
+                  ],
                   "properties": {
-                    "quantity": { "$ref": "#/$defs/amount" },
-                    "basis": { "$ref": "#/$defs/amount" },
-                    "price": { "$ref": "#/$defs/amount" },
-                    "purchase-date": { "$ref": "#/$defs/date" },
-                    "trader-id": { "type": ["string", "null"] }
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "quantity": {
+                      "$ref": "#/$defs/amount"
+                    },
+                    "basis": {
+                      "$ref": "#/$defs/amount"
+                    },
+                    "price": {
+                      "$ref": "#/$defs/amount"
+                    },
+                    "purchase-date": {
+                      "$ref": "#/$defs/date"
+                    },
+                    "trader-id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
                   }
                 }
               }
@@ -250,51 +481,194 @@
           }
         },
         {
-          "if": { "properties": { "type": { "const": "security" } } },
-          "then": {
-            "required": ["security-id", "name"],
+          "if": {
             "properties": {
-              "security-id": { "type": "string" },
-              "name": { "type": "string" },
-              "ticker-symbol": { "type": ["string", "null"] },
-              "isin": { "type": ["string", "null"] },
-              "cusip": { "type": ["string", "null"] },
-              "sedol": { "type": ["string", "null"] },
-              "type": { "type": ["string", "null"] },
-              "subtype": { "type": ["string", "null"] },
-              "is-cash-equivalent": { "type": "boolean" },
-              "iso-currency-code": { "type": ["string", "null"] },
-              "close-price": { "$ref": "#/$defs/amount" },
-              "close-price-as-of": { "type": ["string", "null"] }
+              "type": {
+                "const": "security"
+              }
             }
-          }
-        },
-        {
-          "if": { "properties": { "type": { "const": "trade" } } },
+          },
           "then": {
-            "required": ["date", "type", "security-id", "quantity", "amount"],
+            "required": [
+              "security-id",
+              "name"
+            ],
             "properties": {
-              "date": { "$ref": "#/$defs/date" },
-              "security-id": { "type": "string" },
-              "quantity": { "$ref": "#/$defs/amount" },
-              "price": { "$ref": "#/$defs/amount" },
-              "amount": { "$ref": "#/$defs/amount" },
-              "fees": { "$ref": "#/$defs/amount" },
-              "trade-type": { "type": "string" },
-              "subtype": { "type": ["string", "null"] },
-              "settlement-date": { "type": ["string", "null"] },
-              "cancel-transaction-id": { "type": ["string", "null"] },
-              "source-type": {
-                "type": ["string", "null"],
-                "description": "The source's own classification, verbatim — e.g. Plaid's type/subtype pair, which is what the mapping in reference/plaid-investment-kinds.yaml consumes."
+              "security-id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "ticker-symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "isin": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cusip": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sedol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "subtype": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "is-cash-equivalent": {
+                "type": "boolean"
+              },
+              "iso-currency-code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "close-price": {
+                "$ref": "#/$defs/amount"
+              },
+              "close-price-as-of": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "security-type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The instrument type the source reports, e.g. 'etf', 'mutual fund', 'stock'. Kept separate from the record discriminator `type`."
               }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "paystub-line" } } },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "trade"
+              }
+            }
+          },
           "then": {
-            "required": ["label", "section", "current-amount"],
+            "required": [
+              "date",
+              "type",
+              "amount"
+            ],
+            "properties": {
+              "date": {
+                "$ref": "#/$defs/date"
+              },
+              "security-id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Null for a cash movement with no security attached, such as a contribution or a sweep."
+              },
+              "quantity": {
+                "$ref": "#/$defs/amount"
+              },
+              "price": {
+                "$ref": "#/$defs/amount"
+              },
+              "amount": {
+                "$ref": "#/$defs/amount"
+              },
+              "fees": {
+                "$ref": "#/$defs/amount"
+              },
+              "trade-type": {
+                "type": "string"
+              },
+              "subtype": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "settlement-date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cancel-transaction-id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source-type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The source's own classification, verbatim \u2014 e.g. Plaid's type/subtype pair, which is what the mapping in reference/plaid-investment-kinds.yaml consumes."
+              },
+              "kind": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Semantic kind resolved from reference/plaid-investment-kinds.yaml. Format classification, not accounting judgment: it says what kind of event the payload describes, not which ledger account to touch."
+              },
+              "kind-confidence": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "high",
+                  "medium",
+                  "low",
+                  null
+                ]
+              },
+              "kind-source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "needs-review": {
+                "type": "boolean",
+                "description": "True when the map could not decide the direction and a human must. Surfaced rather than guessed: a mis-directed trade corrupts cash and position totals at once."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "paystub-line"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "label",
+              "section",
+              "current-amount"
+            ],
             "properties": {
               "label": {
                 "type": "string",
@@ -302,64 +676,186 @@
               },
               "section": {
                 "type": "string",
-                "enum": ["earnings", "taxes", "pre-tax-deductions", "post-tax-deductions", "employer-contributions", "net", "other"]
+                "enum": [
+                  "earnings",
+                  "taxes",
+                  "pre-tax-deductions",
+                  "post-tax-deductions",
+                  "employer-contributions",
+                  "net",
+                  "other"
+                ]
               },
-              "current-amount": { "$ref": "#/$defs/amount" },
-              "ytd-amount": { "$ref": "#/$defs/amount" },
-              "hours": { "$ref": "#/$defs/amount" },
-              "rate": { "$ref": "#/$defs/amount" }
+              "current-amount": {
+                "$ref": "#/$defs/amount"
+              },
+              "ytd-amount": {
+                "$ref": "#/$defs/amount"
+              },
+              "hours": {
+                "$ref": "#/$defs/amount"
+              },
+              "rate": {
+                "$ref": "#/$defs/amount"
+              }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "tax-form-field" } } },
-          "then": {
-            "required": ["form", "field", "value"],
+          "if": {
             "properties": {
-              "form": { "type": "string" },
-              "form-revision": { "type": ["string", "integer", "null"] },
+              "type": {
+                "const": "tax-form-field"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "form",
+              "field",
+              "value"
+            ],
+            "properties": {
+              "form": {
+                "type": "string"
+              },
+              "form-revision": {
+                "type": [
+                  "string",
+                  "integer",
+                  "null"
+                ]
+              },
               "field": {
                 "type": "string",
                 "description": "Canonical field code: line11, line1a, box1, box12.D.",
                 "pattern": "^(line\\d+[a-z]?|box\\d+(\\.[A-Z]{1,2})?|[a-z][a-zA-Z0-9]*)$"
               },
-              "label": { "type": "string", "description": "As printed on that year's form." },
-              "value": { "type": ["string", "boolean", "null"] },
-              "unit": { "type": "string", "enum": ["usd", "percent", "boolean", "date", "text"] }
+              "label": {
+                "type": "string",
+                "description": "As printed on that year's form."
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "usd",
+                  "percent",
+                  "boolean",
+                  "date",
+                  "text"
+                ]
+              }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "liability" } } },
-          "then": {
-            "required": ["liability-type", "account-id"],
+          "if": {
             "properties": {
-              "liability-type": { "type": "string", "enum": ["student", "mortgage", "credit", "line-of-credit", "other"] },
-              "account-id": { "type": "string" },
-              "balance": { "$ref": "#/$defs/amount" },
-              "credit-limit": { "$ref": "#/$defs/amount" },
-              "available-credit": { "$ref": "#/$defs/amount" },
-              "as-of": { "$ref": "#/$defs/date" },
-              "apapr": { "$ref": "#/$defs/amount" },
-              "interest-rate": { "$ref": "#/$defs/amount" },
-              "next-payment-amount": { "$ref": "#/$defs/amount" },
-              "next-payment-date": { "type": ["string", "null"] },
-              "loan-status": { "type": ["string", "null"] },
-              "statement-balance": { "$ref": "#/$defs/amount" },
-              "minimum-payment-due": { "$ref": "#/$defs/amount" }
+              "type": {
+                "const": "liability"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "liability-type",
+              "account-id"
+            ],
+            "properties": {
+              "liability-type": {
+                "type": "string",
+                "enum": [
+                  "student",
+                  "mortgage",
+                  "credit",
+                  "line-of-credit",
+                  "other"
+                ]
+              },
+              "account-id": {
+                "type": "string"
+              },
+              "balance": {
+                "$ref": "#/$defs/amount"
+              },
+              "credit-limit": {
+                "$ref": "#/$defs/amount"
+              },
+              "available-credit": {
+                "$ref": "#/$defs/amount"
+              },
+              "as-of": {
+                "$ref": "#/$defs/date"
+              },
+              "apapr": {
+                "$ref": "#/$defs/amount"
+              },
+              "interest-rate": {
+                "$ref": "#/$defs/amount"
+              },
+              "next-payment-amount": {
+                "$ref": "#/$defs/amount"
+              },
+              "next-payment-date": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "loan-status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "statement-balance": {
+                "$ref": "#/$defs/amount"
+              },
+              "minimum-payment-due": {
+                "$ref": "#/$defs/amount"
+              }
             }
           }
         },
         {
-          "if": { "properties": { "type": { "const": "raw-payload" } } },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "raw-payload"
+              }
+            }
+          },
           "then": {
             "description": "Fallback for a document with no structured extractor yet: the payload is registered and its shape recorded, but nothing is transcribed. Explicit, so 'not extracted' is never mistaken for 'nothing in it'.",
-            "required": ["reason"],
+            "required": [
+              "reason"
+            ],
             "properties": {
-              "reason": { "type": "string", "minLength": 1 },
-              "content-sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-              "byte-length": { "type": "integer", "minimum": 0 },
-              "top-level-keys": { "type": "array", "items": { "type": "string" } }
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "content-sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "byte-length": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "top-level-keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           }
         }

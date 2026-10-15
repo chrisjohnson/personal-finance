@@ -154,6 +154,22 @@ kinds:
     ledger_shape: >
       Recorded in T1 because the document says it, never turned into a posting.
       §9.4: pending transactions are never ingested.
+  - id: sweep-in
+    summary: >
+      Internal movement from cash into a money-market position in the same
+      account. Not a contribution: no money entered the account.
+    ledger_shape: >
+      A transfer between two holdings of the same account, netting to zero
+      within it. Booking it as a contribution would invent an inflow and inflate
+      lifetime contributions, which matters for IRA and 401(k) limits.
+  - id: sweep-out
+    summary: >
+      Internal movement from a money-market position into cash in the same
+      account. Not a withdrawal, and not a fee.
+    ledger_shape: >
+      A transfer between two holdings of the same account, netting to zero.
+      Booking it as a fee would create an expense that is not deductible and
+      never appears on any tax form.
   - id: ambiguous
     summary: >
       The pair cannot be classified from type and subtype alone.
@@ -432,28 +448,45 @@ institution_quirks:
       (no license file in that repository; finding restated, code not copied)
     verified_by_us: false
     quirks:
-      - observed: '{type: cash, subtype: deposit, name: "Sweep out"}'
+      - observed:
+          type: cash
+          subtype: deposit
+          names: ["Sweep out"]
         means: sweep-out
         instead_of: contribution
         note: >
           Vanguard reports a money-market sweep out as a cash deposit whose
           *name* says "Sweep out". The name is doing work the type does not.
-      - observed: '{type: cash, subtype: withdrawal, name: "Sweep in"}'
+      - observed:
+          type: cash
+          subtype: withdrawal
+          names: ["Sweep in"]
         means: sweep-in
         instead_of: withdrawal
-      - observed: '{type: fee, subtype: interest}'
+      - observed:
+          type: fee
+          subtype: interest
         means: sweep-out
         instead_of: income-interest
         note: >
           A money-market-to-cash sweep arrives as fee/interest. Booking it as
           interest income would invent taxable income that does not exist.
-      - observed: '{type: transfer, subtype: transfer, name: "Sweep in"|"Sweep out"}'
-        means: sweep-in-or-out-by-name
+      - observed:
+          type: transfer
+          subtype: transfer
+          names: ["Sweep in"]
+        means: sweep-in
+        instead_of: ambiguous-by-sign
+      - observed:
+          type: transfer
+          subtype: transfer
+          names: ["Sweep out"]
+        means: sweep-out
         instead_of: ambiguous-by-sign
         note: >
           Vanguard began using transfer/transfer for sweeps at some point, so
           the same economic event arrives under three different type/subtype
-          pairs depending on the era. Any importer that keys only on type and
+          pairs depending on the era. An importer keying only on type and
           subtype will mis-book one of the three.
     consequence: >
       A sweep is an internal movement between two holdings of the same account,

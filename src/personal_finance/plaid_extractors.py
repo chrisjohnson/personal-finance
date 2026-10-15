@@ -33,7 +33,9 @@ from .extraction import (
     FormatExtractor,
     TotalsCheck,
     assign_occurrences,
+    check_holdings_value,
     money,
+    price,
     record_id,
 )
 from .paths import Roots
@@ -246,4 +248,295 @@ def build_extractors(resolver: AccountResolver) -> list[FormatExtractor]:
 
     Investments and liabilities join as they land (2e, 2f).
     """
-    return [PlaidTransactionsExtractor(resolver)]
+    return [
+        PlaidTransactionsExtractor(resolver),
+        PlaidHoldingsExtractor(resolver),
+        PlaidInvestmentsExtractor(resolver),
+    ]
+
+
+# --- investments --------------------------------------------------------------
+
+
+def _security_record(sec: dict, doc_id: str) -> dict:
+    """A security declaration. Names, tickers, and identifiers are transcribed
+    as the source gives them; nothing here decides what the security *is*."""
+    record: dict[str, Any] = {
+        "record-id": f"{doc_id}:security:{sec.get('security_id')}",
+        "type": "security",
+        "source-doc": doc_id,
+        "security-id": str(sec.get("security_id")),
+        "name": _text(sec.get("name")) or "",
+    }
+    for src, dst in (
+        ("ticker_symbol", "ticker-symbol"),
+        ("isin", "isin"),
+        ("cusip", "cusip"),
+        ("sedol", "sedol"),
+        ("figi", "figi"),
+        ("market_identifier_code", "market-identifier-code"),
+        ("institution_security_id", "institution-security-id"),
+        ("close_price_as_of", "close-price-as-of"),
+        ("update_datetime", "update-datetime"),
+    ):
+        if (value := _text(sec.get(src))) is not None:
+            record[dst] = value
+    if (stype := _text(sec.get("type"))):
+        # The discriminator stays "security"; Plaid's own instrument type needs
+        # its own field rather than overwriting it.
+        record["security-type"] = stype
+    if (subtype := _text(sec.get("subtype"))):
+        record["subtype"] = subtype
+    if sec.get("is_cash_equivalent") is not None:
+        record["is-cash-equivalent"] = bool(sec["is_cash_equivalent"])
+    if sec.get("close_price") is not None:
+        record["close-price"] = str(price(sec["close_price"], context="security close_price"))
+    if (currency := _text(sec.get("iso_currency_code"))):
+        record["iso-currency-code"] = currency
+    return record
+
+
+def _holding_record(holding: dict, doc_id: str, slug: str, fallback_as_of: str) -> tuple[dict, str]:
+    """One position, with its tax lots when the institution reports them.
+
+    Returns the record and where the as-of date came from, so a caller can warn
+    when the payload itself did not state one.
+    """
+    as_of = _date(holding.get("institution_price_as_of")) or fallback_as_of
+    source = "payload" if _date(holding.get("institution_price_as_of")) else "registry-record"
+    record: dict[str, Any] = {
+        "record-id": f"{doc_id}:holding:{slug}:{holding.get('security_id')}",
+        "type": "holding",
+        "source-doc": doc_id,
+        "account-slug": slug,
+        "security-id": str(holding.get("security_id")),
+        "quantity": str(money(holding.get("quantity"), places=6, context="holding quantity")),
+        "as-of": as_of,
+    }
+    if holding.get("institution_price") is not None:
+        record["price"] = str(price(holding["institution_price"], context="institution_price"))
+    if holding.get("institution_value") is not None:
+        record["market-value"] = str(money(holding["institution_value"], context="institution_value"))
+    if holding.get("cost_basis") is not None:
+        record["cost-basis"] = str(money(holding["cost_basis"], context="cost_basis"))
+    if holding.get("vested_quantity") is not None:
+        record["vested-quantity"] = str(money(holding["vested_quantity"], places=6))
+    if holding.get("vested_value") is not None:
+        record["vested-value"] = str(money(holding["vested_value"]))
+    lots = []
+    for lot in holding.get("tax_lots") or []:
+        entry: dict[str, Any] = {
+            "quantity": str(money(lot.get("quantity"), places=6, context="tax lot quantity"))
+        }
+        if (lot_id := _text(lot.get("id"))):
+            entry["id"] = lot_id
+        if lot.get("cost_basis") is not None:
+            entry["basis"] = str(money(lot["cost_basis"]))
+        if lot.get("price") is not None:
+            entry["price"] = str(price(lot["price"]))
+        if (purchase := _date(lot.get("purchase_date"))):
+            entry["purchase-date"] = purchase
+        if (trader := _text(lot.get("trader_id"))):
+            entry["trader-id"] = trader
+        lots.append(entry)
+    # An empty list is preserved: it says the institution provides no lot-level
+    # data, which is a fact about the source and changes what the ledger can do.
+    record["tax-lots"] = lots
+    return record, source
+
+
+class PlaidHoldingsExtractor(FormatExtractor):
+    """`/investments/holdings/get` — securities and positions."""
+
+    name = "plaid-holdings"
+    version = "1"
+    doc_types = ("plaid-holdings",)
+
+    def __init__(self, resolver: AccountResolver):
+        self.resolver = resolver
+
+    def can_handle(self, payload: Any) -> bool:
+        return isinstance(payload, dict) and "holdings" in payload and "securities" in payload
+
+    def extract(self, payload: dict, record: dict, roots: Roots) -> ExtractionResult:
+        doc_id = record["doc-id"]
+        fallback = _date(record.get("period-end")) or _date(record.get("document-date")) or _date(record.get("retrieved"))
+        if not fallback:
+            raise ExtractionError(
+                f"{doc_id}: holdings payload states no price date and the registry "
+                "record has no period-end, document-date, or retrieved date to use"
+            )
+        rows: list[dict] = []
+        accounts: set[str] = set()
+        checks: list[TotalsCheck] = []
+        warnings: list[str] = []
+
+        for sec in payload.get("securities") or []:
+            rows.append(_security_record(sec, doc_id))
+        known_security_ids = {s.get("security_id") for s in payload.get("securities") or []}
+
+        value_checks: list[TotalsCheck] = []
+        for holding in payload.get("holdings") or []:
+            slug = _account_of(holding, self.resolver)
+            accounts.add(slug)
+            row, as_of_source = _holding_record(holding, doc_id, slug, fallback)
+            if as_of_source != "payload":
+                warnings.append(
+                    f"{slug}/{row['security-id']}: as-of date taken from the registry "
+                    "record, not the payload"
+                )
+            rows.append(row)
+            if all(k in row for k in ("quantity", "price", "market-value")):
+                value_checks.append(check_holdings_value(
+                    quantity=Decimal(row["quantity"]),
+                    price=Decimal(row["price"]),
+                    market_value=Decimal(row["market-value"]),
+                ))
+        failed_values = [c for c in value_checks if not c.passed]
+        if value_checks:
+            checks.append(TotalsCheck(
+                name="holdings-value",
+                passed=not failed_values,
+                expected=f"{len(value_checks) - len(failed_values)}/{len(value_checks)} within tolerance",
+                actual=f"{len(failed_values)} mismatched",
+            ))
+
+        orphans = sorted({
+            h.get("security_id") for h in payload.get("holdings") or []
+            if h.get("security_id") not in known_security_ids
+        })
+        if orphans:
+            checks.append(TotalsCheck(
+                name="security-references",
+                passed=False,
+                expected="every holding names a declared security",
+                actual=f"{len(orphans)} holding(s) reference undeclared security ids",
+            ))
+        else:
+            checks.append(TotalsCheck(name="security-references", passed=True))
+
+        return ExtractionResult(
+            source_format="plaid/investments-holdings-get",
+            records=rows,
+            checks=checks,
+            warnings=warnings,
+            accounts=sorted(accounts),
+        )
+
+
+class PlaidInvestmentsExtractor(FormatExtractor):
+    """`/investments/transactions/get` — trades, dividends, sweeps, transfers."""
+
+    name = "plaid-investments"
+    version = "1"
+    doc_types = ("plaid-investments",)
+
+    def __init__(self, resolver: AccountResolver):
+        self.resolver = resolver
+
+    def can_handle(self, payload: Any) -> bool:
+        return isinstance(payload, dict) and "investment_transactions" in payload
+
+    def extract(self, payload: dict, record: dict, roots: Roots) -> ExtractionResult:
+        from .plaid_kinds import classify
+
+        doc_id = record["doc-id"]
+        institution = _text(record.get("institution"))
+        rows: list[dict] = []
+        accounts: set[str] = set()
+        checks: list[TotalsCheck] = []
+        warnings: list[str] = []
+
+        for sec in payload.get("securities") or []:
+            rows.append(_security_record(sec, doc_id))
+        known_security_ids = {s.get("security_id") for s in payload.get("securities") or []}
+
+        for tx in payload.get("investment_transactions") or []:
+            slug = _account_of(tx, self.resolver)
+            accounts.add(slug)
+            posted = _date(tx.get("date")) or _date(tx.get("transaction_datetime"))
+            if not posted:
+                raise ExtractionError(
+                    f"investment transaction {tx.get('investment_transaction_id', '?')}: no date"
+                )
+            kind = classify(
+                roots,
+                tx_type=tx.get("type"),
+                subtype=tx.get("subtype"),
+                institution=institution,
+                name=tx.get("name"),
+            )
+            row: dict[str, Any] = {
+                "record-id": f"{slug}:{tx['investment_transaction_id']}",
+                "type": "trade",
+                "source-doc": doc_id,
+                "account-slug": slug,
+                "institution-id": str(tx["investment_transaction_id"]),
+                "date": posted,
+                "security-id": _text(tx.get("security_id")),
+                "raw-description": _text(tx.get("name")) or "",
+                "trade-type": _text(tx.get("type")),
+                "subtype": _text(tx.get("subtype")),
+                "source-type": f"{tx.get('type')}/{tx.get('subtype')}",
+                "kind": kind.kind,
+                "kind-confidence": kind.confidence,
+                "kind-source": kind.source,
+            }
+            if tx.get("quantity") is not None:
+                row["quantity"] = str(money(tx["quantity"], places=6, context="trade quantity"))
+            if tx.get("price") is not None:
+                row["price"] = str(price(tx["price"], context="trade price"))
+            if tx.get("amount") is not None:
+                amount = money(tx.get("amount"), context="trade amount")
+                row["amount"] = str(amount)
+                row["amount-accounting"] = str(-amount)
+                row["sign-convention"] = PLAID_SIGN_CONVENTION
+            if tx.get("fees") is not None:
+                row["fees"] = str(money(tx["fees"], context="trade fees"))
+            if (cancel := _text(tx.get("cancel_transaction_id"))):
+                row["cancel-transaction-id"] = cancel
+            if (currency := _text(tx.get("iso_currency_code"))):
+                row["currency"] = currency
+            if kind.needs_review:
+                row["needs-review"] = True
+                warnings.append(
+                    f"{row['record-id']}: {kind.source} could not decide direction; "
+                    "needs a config override before it can be booked (§9.12)"
+                )
+            elif kind.confidence == "low":
+                warnings.append(
+                    f"{row['record-id']}: classified as {kind.kind} with low confidence"
+                )
+            rows.append(row)
+
+        ids = [r.get("institution-id") for r in rows if r.get("institution-id")]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            checks.append(TotalsCheck(
+                name="unique-transaction-ids", passed=False,
+                expected="no repeated investment_transaction_id",
+                actual=f"{len(duplicates)} repeated",
+            ))
+        else:
+            checks.append(TotalsCheck(name="unique-transaction-ids", passed=True))
+
+        orphans = sorted({
+            t.get("security_id") for t in payload.get("investment_transactions") or []
+            if t.get("security_id") and t.get("security_id") not in known_security_ids
+        })
+        if orphans:
+            checks.append(TotalsCheck(
+                name="security-references", passed=False,
+                expected="every trade names a declared security",
+                actual=f"{len(orphans)} trade(s) reference undeclared security ids",
+            ))
+        else:
+            checks.append(TotalsCheck(name="security-references", passed=True))
+
+        return ExtractionResult(
+            source_format="plaid/investments-transactions-get",
+            records=rows,
+            checks=checks,
+            warnings=warnings,
+            accounts=sorted(accounts),
+        )
