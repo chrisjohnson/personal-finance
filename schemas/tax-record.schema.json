@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/tax-record.schema.json",
+  "title": "Tier 2-T tax record",
+  "description": "One of several YAML files under data/tax/<YYYY>/ (DATA_ARCHITECTURE.md §10). The kind is decided by the file's location, not by a self-declaration, so this schema dispatches on the `kind` field that the writer sets.",
+  "oneOf": [
+    { "$ref": "#/$defs/year" },
+    { "$ref": "#/$defs/income-doc" },
+    { "$ref": "#/$defs/filing" },
+    { "$ref": "#/$defs/form" },
+    { "$ref": "#/$defs/transcript" }
+  ],
+  "$defs": {
+    "tax-id": {
+      "type": "string",
+      "description": "§10.5: <year>:<doc-type>:<issuer-slug>:<recipient>[:<n>] for income documents, <year>:filing:<jurisdiction>:<seq> for filings.",
+      "pattern": "^\\d{4}:(filing:[a-z0-9-]+:\\d+|[a-z0-9-]+:[a-z0-9-]+:(self|spouse|joint)(:\\d+)?)$"
+    },
+    "doc-id": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
+    "amount": { "type": "string", "pattern": "^-?\\d+(\\.\\d{1,2})?$" },
+    "field-code": {
+      "type": "string",
+      "description": "Canonical field code (§10.4): line11, line1a, box1, box12.D.",
+      "pattern": "^(line\\d+[a-z]?|box\\d+(\\.[A-Z]{1,2})?|[a-z][a-zA-Z0-9]*)$"
+    },
+    "year": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "year"],
+      "properties": {
+        "kind": { "const": "year" },
+        "year": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+        "filing-status": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "federal": { "type": "string" },
+            "state": { "type": ["string", "null"] }
+          }
+        },
+        "jurisdictions": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string" }
+      }
+    },
+    "income-doc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "doc-type", "issuer", "recipient", "source-doc", "fields"],
+      "properties": {
+        "kind": { "const": "income-doc" },
+        "id": { "$ref": "#/$defs/tax-id" },
+        "doc-type": {
+          "type": "string",
+          "description": "The form itself, e.g. w2, w2c, 1099-b, 1099-div, 1099-int, 1099-r, 1099-nec, 1099-g, 1098, 1098-e, 1095-c.",
+          "pattern": "^(w2c?|1099-[a-z]{2,3}|1098(-[a-z])?|1095-[a-z]|other)$"
+        },
+        "issuer": {
+          "type": "string",
+          "description": "Issuer slug. Never a full taxpayer identification number (§5.6).",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+        },
+        "recipient": { "type": "string", "enum": ["self", "spouse", "joint"] },
+        "received": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "source-doc": { "$ref": "#/$defs/doc-id" },
+        "supersedes": {
+          "type": ["string", "null"],
+          "description": "Tax record identifier of the document this corrects, e.g. a W-2c over its W-2. The latest version is what a true-up uses (§9.6).",
+          "pattern": "^\\d{4}:.*$"
+        },
+        "amended": { "type": "boolean" },
+        "fields": {
+          "type": "array",
+          "description": "Field values transcribed from the form. Every value traces to source-doc; a number with no provenance is a defect (§3).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field", "value"],
+            "properties": {
+              "field": { "$ref": "#/$defs/field-code" },
+              "label": { "type": "string", "description": "As printed on that year's form." },
+              "value": { "type": ["string", "boolean", "null"] },
+              "unit": { "type": "string", "enum": ["usd", "percent", "boolean", "date", "text"] },
+              "concept": {
+                "type": ["string", "null"],
+                "description": "Stable concept name from reference/tax-concepts.yaml, when one exists for this year."
+              }
+            }
+          }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "filing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "year", "jurisdiction", "type", "status", "source-doc", "forms"],
+      "properties": {
+        "kind": { "const": "filing" },
+        "id": { "$ref": "#/$defs/tax-id" },
+        "year": { "type": "integer" },
+        "jurisdiction": {
+          "type": "string",
+          "description": "federal, or a state or locality slug.",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+        },
+        "type": { "type": "string", "enum": ["original", "amended"] },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "0 for the original, 1..n for successive amendments. The current filing is the accepted one with the highest sequence (§10.3)."
+        },
+        "supersedes": { "type": ["string", "null"], "pattern": "^\\d{4}:.*$" },
+        "filed": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "accepted": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
+        "refund-or-due": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction", "amount"],
+          "properties": {
+            "direction": { "type": "string", "enum": ["refund", "owed"] },
+            "amount": { "$ref": "#/$defs/amount" }
+          }
+        },
+        "amendment-reason": {
+          "type": ["string", "null"],
+          "description": "Required in substance when type is amended (§10.3)."
+        },
+        "source-doc": { "$ref": "#/$defs/doc-id" },
+        "income-docs": {
+          "type": "array",
+          "description": "Identifiers of the income documents this filing incorporated. The record therefore shows directly which documents were missing from an original and added by amendment (§10.3).",
+          "items": { "$ref": "#/$defs/tax-id" },
+          "uniqueItems": true
+        },
+        "forms": {
+          "type": "array",
+          "description": "One entry per form or schedule in the return, each a file in this filing directory.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["form", "file"],
+            "properties": {
+              "form": { "type": "string" },
+              "file": { "type": "string" },
+              "revision": { "type": ["string", "integer", "null"] }
+            }
+          }
+        },
+        "notes": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "amended" } } },
+          "then": { "required": ["amendment-reason", "supersedes", "sequence"] }
+        }
+      ]
+    },
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "form", "fields"],
+      "properties": {
+        "kind": { "const": "form" },
+        "form": { "type": "string" },
+        "revision": { "type": ["string", "integer", "null"] },
+        "source-doc": { "$ref": "#/$defs/doc-id" },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field", "value"],
+            "properties": {
+              "field": { "$ref": "#/$defs/field-code" },
+              "label": { "type": "string" },
+              "value": { "type": ["string", "boolean", "null"] },
+              "unit": { "type": "string", "enum": ["usd", "percent", "boolean", "date", "text"] },
+              "concept": { "type": ["string", "null"] },
+              "original": { "type": ["string", "null"], "description": "1040-X column (a): as originally filed." },
+              "change": { "type": ["string", "null"], "description": "1040-X column (b): net change." },
+              "corrected": { "type": ["string", "null"], "description": "1040-X column (c): as corrected. §10.3 requires all three be preserved." }
+            }
+          }
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "transcript": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "transcript-type", "year", "source-doc"],
+      "properties": {
+        "kind": { "const": "transcript" },
+        "transcript-type": {
+          "type": "string",
+          "description": "What the IRS has on record (§10.1). Never merged with the ledger or the filings.",
+          "enum": ["account", "wage-and-income", "tax-return", "record-of-account", "certificate-of-non-filing"]
+        },
+        "year": { "type": "integer" },
+        "requested": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "received": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "source-doc": { "$ref": "#/$defs/doc-id" },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["date", "description"],
+            "properties": {
+              "date": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+              "description": { "type": "string" },
+              "amount": { "$ref": "#/$defs/amount" },
+              "reference-number": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "wages": {
+          "type": "array",
+          "description": "For a wage-and-income transcript: each employer's reported figures, by slug.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["issuer"],
+            "properties": {
+              "issuer": { "type": "string" },
+              "form-type": { "type": "string" },
+              "wages": { "$ref": "#/$defs/amount" },
+              "federal-withheld": { "$ref": "#/$defs/amount" },
+              "social-security-wages": { "$ref": "#/$defs/amount" },
+              "medicare-wages": { "$ref": "#/$defs/amount" },
+              "state-wages": { "$ref": "#/$defs/amount" }
+            }
+          }
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}

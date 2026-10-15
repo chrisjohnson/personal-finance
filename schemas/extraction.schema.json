@@ -1,0 +1,335 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/extraction.schema.json",
+  "title": "Tier 1 extraction file",
+  "description": "Faithful transcription of one registered document, stored at data/extracted/<YYYY>/<doc-id>.json. Extraction carries no judgment: no categories, no ledger accounts, no reconciliation (§8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["header", "records"],
+  "properties": {
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["doc-id", "sha256", "extractor", "extracted-at"],
+      "properties": {
+        "doc-id": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
+        "sha256": {
+          "type": "string",
+          "description": "Must match the registry record for doc-id; a mismatch means the extraction is stale or the file changed.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "extractor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "version": { "type": "string", "minLength": 1 }
+          }
+        },
+        "extracted-at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "doc-type": { "type": "string" },
+        "accounts": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" }
+        },
+        "source-format": {
+          "type": "string",
+          "description": "The concrete format parsed, e.g. 'plaid/transactions-sync', 'ofx/102', 'csv/ally-2024'. Format knowledge is public; the mapping to accounts is not."
+        },
+        "totals-check": {
+          "type": "object",
+          "description": "Result of §8's verification against the document's own internal totals. An extraction that fails is not ingested further.",
+          "additionalProperties": false,
+          "required": ["passed"],
+          "properties": {
+            "passed": { "type": "boolean" },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "passed"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "passed": { "type": "boolean" },
+                  "expected": { "type": "string" },
+                  "actual": { "type": "string" },
+                  "tolerance": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "records": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/record" }
+    }
+  },
+  "$defs": {
+    "amount": {
+      "type": "string",
+      "description": "Exact decimal, never a float (§2). Sign follows the source document's own convention; normalization lives alongside, never in place.",
+      "pattern": "^-?\\d+(\\.\\d{1,6})?$"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "record": {
+      "type": "object",
+      "required": ["record-id", "type"],
+      "properties": {
+        "record-id": {
+          "type": "string",
+          "description": "Stable identity (§8): <account-slug>:<institution-id> when the institution provides one, otherwise a hash of account slug, posted date, amount, and raw description plus an occurrence index.",
+          "minLength": 3
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "transaction-row",
+            "statement-summary",
+            "holding",
+            "security",
+            "trade",
+            "lot",
+            "paystub-line",
+            "tax-form-field",
+            "liability",
+            "raw-payload"
+          ]
+        },
+        "source-doc": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
+        "account-slug": { "type": "string" },
+        "institution-id": {
+          "type": ["string", "null"],
+          "description": "The identifier the source itself uses, verbatim: an OFX FITID, a Plaid transaction_id, a brokerage trade number."
+        },
+        "occurrence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Distinguishes legitimately identical transactions on the same day."
+        },
+        "pending": {
+          "type": "boolean",
+          "description": "Recorded faithfully because the document says so. Pending rows are never ingested into the ledger (§9.4), and the importer filters on this field rather than dropping it here."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "transaction-row" } } },
+          "then": {
+            "required": ["date", "amount", "raw-description"],
+            "properties": {
+              "date": { "$ref": "#/$defs/date" },
+              "posted-date": { "$ref": "#/$defs/date" },
+              "transaction-date": { "$ref": "#/$defs/date" },
+              "amount": { "$ref": "#/$defs/amount" },
+              "currency": { "type": "string" },
+              "raw-description": {
+                "type": "string",
+                "description": "Verbatim, in the document's own terms. Never overwritten."
+              },
+              "normalized-description": {
+                "type": "string",
+                "description": "Stored alongside the original, never in place of it (§8)."
+              },
+              "payee": { "type": ["string", "null"] },
+              "merchant-name": { "type": ["string", "null"] },
+              "website": { "type": ["string", "null"] },
+              "payment-channel": { "type": ["string", "null"] },
+              "running-balance": { "$ref": "#/$defs/amount" },
+              "category": {
+                "type": "object",
+                "description": "A third party's categorization, transcribed verbatim because the document contains it. It is not the ledger account: judgment enters only through config rules (§9.12).",
+                "additionalProperties": false,
+                "properties": {
+                  "scheme": { "type": "string", "examples": ["plaid-personal-finance-category"] },
+                  "level-1": { "type": "string" },
+                  "level-2": { "type": "string" },
+                  "confidence": { "type": ["string", "null"] }
+                }
+              },
+              "check-number": { "type": ["string", "null"] },
+              "original-description": {
+                "type": ["string", "null"],
+                "description": "The institution's unparsed description line, when the source provides one separately from the cleaned name."
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "statement-summary" } } },
+          "then": {
+            "required": ["period-start", "period-end"],
+            "properties": {
+              "period-start": { "$ref": "#/$defs/date" },
+              "period-end": { "$ref": "#/$defs/date" },
+              "opening-balance": { "$ref": "#/$defs/amount" },
+              "closing-balance": { "$ref": "#/$defs/amount" },
+              "total-credits": { "$ref": "#/$defs/amount" },
+              "total-debits": { "$ref": "#/$defs/amount" },
+              "as-of": { "$ref": "#/$defs/date" },
+              "balance-kind": {
+                "type": "string",
+                "description": "Whether the balance is a printed period-end total or an as-of-now figure. Only the former supports a §9.7 assertion.",
+                "enum": ["period-end", "as-of-now", "available", "led"]
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "holding" } } },
+          "then": {
+            "required": ["security-id", "quantity", "as-of"],
+            "properties": {
+              "security-id": { "type": "string" },
+              "quantity": { "$ref": "#/$defs/amount" },
+              "price": { "$ref": "#/$defs/amount" },
+              "market-value": { "$ref": "#/$defs/amount" },
+              "cost-basis": { "$ref": "#/$defs/amount" },
+              "as-of": { "$ref": "#/$defs/date" },
+              "tax-lots": {
+                "type": "array",
+                "description": "Lot detail as reported. An empty array means the institution provides none, which is a fact about the source, not an omission.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["quantity"],
+                  "properties": {
+                    "quantity": { "$ref": "#/$defs/amount" },
+                    "basis": { "$ref": "#/$defs/amount" },
+                    "price": { "$ref": "#/$defs/amount" },
+                    "purchase-date": { "$ref": "#/$defs/date" },
+                    "trader-id": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "security" } } },
+          "then": {
+            "required": ["security-id", "name"],
+            "properties": {
+              "security-id": { "type": "string" },
+              "name": { "type": "string" },
+              "ticker-symbol": { "type": ["string", "null"] },
+              "isin": { "type": ["string", "null"] },
+              "cusip": { "type": ["string", "null"] },
+              "sedol": { "type": ["string", "null"] },
+              "type": { "type": ["string", "null"] },
+              "subtype": { "type": ["string", "null"] },
+              "is-cash-equivalent": { "type": "boolean" },
+              "iso-currency-code": { "type": ["string", "null"] },
+              "close-price": { "$ref": "#/$defs/amount" },
+              "close-price-as-of": { "type": ["string", "null"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "trade" } } },
+          "then": {
+            "required": ["date", "type", "security-id", "quantity", "amount"],
+            "properties": {
+              "date": { "$ref": "#/$defs/date" },
+              "security-id": { "type": "string" },
+              "quantity": { "$ref": "#/$defs/amount" },
+              "price": { "$ref": "#/$defs/amount" },
+              "amount": { "$ref": "#/$defs/amount" },
+              "fees": { "$ref": "#/$defs/amount" },
+              "trade-type": { "type": "string" },
+              "subtype": { "type": ["string", "null"] },
+              "settlement-date": { "type": ["string", "null"] },
+              "cancel-transaction-id": { "type": ["string", "null"] },
+              "source-type": {
+                "type": ["string", "null"],
+                "description": "The source's own classification, verbatim — e.g. Plaid's type/subtype pair, which is what the mapping in reference/plaid-investment-kinds.yaml consumes."
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "paystub-line" } } },
+          "then": {
+            "required": ["label", "section", "current-amount"],
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Exactly as printed. Payroll providers rename line items, so the label is the join key into config/employers.yaml."
+              },
+              "section": {
+                "type": "string",
+                "enum": ["earnings", "taxes", "pre-tax-deductions", "post-tax-deductions", "employer-contributions", "net", "other"]
+              },
+              "current-amount": { "$ref": "#/$defs/amount" },
+              "ytd-amount": { "$ref": "#/$defs/amount" },
+              "hours": { "$ref": "#/$defs/amount" },
+              "rate": { "$ref": "#/$defs/amount" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "tax-form-field" } } },
+          "then": {
+            "required": ["form", "field", "value"],
+            "properties": {
+              "form": { "type": "string" },
+              "form-revision": { "type": ["string", "integer", "null"] },
+              "field": {
+                "type": "string",
+                "description": "Canonical field code: line11, line1a, box1, box12.D.",
+                "pattern": "^(line\\d+[a-z]?|box\\d+(\\.[A-Z]{1,2})?|[a-z][a-zA-Z0-9]*)$"
+              },
+              "label": { "type": "string", "description": "As printed on that year's form." },
+              "value": { "type": ["string", "boolean", "null"] },
+              "unit": { "type": "string", "enum": ["usd", "percent", "boolean", "date", "text"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "liability" } } },
+          "then": {
+            "required": ["liability-type", "account-id"],
+            "properties": {
+              "liability-type": { "type": "string", "enum": ["student", "mortgage", "credit", "line-of-credit", "other"] },
+              "account-id": { "type": "string" },
+              "balance": { "$ref": "#/$defs/amount" },
+              "credit-limit": { "$ref": "#/$defs/amount" },
+              "available-credit": { "$ref": "#/$defs/amount" },
+              "as-of": { "$ref": "#/$defs/date" },
+              "apapr": { "$ref": "#/$defs/amount" },
+              "interest-rate": { "$ref": "#/$defs/amount" },
+              "next-payment-amount": { "$ref": "#/$defs/amount" },
+              "next-payment-date": { "type": ["string", "null"] },
+              "loan-status": { "type": ["string", "null"] },
+              "statement-balance": { "$ref": "#/$defs/amount" },
+              "minimum-payment-due": { "$ref": "#/$defs/amount" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "raw-payload" } } },
+          "then": {
+            "description": "Fallback for a document with no structured extractor yet: the payload is registered and its shape recorded, but nothing is transcribed. Explicit, so 'not extracted' is never mistaken for 'nothing in it'.",
+            "required": ["reason"],
+            "properties": {
+              "reason": { "type": "string", "minLength": 1 },
+              "content-sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "byte-length": { "type": "integer", "minimum": 0 },
+              "top-level-keys": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

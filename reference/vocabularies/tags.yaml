@@ -1,0 +1,45 @@
+# Controlled vocabulary: tags (§9.5)
+#
+# Cross-cutting classifications that apply regardless of category, written as
+# `#tag` in Beancount. Tags mark facts about an entry; they never replace a
+# categorization rule.
+
+kind: vocabulary
+name: tags
+version: 1
+description: >
+  A tag is only useful if it is applied consistently, so the set is closed.
+  Adding one means adding it here first, with the question it answers.
+
+values:
+  - id: deductible-charitable
+    question: "Is this expense potentially charitable on a Schedule A?"
+    description: >
+      Marks an entry for charitable-deduction tracking. A flag for review, not
+      a determination of deductibility.
+  - id: deductible-medical
+    question: "Is this expense potentially medical?"
+    description: As above, for the medical deduction threshold.
+  - id: reimbursable
+    question: "Is the household owed money for this?"
+    description: >
+      An outlay someone else owes the household for, such as an expense on an
+      employer's behalf.
+  - id: reimbursed
+    question: "Has a reimbursable amount been paid back?"
+    description: >
+      Applied to the receipt of the reimbursement so the pair can be found.
+      Pairs with `reimbursable` through a `^link` when the amounts span
+      accounts.
+  - id: gap
+    question: "Is this entry inside a known hole in the record?"
+    description: >
+      Applied to entries constructed to bridge a coverage gap (§9.11) and to
+      anything whose period has no registered documents. Surfaced by the
+      data-quality table (§12).
+  - id: premarital
+    question: "Was this acquired before the marriage date?"
+    description: >
+      Used as the lot label in cost specifications (§9.8) rather than as a
+      transaction tag, but listed here because it is the same idea: a fact
+      that survives later sales and reorganizations.

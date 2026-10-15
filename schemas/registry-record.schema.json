@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/registry-record.schema.json",
+  "title": "Document registry record",
+  "description": "One record per registered raw file, stored at data/documents/<YYYY>/<doc-id>.yaml where the year is the document's own date. DATA_ARCHITECTURE.md §6.4.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "doc-id",
+    "sha256",
+    "size",
+    "path",
+    "original-filename",
+    "doc-type",
+    "retrieved",
+    "registered",
+    "retrieval",
+    "description",
+    "status"
+  ],
+  "properties": {
+    "doc-id": {
+      "type": "string",
+      "description": "d- plus the first 16 hex characters of the file's SHA-256 (§6.3). The only way any other tier refers to a source document.",
+      "pattern": "^d-[0-9a-f]{16}$"
+    },
+    "sha256": {
+      "type": "string",
+      "description": "Full hash of the file.",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "size": {
+      "type": "integer",
+      "description": "File size in bytes.",
+      "minimum": 0
+    },
+    "path": {
+      "type": "string",
+      "description": "Location relative to data/raw/. Never absolute, never escaping upward.",
+      "pattern": "^[^/].*$",
+      "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+    },
+    "original-filename": {
+      "type": "string",
+      "description": "Filename as received, before canonical renaming (§6.5).",
+      "minLength": 1
+    },
+    "doc-type": {
+      "type": "string",
+      "description": "From reference/vocabularies/doc-types.yaml.",
+      "enum": [
+        "statement",
+        "transactions",
+        "confirmation",
+        "holdings",
+        "paystub",
+        "w2",
+        "w2c",
+        "1099-int",
+        "1099-div",
+        "1099-b",
+        "1099-r",
+        "1099-nec",
+        "1099-g",
+        "1098",
+        "1098-e",
+        "1095-c",
+        "return",
+        "transcript",
+        "appraisal",
+        "assessment",
+        "receipt",
+        "plaid-transactions",
+        "plaid-investments",
+        "plaid-holdings",
+        "plaid-liabilities",
+        "plaid-accounts",
+        "other"
+      ]
+    },
+    "institution": {
+      "type": ["string", "null"],
+      "description": "Issuing institution slug from config. Null for documents with no institutional issuer, such as an IRS transcript or a household receipt.",
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+    },
+    "accounts": {
+      "type": "array",
+      "description": "Account slug(s) the document covers, if any.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+      },
+      "uniqueItems": true
+    },
+    "owner": {
+      "type": "string",
+      "description": "Whose document this is. §5.6: people are identified as self or spouse, never by name.",
+      "enum": ["self", "spouse", "joint"]
+    },
+    "period-start": {
+      "type": "string",
+      "format": "date",
+      "description": "Start of the period covered. Mutually exclusive with document-date in practice; use one or the other.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "period-end": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "document-date": {
+      "type": "string",
+      "format": "date",
+      "description": "For point-in-time documents: a pay stub date, a filing date, an appraisal date.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "retrieved": {
+      "type": "string",
+      "format": "date",
+      "description": "Date the household obtained the file.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "registered": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Date and time of registration. Written once and never rewritten, so that regeneration stays byte-identical (§2); later changes belong in history.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(Z|[+-]\\d{2}:\\d{2})$"
+    },
+    "retrieval": {
+      "type": "string",
+      "description": "How it was obtained, with enough detail to obtain it again: portal download, export, email attachment, scan, IRS online account.",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable explanation of what the document is. Required to be substantive: registration writes <UNKNOWN: ...> markers and validation refuses them.",
+      "minLength": 1,
+      "not": { "pattern": "<UNKNOWN" }
+    },
+    "supersedes": {
+      "type": "array",
+      "description": "Document identifier(s) this one replaces: a corrected W-2, a restated statement, a fuller re-download of an overlapping period.",
+      "items": { "type": "string", "pattern": "^d-[0-9a-f]{16}$" },
+      "uniqueItems": true
+    },
+    "status": {
+      "type": "string",
+      "description": "lost is terminal and never deletes the record (§6.4).",
+      "enum": ["active", "superseded", "lost"]
+    },
+    "history": {
+      "type": "array",
+      "description": "Dated log of every change to the record after registration. Only status, supersedes, description, path, and history may change.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["date", "change", "reason"],
+        "properties": {
+          "date": { "type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "change": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "by": { "type": "string" }
+        }
+      }
+    },
+    "fetch": {
+      "type": "object",
+      "description": "Present only for aggregator-sourced documents (§7). Records where in the delta stream this fetch sits, so the next fetch can be shown to continue from it.",
+      "additionalProperties": false,
+      "required": ["source", "endpoint"],
+      "properties": {
+        "source": { "type": "string", "enum": ["plaid"] },
+        "endpoint": { "type": "string", "minLength": 1 },
+        "item-slug": { "type": "string" },
+        "cursor": { "type": ["string", "null"], "description": "Cursor sent with the request; null on an initial fetch." },
+        "next-cursor": { "type": ["string", "null"], "description": "Cursor returned by the response." },
+        "has-more": { "type": "boolean" },
+        "fetched-at": { "type": "string", "format": "date-time" },
+        "page": { "type": "integer", "minimum": 1, "description": "1-based page within one logical fetch, when a response was paginated across files." }
+      }
+    },
+    "notes": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "doc-type": { "const": "statement" } } },
+      "then": { "required": ["period-start", "period-end"] }
+    },
+    {
+      "if": { "properties": { "doc-type": { "enum": ["plaid-transactions", "plaid-investments", "plaid-holdings", "plaid-liabilities", "plaid-accounts"] } } },
+      "then": { "required": ["fetch"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "superseded" } } },
+      "then": { "required": ["supersedes"] }
+    }
+  ]
+}

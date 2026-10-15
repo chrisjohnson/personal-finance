@@ -1,0 +1,37 @@
+# Controlled vocabulary: fidelity levels (§9.5)
+#
+# How completely a ledger entry reflects reality. Every generated or manual
+# entry that is not fully itemized must carry one of these, and gaps are
+# recorded rather than estimated silently (§2).
+
+kind: vocabulary
+name: fidelity-levels
+version: 1
+description: >
+  Applies to ledger transactions and, where relevant, to derived rows. A
+  consumer of the data must be able to tell an observed amount from a
+  constructed one without reading the importer's source.
+
+values:
+  - id: itemized
+    description: >
+      Built from a document showing full detail, such as a pay stub or an
+      itemized statement. The default expectation.
+  - id: net-only
+    description: >
+      Built from a document showing only a net amount; the components are
+      unknown. The standing case is an un-stubbed employer's deposits during
+      a year whose W-2 has not arrived (§9.6).
+  - id: synthetic
+    description: >
+      Constructed by rule from other data rather than transcribed from a
+      document, such as the annual payroll true-up derived from a W-2. Must
+      carry `derived-from` and, where applicable, `tax-doc`.
+  - id: estimated
+    description: >
+      A deliberate approximation. Requires a `note` explaining the basis. An
+      estimate without a stated basis is a defect, not a fidelity level.
+  - id: manual
+    description: >
+      Entered by hand in ledger/manual/ because no automatable source exists.
+      Required on every manual entry (§9.2).

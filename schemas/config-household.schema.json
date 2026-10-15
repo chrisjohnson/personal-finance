@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/config-household.schema.json",
+  "title": "household.yaml",
+  "description": "Household facts that change how the data is read: the two people, the marriage date, filing status by year, currency. Private configuration (DATA_ARCHITECTURE.md §11).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "people", "currency"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "people": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Exactly two: self and spouse (§1). A different household shape means amending §1 first.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "enum": ["self", "spouse"] },
+          "tax-role": {
+            "type": "string",
+            "description": "Which person is which on a joint return, where it matters. Not a name.",
+            "enum": ["primary", "secondary"]
+          },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "marriage-date": {
+      "type": ["string", "null"],
+      "description": "The pivot for every marital-versus-separate question (§9.7, §9.9). Never appears in the public repository in any form.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "currency": {
+      "type": "string",
+      "description": "Operating currency. §9.1 fixes USD; a different value requires amending §9.1.",
+      "default": "USD"
+    },
+    "tax-jurisdictions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "federal": { "type": "string", "default": "federal" },
+        "state": {
+          "type": ["string", "null"],
+          "description": "State slug used in Expenses:Taxes:State:<State> (§9.3)."
+        },
+        "local": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Localities with their own return or withholding."
+        }
+      }
+    },
+    "filing-status": {
+      "type": "array",
+      "description": "Filing status by year. A range is expanded at load time; both forms are accepted so a long constant stretch stays one line.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+          "year": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+          "from": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+          "to": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+          "status": {
+            "type": "string",
+            "enum": [
+              "single",
+              "married-filing-jointly",
+              "married-filing-separately",
+              "head-of-household",
+              "qualifying-surviving-spouse"
+            ]
+          },
+          "note": { "type": "string" }
+        },
+        "anyOf": [{ "required": ["year"] }, { "required": ["from"] }]
+      }
+    },
+    "residence-history": {
+      "type": "array",
+      "description": "Where the household lived, because state tax exposure follows it.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "from"],
+        "properties": {
+          "state": { "type": "string" },
+          "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "to": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "facts": {
+      "type": "array",
+      "description": "Anything else that affects interpretation (§11): a trust, a dependent, a business entity, a co-owned account outside the household.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" },
+          "description": { "type": "string", "minLength": 1 },
+          "since": { "type": ["string", "null"] },
+          "until": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "notes": { "type": "string" }
+  }
+}

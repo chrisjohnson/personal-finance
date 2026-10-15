@@ -1,0 +1,67 @@
+# Controlled vocabulary: account types
+#
+# The `type` field of an entry in config/accounts.yaml (§11). The type is what
+# maps a registered account onto a branch of the ledger account tree (§9.3), so
+# the mapping is stated here rather than left to whoever writes an importer.
+#
+# INTERPRETATION, not quotation: §9.3 lists ledger prefixes and §11 names a
+# `type` field but never enumerates its values. This is the enumeration the
+# tooling uses. If it is wrong, fix it here and in §11 together.
+
+kind: vocabulary
+name: account-types
+version: 1
+description: >
+  Each type maps to a ledger prefix. Postings go only to leaf accounts, so the
+  prefix is a parent, never the account a posting names.
+
+values:
+  - id: bank
+    ledger_prefix: "Assets:Bank"
+    description: Checking, savings, money market, and other depository accounts.
+  - id: brokerage
+    ledger_prefix: "Assets:Invest"
+    description: Taxable investment accounts.
+  - id: retirement
+    ledger_prefix: "Assets:Retirement"
+    description: >
+      401(k), 403(b), traditional and Roth IRAs, pensions. Tax character comes
+      from the entry's `tax-treatment`, not from the prefix.
+  - id: hsa
+    ledger_prefix: "Assets:Retirement"
+    description: >
+      Health savings accounts, filed under Retirement per §9.3's own comment.
+      Distinguished by `tax-treatment: hsa`.
+  - id: property
+    ledger_prefix: "Assets:Property"
+    description: >
+      A physical asset of tracked value, held as one unit of its own commodity
+      with basis and improvements leaves (§9.10).
+  - id: credit
+    ledger_prefix: "Liabilities:Credit"
+    description: Credit cards.
+  - id: loan
+    ledger_prefix: "Liabilities:Loan"
+    description: Mortgages, auto loans, and other amortizing debt.
+  - id: receivable
+    ledger_prefix: "Assets:Receivable"
+    description: >
+      Money owed to the household but not received, such as an expected refund
+      (§10.6).
+  - id: other
+    ledger_prefix: null
+    description: >
+      Anything not above. Requires a `note` in configuration explaining where
+      its postings go, because the tooling cannot infer a prefix.
+
+# Not user-registerable. These exist in the ledger but are created by the
+# system, and configuration must not declare them:
+#   Assets:Clearing:Transfers
+#   Assets:Clearing:Payroll:<Employer>
+#   Equity:Opening-Balances
+#   Expenses:Uncategorized
+system_accounts:
+  - "Assets:Clearing:Transfers"
+  - "Assets:Clearing:Payroll"
+  - "Equity:Opening-Balances"
+  - "Expenses:Uncategorized"

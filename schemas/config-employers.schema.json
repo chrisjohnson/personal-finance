@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/config-employers.schema.json",
+  "title": "employers.yaml",
+  "description": "Employers, pay-stub availability, and the printed-label maps that turn a stub line into a ledger account (DATA_ARCHITECTURE.md §9.6, §11). Private: employer names and label maps embed payee detail.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "employers"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "employers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "person", "stub-coverage"],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+            "description": "Used in Income:Salary:<Employer> and Assets:Clearing:Payroll:<Employer>."
+          },
+          "person": { "type": "string", "enum": ["self", "spouse"] },
+          "provider": {
+            "type": ["string", "null"],
+            "description": "Payroll provider, when it differs from the employer. Providers rename line items over time."
+          },
+          "stub-coverage": {
+            "type": "array",
+            "description": "Date ranges for which pay stubs exist. An empty array means none, which routes the employer through the synthetic true-up path (§9.6).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from"],
+              "properties": {
+                "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+                "to": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+                "note": { "type": "string" }
+              }
+            }
+          },
+          "deposit-accounts": {
+            "type": "array",
+            "description": "Account slugs net pay lands in. Slugs, never numbers.",
+            "items": { "type": "string" }
+          },
+          "label-map": {
+            "type": "array",
+            "description": "Printed stub label to ledger account. Accumulates every variant ever seen, because providers rename items and an old stub must still regenerate identically.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["label", "section", "ledger-account"],
+              "properties": {
+                "label": { "type": "string", "minLength": 1, "description": "Exactly as printed on the stub." },
+                "section": {
+                  "type": "string",
+                  "enum": ["earnings", "taxes", "pre-tax-deductions", "post-tax-deductions", "employer-contributions", "net"]
+                },
+                "ledger-account": {
+                  "type": "string",
+                  "pattern": "^(Assets|Liabilities|Income|Expenses|Equity)(:[A-Za-z0-9-]+)+$"
+                },
+                "seen-since": { "type": ["string", "null"] },
+                "seen-until": { "type": ["string", "null"] },
+                "note": { "type": "string" }
+              }
+            }
+          },
+          "known-gaps": {
+            "type": "array",
+            "description": "Employer-years with no stub and no W-2, where §9.6 says no true-up is generated and the clearing balance remains.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["year", "reason"],
+              "properties": {
+                "year": { "type": "integer" },
+                "reason": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

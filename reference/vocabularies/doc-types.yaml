@@ -1,0 +1,143 @@
+# Controlled vocabulary: document types
+#
+# The `doc-type` field of a registry record (§6.4) must be one of these values.
+# Non-personal by construction: a doc type describes a *kind* of document, never
+# a household's relationship to one.
+#
+# schemas/registry-record.schema.json embeds this list as an enum, and
+# tests/test_vocabularies.py fails if the two ever disagree.
+
+kind: vocabulary
+name: doc-types
+version: 1
+description: >
+  The genre of a registered raw document. Chosen to be specific enough that
+  extraction can dispatch on it and a human can browse the registry, without
+  becoming so specific that every new institution form needs a new value.
+
+values:
+  # --- account documents -------------------------------------------------
+  - id: statement
+    group: account
+    description: >
+      A periodic account statement asserting balances and activity over a
+      period. The usual source of balance assertions (§9.7).
+  - id: transactions
+    group: account
+    description: >
+      A transaction listing without an authoritative period-end balance, such
+      as a CSV export of a date range.
+  - id: confirmation
+    group: account
+    description: >
+      A single-event confirmation: a trade, a transfer, a contribution.
+  - id: holdings
+    group: account
+    description: >
+      A point-in-time position snapshot, including cost basis where reported.
+
+  # --- payroll -----------------------------------------------------------
+  - id: paystub
+    group: payroll
+    description: >
+      One pay period's earnings, taxes, and deductions, itemized as printed.
+      The source for fidelity "itemized" payroll entries (§9.6).
+
+  # --- tax: information returns -------------------------------------------
+  - id: w2
+    group: tax
+    description: Wage and salary statement from an employer.
+  - id: w2c
+    group: tax
+    description: >
+      A corrected W-2. Supersedes the W-2 it corrects; the latest version is
+      the one used for a true-up (§9.6).
+  - id: "1099-int"
+    group: tax
+    description: Interest income.
+  - id: "1099-div"
+    group: tax
+    description: Dividends and distributions.
+  - id: "1099-b"
+    group: tax
+    description: >
+      Proceeds from broker transactions. Authoritative for the short/long-term
+      character of gains and wash-sale adjustments (§9.8).
+  - id: "1099-r"
+    group: tax
+    description: Distributions from pensions, IRAs, and annuities.
+  - id: "1099-nec"
+    group: tax
+    description: Nonemployee compensation.
+  - id: "1099-g"
+    group: tax
+    description: Government payments such as state tax refunds and unemployment.
+  - id: "1098"
+    group: tax
+    description: Mortgage interest paid.
+  - id: "1098-e"
+    group: tax
+    description: Student loan interest paid.
+  - id: "1095-c"
+    group: tax
+    description: Health coverage furnished by an insurer.
+
+  # --- tax: filings and the IRS's own record -------------------------------
+  - id: return
+    group: tax
+    description: >
+      A filed return, original or amended. Filed returns are what was
+      *reported*, one of the three views of truth (§10.1).
+  - id: transcript
+    group: tax
+    description: >
+      An IRS account or wage-and-income transcript: what the IRS has
+      *on record* (§10.1). Never merged with the ledger or the filings.
+
+  # --- assets --------------------------------------------------------------
+  - id: appraisal
+    group: asset
+    description: A professional valuation of a physical asset.
+  - id: assessment
+    group: asset
+    description: A taxing authority's valuation of real property.
+  - id: receipt
+    group: asset
+    description: >
+      Proof of purchase. Ordinary purchases stay expenses; a receipt is
+      registered when an item is worth remembering (§9.10).
+
+  # --- aggregator payloads (§7) ---------------------------------------------
+  # One document per fetch. These are transmissions, not statements, and carry
+  # no period-end balance, which is why accounts fed only this way need the
+  # §9.7 waiver.
+  - id: plaid-transactions
+    group: aggregator
+    description: >
+      A Plaid /transactions/sync or /transactions/get response body, as
+      received. Covers depository, credit, and loan accounts.
+  - id: plaid-investments
+    group: aggregator
+    description: A Plaid /investments/transactions/get response body.
+  - id: plaid-holdings
+    group: aggregator
+    description: >
+      A Plaid /investments/holdings/get response body, including securities
+      and, where the institution reports them, tax lots.
+  - id: plaid-liabilities
+    group: aggregator
+    description: A Plaid /liabilities/get response body.
+  - id: plaid-accounts
+    group: aggregator
+    description: >
+      A Plaid /accounts/get response body: the account inventory with masks
+      and current balances. Registered because it is the evidence behind an
+      account's last-four and any as-of-now balance, not because it is a
+      statement.
+
+  # --- catch-all -------------------------------------------------------------
+  - id: other
+    group: misc
+    description: >
+      Anything that does not fit above. Requires a clear `description` in the
+      registry record, since the type carries no meaning on its own.

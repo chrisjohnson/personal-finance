@@ -1,0 +1,112 @@
+# Controlled vocabularies: ownership, tax treatment, balance-assertion mode,
+# owners, price sources, and booking methods.
+#
+# Grouped in one file because each is short and every one is a closed enum that
+# schemas/ embeds and tests/test_vocabularies.py checks.
+
+kind: vocabulary-collection
+name: enums
+version: 1
+
+vocabularies:
+  owners:
+    description: >
+      Who a person is in this system, never a name. §5.6: people are `self` or
+      `spouse`; `joint` is for accounts and transactions rather than people.
+    values:
+      - id: self
+        description: The owner of this data.
+      - id: spouse
+        description: The other member of the household.
+      - id: joint
+        description: Shared between the two, used for accounts and owners of a transaction.
+
+  ownership:
+    description: >
+      An account's overall marital character (§9.9). Legal characterization can
+      change over time, which is why this is metadata and not part of the
+      account name.
+    values:
+      - id: separate
+        description: Entirely one person's property.
+      - id: marital
+        description: Entirely marital property.
+      - id: mixed
+        description: >
+          Both, typically an account opened before the marriage that later
+          received marital contributions. Requires the tracing facts in §9.9:
+          a marriage-date balance assertion, `premarital` lot labels, and
+          `character` on later inflows.
+
+  tax-treatment:
+    description: >
+      The account's tax character (§11), which drives how gains, interest, and
+      contributions are interpreted, not where they are posted.
+    values:
+      - id: taxable
+        description: Ordinary after-tax account.
+      - id: pretax
+        description: Traditional 401(k), traditional IRA, and similar.
+      - id: roth
+        description: Roth IRA, Roth 401(k), and similar.
+      - id: hsa
+        description: Health savings account — triple tax advantage.
+      - id: none
+        description: Not applicable, such as a checking account or a residence.
+
+  balance-assertions:
+    description: >
+      Whether the account has a source document that states a period-end
+      balance (§9.7). `waived` requires a `waiver-reason`.
+    values:
+      - id: asserted
+        description: >
+          Statements are available and closing balances produce `balance`
+          assertions. The expected state.
+      - id: waived
+        description: >
+          No balance source exists, typically an aggregator-fed account (§7).
+          The account is unverifiable for completeness and must be reported as
+          such in the data-quality table.
+
+  price-sources:
+    description: Where a valuation came from (§9.5, §9.10).
+    values:
+      - id: statement
+        description: Reported by the institution holding the position.
+      - id: market
+        description: A market quote, not tied to a statement.
+      - id: appraisal
+        description: A professional valuation of a physical asset.
+      - id: assessment
+        description: A taxing authority's valuation.
+      - id: estimate
+        description: >
+          A deliberate approximation. Requires a `note` explaining the basis.
+
+  booking-methods:
+    description: >
+      How lots are relieved on sale, configured per investment account to match
+      what the institution actually does, so ledger basis agrees with
+      institution-reported basis (§9.8). These are Beancount v3's own booking
+      strings, written on the `open` directive as a quoted value — verified
+      against beancount.parser.booking_method.Booking, not guessed.
+    values:
+      - id: NONE
+        description: No booking; the institution does not track lots.
+      - id: STRICT
+        description: >
+          Require an explicit lot specification on every reduction; nothing is
+          inferred. The safest choice when the institution tells you exactly
+          which lots were sold.
+      - id: FIFO
+        description: First in, first out.
+      - id: LIFO
+        description: Last in, first out.
+      - id: HIFO
+        description: Highest cost in, first out.
+      - id: AVERAGE
+        description: >
+          Average cost basis, common for mutual funds. Beancount calls this
+          AVERAGE, not AVG_COST or AVERAGE_COST; a wrong value is rejected at
+          parse time with "Invalid booking method".

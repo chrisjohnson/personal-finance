@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/personal-finance/schemas/config-plaid.schema.json",
+  "title": "plaid.yaml",
+  "description": "Aggregator item and account identifiers mapped to local account slugs (DATA_ARCHITECTURE.md §11). Relationship-revealing, therefore private. Credentials never appear here: no client_id, no secret, no access_token. Those live outside both repositories.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "items"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "institution"],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+            "description": "Local name for this linked institution connection."
+          },
+          "institution": { "$ref": "#/properties/items/items/properties/slug" },
+          "item-id": {
+            "type": ["string", "null"],
+            "description": "The aggregator's item identifier. Not a credential, but not public either.",
+            "minLength": 1
+          },
+          "environment": {
+            "type": "string",
+            "enum": ["production", "development", "sandbox"],
+            "default": "production",
+            "description": "Which aggregator environment this item belongs to. Recorded because a sandbox item must never be mistaken for real data."
+          },
+          "products": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["transactions", "investments", "liabilities", "auth", "assets"] }
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["plaid-account-id", "account-slug"],
+              "properties": {
+                "plaid-account-id": { "type": "string", "minLength": 1 },
+                "account-slug": {
+                  "type": "string",
+                  "description": "Must exist in config/accounts.yaml. Cross-file consistency is checked by `pf check`, not by this schema.",
+                  "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+                },
+                "mask": {
+                  "type": ["string", "null"],
+                  "description": "The aggregator's own displayed mask, last 2-4 characters. Allowed outside raw/ under §5.6, and recorded because it is the evidence behind accounts.yaml's last4.",
+                  "pattern": "^[0-9A-Za-z]{2,4}$"
+                },
+                "name": { "type": ["string", "null"], "description": "The aggregator's account name, verbatim, for matching." },
+                "official-name": { "type": ["string", "null"] },
+                "type": { "type": ["string", "null"], "enum": ["depository", "credit", "loan", "investment", "other", null] },
+                "subtype": { "type": ["string", "null"] },
+                "cursor": {
+                  "type": ["string", "null"],
+                  "description": "Last sync cursor used for this account, when syncing per account rather than per item."
+                }
+              }
+            }
+          },
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "Last sync cursor for the item as a whole. Also recorded on each fetch's registry record (§7); this is the working copy the next run reads."
+          },
+          "linked": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "unlinked": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}

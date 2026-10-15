@@ -1,0 +1,103 @@
+# Controlled vocabulary: Beancount metadata keys (§9.5)
+#
+# Provenance and facts recorded on transactions, postings, and directives. New
+# keys are added here and to DATA_ARCHITECTURE.md before use — that ordering is
+# the whole reason this file exists.
+
+kind: vocabulary
+name: metadata-keys
+version: 1
+description: >
+  The `on` column says which directive kinds a key may appear on. `required`
+  means every generated entry of that kind must carry it.
+
+values:
+  - id: import-id
+    on: [transaction]
+    required_for: generated-transactions
+    description: >
+      The T1 record-id(s) this entry was generated from. The link that makes
+      §13's "every record maps to exactly one entry, and no import-id appears
+      twice" checkable.
+  - id: source-doc
+    on: [transaction, directive]
+    required_for: generated-transactions
+    description: >
+      Document identifier(s) of the registered document(s) the entry is based
+      on. Always `d-` plus 16 hex characters, never a file path (§6.3).
+  - id: fidelity
+    on: [transaction]
+    description: One of fidelity-levels.yaml. Omitted means `itemized`.
+  - id: txn-date
+    on: [transaction]
+    description: >
+      The original transaction date when it differs from the posted date,
+      which is the ledger date (§9.4).
+  - id: tax-doc
+    on: [transaction]
+    description: >
+      Tax record identifier of a related tax document or filing (§10.5). A
+      different kind of identifier from `source-doc`; the two are not
+      interchangeable.
+  - id: derived-from
+    on: [transaction]
+    description: >
+      For synthetic entries, the identifier(s) of the data used to construct
+      them (§9.6).
+  - id: character
+    on: [posting]
+    description: >
+      `separate` or `marital`, on inflows to a mixed account. Postings without
+      it default by date relative to the marriage date (§9.9).
+  - id: owner
+    on: [transaction, directive]
+    description: >
+      `self`, `spouse`, or `joint`. On an `open` directive it is the account's
+      owner; on a transaction it overrides the account's owner when they
+      differ (§9.9).
+  - id: ownership
+    on: [directive]
+    description: >
+      `separate`, `marital`, or `mixed`, mirroring config/accounts.yaml
+      (§9.9). Ownership is metadata rather than part of the account name so
+      that a reclassification does not rewrite history.
+  - id: ytd-gross
+    on: [transaction]
+    pattern: "ytd-<item>"
+    description: >
+      Year-to-date figures copied from a pay stub. The `<item>` part is open
+      ended (ytd-fed-withholding, ytd-ss-withholding, and so on), so schemas
+      validate the prefix rather than an enumeration.
+  - id: price-source
+    on: [price]
+    description: One of price-sources.yaml.
+  - id: balance-assertions
+    on: [directive]
+    description: >
+      `asserted` or `waived`, with `waiver-reason` required when waived.
+      Recorded on the account's `open` directive so the ledger itself says
+      which accounts are unverifiable (§9.7).
+  - id: waiver-reason
+    on: [directive]
+    description: "Required whenever `balance-assertions: waived`."
+  - id: tax-treatment
+    on: [directive]
+    description: >
+      `taxable`, `pretax`, `roth`, `hsa`, or `none`, mirroring
+      config/accounts.yaml. Recorded on the `open` so a query over the ledger
+      alone can separate a Roth balance from a taxable one.
+  - id: slug
+    on: [directive]
+    description: >
+      The config/accounts.yaml slug for the account. The join key between the
+      ledger and every other tier, and the reason the ledger name can be
+      regenerated rather than curated.
+  - id: last4
+    on: [directive]
+    description: >
+      Last four digits of the account, the most specific identifier permitted
+      outside raw/ (§5.6). Present so a human reconciling against an
+      institution portal can tell which account a ledger account is.
+  - id: note
+    on: [any]
+    description: Free-text human explanation. Never the only provenance.

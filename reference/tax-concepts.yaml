@@ -1,0 +1,75 @@
+# Cross-year tax concept map
+#
+# Line numbers and box labels move from year to year. This file maps stable
+# concept names to the specific form and field code for each tax year, so that
+# a question spanning years can be answered without hard-coding 2023's line 11
+# into a 2026 query (DATA_ARCHITECTURE.md §10.4).
+#
+# It describes *forms*, not the household, which is why it is public.
+#
+# STATUS: SHAPE ONLY. No mappings are recorded yet.
+#
+# This file is intentionally empty of content. Populating it means checking each
+# concept against each year's actual printed form — a mapping copied from
+# memory or from a secondary source is worse than none, because it will be
+# trusted. It gets built alongside tax ingestion, one year at a time, and each
+# entry must cite the form revision it was read from.
+#
+# The concepts below are the ones §10.4 names as needed. The list is a starting
+# point, not a closed set.
+
+kind: tax-concept-map
+version: 1
+status: unpopulated
+
+# --- how to read an entry ---------------------------------------------------
+#
+# concepts:
+#   <concept-slug>:
+#     description: what the concept means, in one line
+#     unit: usd | percent | boolean | date
+#     years:
+#       <YYYY>:
+#         form: the form or schedule the value is printed on, e.g. "1040"
+#         form-revision: the revision year printed on the form, when it differs
+#         field: canonical field code, e.g. "line11", "box1", "box12.D"
+#         label: the label exactly as printed on that year's form
+#         source: where this mapping was verified (form PDF, instructions URL)
+#         caveats: optional, e.g. "includes X starting in this year"
+#
+# Field codes follow the conventions in schemas/tax-record.schema.json:
+#   line<N>          a numbered line on a long form
+#   line<Na>         a lettered subline
+#   box<N>           a numbered box on a short form such as a W-2
+#   box<N>.<letter>  a lettered part of a box, e.g. box12.D
+#
+# A year with no entry is a *gap*, not a zero. Consumers must report the gap
+# rather than substituting a nearby year (§2: gaps are explicit, never silent).
+
+concepts:
+  - id: agi
+    description: Adjusted gross total income.
+    unit: usd
+  - id: total-wages
+    description: Wages, salaries, and tips.
+    unit: usd
+  - id: total-tax
+    description: Total tax for the year after credits.
+    unit: usd
+  - id: taxable-interest
+    description: Interest included in taxable income.
+    unit: usd
+  - id: capital-loss-carryover
+    description: Net capital loss carried into the year.
+    unit: usd
+  - id: roth-basis
+    description: Cumulative Roth contributions, the recoverable-tax-free portion.
+    unit: usd
+  - id: nondeductible-ira-basis
+    description: >
+      Basis in a traditional IRA from nondeductible contributions, tracked
+      across years and reported on Form 8606.
+    unit: usd
+
+# Populated mappings land here, keyed by concept then year.
+mappings: {}
