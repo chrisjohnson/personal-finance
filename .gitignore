@@ -27,3 +27,6 @@ venv/
 .idea/
 .vscode/
 *.swp
+
+# Agent working notes — not published content.
+.notes/
