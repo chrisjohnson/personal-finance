@@ -59,3 +59,19 @@ def test_fatal_failure_suppresses_the_warning_note():
     assert fatal
     assert status is None
     assert Section("preflight", not fatal, [], status).render().endswith("FAILED")
+
+
+def test_malformed_config_fails_the_section_instead_of_crashing(roots):
+    """A bad config file is the most likely thing a person breaks by hand. A
+    Python traceback tells them nothing they can act on; naming the file and the
+    parser's objection tells them exactly where to look."""
+    from personal_finance.bootstrap import run as bootstrap_run
+    from personal_finance.check import check_config
+
+    bootstrap_run(roots)
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\n\naccounts: []\n  - slug: cannot-happen\n", encoding="utf-8")
+    section = check_config(roots)
+    assert not section.ok
+    assert any("could not be read" in line for line in section.lines)
+    assert not any("Traceback" in line for line in section.lines)

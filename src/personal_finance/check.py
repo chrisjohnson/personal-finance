@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ledger as ledger_module
-from .config import load as load_config
+from .config import ConfigError, load as load_config
 from .paths import Roots
 from .preflight import failed, preflight
 from .validate import validate_tree
@@ -62,7 +62,13 @@ def check_preflight(roots: Roots) -> Section:
 def check_config(roots: Roots) -> Section:
     lines: list[str] = []
     ok = True
-    config = load_config(roots)
+    try:
+        config = load_config(roots)
+    except ConfigError as exc:
+        # A malformed config file is the most likely thing a person breaks by
+        # hand, and a Python traceback is not an answer they can act on. Report
+        # which file and what the parser objected to, and stop there.
+        return Section("config", False, [f"could not be read: {exc}"])
     if config.missing:
         ok = False
         lines.append(f"missing: {', '.join(config.missing)}")

@@ -445,7 +445,16 @@ def finalize(roots: Roots, record: dict, *, dry_run: bool = False) -> Path | Non
 
 
 def save_record(roots: Roots, record: dict) -> Path:
-    """Write a record to its year-appropriate path, preserving `registered`."""
+    """Write a record to its year-appropriate path, preserving `registered`.
+
+    The filing year comes from the document's own date, which is usually unknown
+    at phase one and supplied during finalization — so the year can move *after*
+    a record has already been written. Writing the new copy without removing the
+    old one leaves two records for one document, and `load_registry` keeps
+    whichever it reads last, which is the stale one. The symptom is baffling from
+    the other end: a document that was plainly finalized still reports itself as
+    incomplete, and the raw file looks unregistered from the registry's side.
+    """
     year = registry_year(record)
     path = roots.documents / str(year) / f"{record['doc-id']}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -453,6 +462,9 @@ def save_record(roots: Roots, record: dict) -> Path:
         yaml.safe_dump(record, sort_keys=False, allow_unicode=True, width=100),
         encoding="utf-8",
     )
+    for stale in roots.documents.rglob(f"{record['doc-id']}.yaml"):
+        if stale.resolve() != path.resolve():
+            stale.unlink()
     return path
 
 

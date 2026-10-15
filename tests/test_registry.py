@@ -249,3 +249,25 @@ def test_verify_raw_catches_an_altered_file(ready):
     assert any("hash does not match" in p for p in registry.verify_raw(ready))
 
 
+
+
+def test_moving_a_record_between_years_leaves_exactly_one_file(ready):
+    """The filing year is derived from the document's date, which phase one does
+    not know and finalization supplies. If the old copy is left behind,
+    `load_registry` can read the stale one and a plainly finalized document
+    reports itself incomplete — a bug that looks like it is somewhere else."""
+    record = {
+        "doc-id": "d-" + "c" * 16, "sha256": "c" * 64, "size": 1,
+        "path": "_inbox/d-" + "c" * 16 + ".json", "original-filename": "x.json",
+        "doc-type": "statement", "institution": "example-bank", "accounts": [],
+        "owner": "self", "retrieved": "2024-04-01",
+        "registered": "2024-04-01T00:00:00+00:00", "retrieval": "portal",
+        "description": "moved", "status": "active", "history": [],
+    }
+    first = registry.save_record(ready, record)          # filed under 2024
+    record["period-end"] = "2019-06-30"
+    second = registry.save_record(ready, record)         # now belongs to 2019
+    assert first != second
+    assert not first.exists(), "the old-year copy survived"
+    found = list(ready.documents.rglob("d-" + "c" * 16 + ".yaml"))
+    assert len(found) == 1

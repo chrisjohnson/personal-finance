@@ -248,7 +248,7 @@ def generate_transactions(
                     report.transactions += 1
             elif kind == "trade":
                 lines = _trade_entry(
-                    record, doc_id, document, accounts, report, tickers
+                    record, doc_id, document, accounts, report, tickers, rules
                 )
                 if lines:
                     slug = record["account-slug"]
@@ -309,7 +309,7 @@ def _transaction_entry(record, doc_id, document, rules, accounts, institution, r
     return lines
 
 
-def _trade_entry(record, doc_id, document, accounts, report, tickers):
+def _trade_entry(record, doc_id, document, accounts, report, tickers, rules=None):
     """Book one investment transaction.
 
     Cash and position legs both live in the investment account, which is how
@@ -319,6 +319,35 @@ def _trade_entry(record, doc_id, document, accounts, report, tickers):
     """
     kind = record.get("kind")
     import_id = record["record-id"]
+
+    # An override is consulted *before* the ambiguity bail-out. §9.12 makes
+    # overrides the place a human resolves what the format could not, so a
+    # decision recorded in configuration has to be able to rescue a trade the
+    # map left undecided — otherwise the only way forward would be editing
+    # generated output, which Rule 2 forbids and regeneration would erase.
+    override = (rules.overrides.get(import_id) if rules else None)
+    if override:
+        if override.get("ignore"):
+            report.skipped[import_id] = "ignored by override"
+            return None
+        target = override.get("into") or "Assets:Clearing:Transfers"
+        amount = Decimal(str(record.get("amount-accounting") or "0"))
+        if amount == 0:
+            report.skipped[import_id] = "override on a zero-amount trade"
+            return None
+        lines = [f"{record['date']} * \"{_payee(document, record)}\""]
+        lines.extend(_meta([
+            ("import-id", import_id), ("source-doc", doc_id),
+            ("fidelity", "itemized"), ("trade-kind", kind),
+            ("classified-by", "override"),
+        ]))
+        lines.append(f"  {accounts.name_for(record['account-slug'])}  {_d(amount)} {CASH}")
+        lines.append(f"  {target}")
+        if not accounts.is_declared(target):
+            accounts.declare(target)
+            report.auto_opened.append(target)
+        return lines
+
     if record.get("needs-review") or kind in (None, "ambiguous", "ignore"):
         report.skipped[import_id] = f"kind {kind!r} cannot be booked without a decision"
         return None

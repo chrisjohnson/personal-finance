@@ -84,6 +84,18 @@ def _extractions(roots: Roots) -> list[tuple[Path, dict]]:
 def check_raw_matches_registry(roots: Roots, records: dict[str, dict]) -> list[Finding]:
     """Every raw file has a record; every record has its file, unaltered."""
     findings: list[Finding] = []
+    # Two record files for one doc-id means `load_registry` silently keeps one,
+    # so the household is reasoning from a copy nobody chose.
+    seen: dict[str, list[str]] = {}
+    for path in sorted(roots.documents.rglob("*.yaml")):
+        doc_id = path.stem
+        seen.setdefault(doc_id, []).append(str(roots.relative(path)))
+    for doc_id, files in sorted(seen.items()):
+        if len(files) > 1:
+            findings.append(Finding(
+                "raw <-> registry",
+                f"{doc_id} has {len(files)} registry records: {', '.join(files)}",
+            ))
     problems = registry.verify_raw(roots)
     for problem in problems:
         findings.append(Finding("raw <-> registry", problem))

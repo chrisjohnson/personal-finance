@@ -523,3 +523,53 @@ def test_bean_check_is_not_vacuous(world):
     assert not passed, "bean-check accepted an undeclared account; it is not running"
     assert "unknown account" in output.lower()
     broken.unlink()
+
+
+def test_an_override_resolves_a_trade_the_map_left_ambiguous(world):
+    """§9.12 makes overrides the place a human resolves what the format could
+    not. If generation bailed on ambiguity before consulting them, the only way
+    forward would be editing generated output — which Rule 2 forbids and the
+    next regeneration would erase."""
+    (world.config / "overrides").mkdir(parents=True, exist_ok=True)
+    (world.config / "overrides" / "overrides.yaml").write_text(
+        'version: 1\noverrides:\n'
+        '  - import-id: "example-brokerage:inv-2"\n'
+        '    into: "Assets:Clearing:Transfers"\n'
+        '    reason: confirmed internal sweep against the custodian statement\n',
+        encoding="utf-8")
+    add_document(world, "d-" + "c" * 16, "plaid-investments", {
+        "investment_transactions": [{
+            "investment_transaction_id": "inv-2", "account_id": "ex-acct-brokerage",
+            "security_id": "sec-tmix", "date": "2024-03-12", "name": "TRANSFER",
+            "quantity": 5, "amount": 100.0, "price": 20.0,
+            "type": "transfer", "subtype": "trade"}],
+        "securities": [SEC]}, institution="example-custodian")
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    text = generated(world, "transactions/example-brokerage-2024.beancount")
+    assert text and "inv-2" in text
+    assert "Assets:Clearing:Transfers" in text
+    assert 'classified-by: "override"' in text
+    assert report.transactions == 1
+
+
+def test_an_ignore_override_suppresses_a_trade_entirely(world):
+    """Suppression, not deletion: the raw document still says what it says, and
+    the override records that it has no ledger consequence."""
+    (world.config / "overrides").mkdir(parents=True, exist_ok=True)
+    (world.config / "overrides" / "overrides.yaml").write_text(
+        'version: 1\noverrides:\n'
+        '  - import-id: "example-brokerage:inv-3"\n    ignore: true\n'
+        '    reason: institution-side rounding artifact, no cash movement\n',
+        encoding="utf-8")
+    add_document(world, "d-" + "c" * 16, "plaid-investments", {
+        "investment_transactions": [{
+            "investment_transaction_id": "inv-3", "account_id": "ex-acct-brokerage",
+            "security_id": "sec-tmix", "date": "2024-03-13", "name": "ADJUSTMENT",
+            "quantity": 0.000001, "amount": 0.0, "price": 20.0,
+            "type": "cash", "subtype": "adjustment"}],
+        "securities": [SEC]}, institution="example-custodian")
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.transactions == 0
+    assert any("ignored by override" in reason for reason in report.skipped.values())

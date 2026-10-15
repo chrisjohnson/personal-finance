@@ -1,0 +1,364 @@
+"""The whole pipeline, in one test, in the order a person would run it.
+
+Unit tests cover each stage against inputs chosen to be convenient. This one
+takes the fixture corpus as it exists on disk and walks it through inbox ->
+register -> finalize -> extract -> generate -> check, with the stages wired
+together the way the CLI wires them rather than the way a fixture can pretend.
+
+Every bug that only appears when two stages agree on a name — the registry year
+that moves during finalization, an account slug one tier invents and another
+expects — shows up here and nowhere else.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from personal_finance import extraction as ex
+from personal_finance import generate as gen
+from personal_finance import invariants, registry
+from personal_finance.bootstrap import run as bootstrap_run
+from personal_finance.check import run as run_checks
+from personal_finance.config import load as load_config
+from personal_finance.extraction import ExtractorRegistry
+from personal_finance.ledger import bean_check, write_ledger
+from personal_finance.paths import find_repo_root
+from personal_finance.plaid import AccountResolver
+from personal_finance.plaid_extractors import build_extractors
+
+FIXTURES = Path("tests/fixtures")
+
+#: What each fixture is, once a human has said so. This is the judgment phase
+#: one exists to collect, written down here rather than guessed by a parser.
+CLASSIFICATION = {
+    "transactions-sync.json": ("plaid-transactions", "example-fcu",
+                               ["example-checking", "example-visa"], "March activity"),
+    "holdings.json": ("plaid-holdings", "example-custodian",
+                      ["example-brokerage", "example-roth"], "Month-end positions"),
+    "investment-transactions.json": ("plaid-investments", "example-custodian",
+                                     ["example-brokerage", "example-roth"], "March trades"),
+    "liabilities.json": ("plaid-liabilities", "example-fcu",
+                         ["example-visa", "example-mortgage", "example-student"],
+                         "Liability snapshot"),
+    "example-statement.pdf": ("statement", "example-fcu", ["example-checking"],
+                              "March statement, no text layer"),
+    "example-checking-2024-03.csv": ("transactions", "example-fcu", ["example-checking"],
+                                     "Checking export"),
+}
+
+ACCOUNTS_YAML = """\
+version: 1
+accounts:
+  - slug: example-checking
+    institution: example-fcu
+    type: bank
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: asserted
+  - slug: example-visa
+    institution: example-fcu
+    type: credit
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: waived
+    waiver-reason: aggregator-fed, no printed period-end total
+  - slug: example-mortgage
+    institution: example-fcu
+    type: loan
+    opened: "2019-05-20"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: waived
+    waiver-reason: aggregator-fed
+  - slug: example-student
+    institution: example-fcu
+    type: loan
+    opened: "2012-05-01"
+    owner: self
+    tax-treatment: taxable
+    balance-assertions: waived
+    waiver-reason: aggregator-fed
+  - slug: example-brokerage
+    institution: example-custodian
+    type: brokerage
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: taxable
+    booking-method: FIFO
+    balance-assertions: waived
+    waiver-reason: aggregator-fed
+    commodities:
+      - {ticker: TMIX, name: Total Market Index Fund}
+      - {ticker: SETL, name: Settlement Fund}
+  - slug: example-roth
+    institution: example-custodian
+    type: retirement
+    opened: "2020-01-01"
+    owner: self
+    tax-treatment: roth
+    booking-method: AVERAGE
+    balance-assertions: waived
+    waiver-reason: aggregator-fed
+    commodities:
+      - {ticker: TDF, name: Target Date Fund}
+"""
+
+PLAID_YAML = """\
+version: 1
+items:
+  - slug: example-fcu-item
+    institution: example-fcu
+    accounts:
+      - {plaid-account-id: ex-acct-checking, account-slug: example-checking, type: depository, subtype: checking}
+      - {plaid-account-id: ex-acct-visa, account-slug: example-visa, type: credit, subtype: visa}
+      - {plaid-account-id: ex-acct-mortgage, account-slug: example-mortgage, type: mortgage}
+      - {plaid-account-id: ex-acct-student, account-slug: example-student, type: student}
+  - slug: example-custodian-item
+    institution: example-custodian
+    accounts:
+      - {plaid-account-id: ex-acct-brokerage, account-slug: example-brokerage, type: brokerage}
+      - {plaid-account-id: ex-acct-roth, account-slug: example-roth, type: retirement, subtype: roth}
+"""
+
+#: §7: an aggregator-sourced record says where in the delta stream it sits, so
+#: the next fetch can be shown to continue from it. The schema requires it, and
+#: the unit tests that hand-build records were supplying it while this test was
+#: not — which is how the gap stayed hidden.
+def fetch_for(doc_type):
+    endpoints = {
+        "plaid-transactions": ("/transactions/sync", "example-cursor-value-0001"),
+        "plaid-holdings": ("/investments/holdings/get", None),
+        "plaid-investments": ("/investments/transactions/get", None),
+        "plaid-liabilities": ("/liabilities/get", None),
+    }
+    if doc_type not in endpoints:
+        return None
+    endpoint, cursor = endpoints[doc_type]
+    return {
+        "source": "plaid", "endpoint": endpoint,
+        "item-slug": "example-fcu-item" if "fcu" in endpoint or doc_type in
+        ("plaid-transactions", "plaid-liabilities") else "example-custodian-item",
+        "cursor": None, "next-cursor": cursor, "has-more": False,
+        "fetched-at": "2024-04-01T00:00:00+00:00",
+    }
+
+
+RULES_YAML = """\
+version: 1
+rules:
+  - id: groceries
+    match: {account: example-checking, description-contains: CORNER GROCERY}
+    into: "Expenses:Food:Groceries"
+  - id: payroll
+    match: {account: example-checking, category-level-1: INCOME}
+    into: "Income:Salary:Example"
+  - id: utility
+    match: {account: example-visa, description-contains: ELECTRIC UTILITY}
+    into: "Expenses:Utilities:Electric"
+  - id: catchall-spending
+    match: {account: example-checking}
+    into: "Expenses:General"
+transfers:
+  - id: to-savings
+    match: {account: example-checking, description-contains: TRANSFER TO SAVINGS}
+    transfer: example-savings
+"""
+
+
+@pytest.fixture
+def pipeline(roots):
+    """A sandbox with configuration in place and the corpus sitting in inbox/."""
+    bootstrap_run(roots)
+    (roots.config / "accounts.yaml").write_text(ACCOUNTS_YAML, encoding="utf-8")
+    (roots.config / "plaid.yaml").write_text(PLAID_YAML, encoding="utf-8")
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+    (roots.config / "household.yaml").write_text(
+        "version: 1\ncurrency: USD\ntax-jurisdictions:\n  federal: federal\n  state: illinois\n",
+        encoding="utf-8")
+    (roots.config / "rules").mkdir(parents=True, exist_ok=True)
+    (roots.config / "rules" / "rules.yaml").write_text(RULES_YAML, encoding="utf-8")
+    # The corpus plants a `transfer`/`transfer` named "Sweep out" at a custodian
+    # that is not the one with the documented sweep quirk, so the map cannot
+    # decide its direction and generation refuses to guess. §9.12's answer is an
+    # override, and the §13 coverage invariant is what forces someone to write
+    # one rather than letting the row vanish.
+    (roots.config / "overrides").mkdir(parents=True, exist_ok=True)
+    (roots.config / "overrides" / "overrides.yaml").write_text(
+        'version: 1\noverrides:\n'
+        '  - import-id: "example-brokerage:inv-2004"\n'
+        '    into: "Assets:Clearing:Transfers"\n'
+        '    reason: money-market sweep out; internal movement, confirmed against '
+        'the custodian\u2019s own statement\n',
+        encoding="utf-8")
+    src = find_repo_root() / FIXTURES
+    for sub in ("plaid", "pdf", "csv"):
+        for file in sorted((src / sub).iterdir()):
+            if file.is_file():
+                shutil.copy(file, roots.inbox / file.name)
+    gen.clear_caches()
+    return roots
+
+
+def test_the_whole_pipeline_runs_and_reports_healthy(pipeline):
+    roots = pipeline
+
+    # --- phase one: identify, do not judge -----------------------------------
+    plans = registry.plan_all(roots)
+    assert len(plans) == 6, [p.inbox.path.name for p in plans]
+    for plan in plans:
+        registry.execute(roots, plan)
+    staged = registry.load_registry(roots)
+    assert len(staged) == 6
+    assert all(registry.has_markers(r) for r in staged.values()), \
+        "a phase-one record must be visibly incomplete"
+
+    # Finalizing before the judgment exists is the mistake this gate exists to
+    # stop, so try it.
+    with pytest.raises(registry.RegistrationError):
+        registry.finalize(roots, next(iter(staged.values())))
+
+    # --- phase two: supply judgment, then finalize ----------------------------
+    for record in list(registry.load_registry(roots).values()):
+        doc_type, institution, accounts, description = CLASSIFICATION[record["original-filename"]]
+        record.update({
+            "doc-type": doc_type, "institution": institution, "accounts": accounts,
+            "owner": "self", "retrieval": "synthetic fixture", "description": description,
+            "period-start": "2024-03-01", "period-end": "2024-03-31",
+        })
+        if (block := fetch_for(doc_type)):
+            record["fetch"] = block
+        registry.save_record(roots, record)
+        registry.finalize(roots, record)
+        registry.save_record(roots, record)
+
+    records = registry.load_registry(roots)
+    assert len(records) == 6
+    assert not any(registry.has_markers(r) for r in records.values())
+    # The year moved from 2026 (registration date) to 2024 (document date) during
+    # finalization. One record per document, in the right year, no strays.
+    yaml_files = list(roots.documents.rglob("*.yaml"))
+    assert len(yaml_files) == 6, [str(p) for p in yaml_files]
+    assert {p.parent.name for p in yaml_files} == {"2024"}
+
+    # --- extraction ------------------------------------------------------------
+    extractors = ExtractorRegistry(build_extractors(AccountResolver(roots)))
+    extracted = []
+    for record in records.values():
+        path = ex.extract_document(roots, record, extractors)
+        if path:
+            extracted.append(path)
+    # The PDF and the CSV have no text extractor; they still produce a file
+    # saying so, so "not extracted" cannot be read as "nothing in it".
+    assert len(extracted) == 6
+
+    # --- generation ------------------------------------------------------------
+    write_ledger(roots, load_config(roots).accounts)
+    files, report = gen.generate(roots)
+    gen.write_generated(roots, files)
+    assert report.transactions > 0, report.render()
+
+    # --- the ledger is a real ledger ---------------------------------------------
+    passed, output = bean_check(roots)
+    assert passed, f"bean-check failed:\n{output}"
+
+    # --- and the whole thing is healthy by §13's definition ------------------------
+    ok, sections = run_checks(roots, {})
+    assert ok, "\n".join(section.render() for section in sections)
+
+    report = invariants.check(roots)
+    assert not report.failures, [f"{f.invariant}: {f.detail}" for f in report.failures]
+
+
+def test_regenerating_the_whole_pipeline_changes_nothing(pipeline):
+    """§13's no-diff invariant, end to end rather than within one module.
+
+    This is the property that makes the ledger reviewable in git: if a second
+    run changes a byte, then a run is not a read of the data but a write to it,
+    and no diff in the private repository means anything."""
+    roots = pipeline
+    for plan in registry.plan_all(roots):
+        registry.execute(roots, plan)
+    for record in list(registry.load_registry(roots).values()):
+        spec = CLASSIFICATION.get(record["original-filename"])
+        if not spec:
+            continue
+        doc_type, institution, accounts, description = spec
+        record.update({"doc-type": doc_type, "institution": institution, "accounts": accounts,
+                       "owner": "self", "retrieval": "synthetic fixture",
+                       "description": description, "period-start": "2024-03-01",
+                       "period-end": "2024-03-31"})
+        if (block := fetch_for(doc_type)):
+            record["fetch"] = block
+        registry.save_record(roots, record)
+        registry.finalize(roots, record)
+        registry.save_record(roots, record)
+
+    extractors = ExtractorRegistry(build_extractors(AccountResolver(roots)))
+    for record in registry.load_registry(roots).values():
+        ex.extract_document(roots, record, extractors)
+    write_ledger(roots, load_config(roots).accounts)
+    files, _ = gen.generate(roots)
+    gen.write_generated(roots, files)
+
+    before = {p: p.read_bytes() for p in (roots.ledger / "generated").rglob("*.beancount")}
+    again, _ = gen.generate(roots)
+    gen.write_generated(roots, again)
+    after = {p: p.read_bytes() for p in (roots.ledger / "generated").rglob("*.beancount")}
+    assert before == after, "regeneration changed the ledger from identical inputs"
+
+
+def test_every_fixture_document_reaches_the_ledger_or_is_accounted_for(pipeline):
+    """The closing question for ingestion: is anything missing?
+
+    Not "did extraction succeed" — a document can extract cleanly and still
+    contribute nothing, which is the failure mode that looks like success."""
+    roots = pipeline
+    for plan in registry.plan_all(roots):
+        registry.execute(roots, plan)
+    for record in list(registry.load_registry(roots).values()):
+        spec = CLASSIFICATION.get(record["original-filename"])
+        if not spec:
+            continue
+        doc_type, institution, accounts, description = spec
+        record.update({"doc-type": doc_type, "institution": institution, "accounts": accounts,
+                       "owner": "self", "retrieval": "synthetic fixture",
+                       "description": description, "period-start": "2024-03-01",
+                       "period-end": "2024-03-31"})
+        if (block := fetch_for(doc_type)):
+            record["fetch"] = block
+        registry.save_record(roots, record)
+        registry.finalize(roots, record)
+        registry.save_record(roots, record)
+    extractors = ExtractorRegistry(build_extractors(AccountResolver(roots)))
+    for record in registry.load_registry(roots).values():
+        ex.extract_document(roots, record, extractors)
+    write_ledger(roots, load_config(roots).accounts)
+    files, report = gen.generate(roots)
+    gen.write_generated(roots, files)
+
+    # Every doc-id from every extraction appears somewhere in the ledger.
+    ledger_text = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in roots.ledger.rglob("*.beancount")
+    )
+    for path in roots.extracted.rglob("*.json"):
+        if path.name.startswith("_"):
+            continue
+        doc_id = json.loads(path.read_text(encoding="utf-8"))["header"]["doc-id"]
+        assert doc_id in ledger_text, f"{doc_id} extracted but referenced nowhere"
+
+    # Nothing was dropped without being named in the report.
+    booked = report.transactions
+    skipped = len(report.skipped)
+    total_rows = sum(
+        len(json.loads(p.read_text(encoding="utf-8")).get("records") or [])
+        for p in roots.extracted.rglob("*.json") if not p.name.startswith("_")
+    )
+    assert booked + skipped > 0
+    assert booked < total_rows, "every row booked means holdings and securities leaked in"
