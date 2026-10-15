@@ -101,7 +101,7 @@ personal-finance/                 PUBLIC git repository (root)
     │   └── overrides/
     ├── ledger/                   T2-L: Beancount
     │   ├── main.beancount
-    │   ├── accounts.beancount
+    │   ├── accounts.beancount    generated from config/accounts.yaml (§9.2)
     │   ├── generated/
     │   │   ├── transactions/
     │   │   ├── balances/
@@ -198,7 +198,7 @@ Each document has one record, stored as `data/documents/<YYYY>/<doc-id>.yaml`, w
 | `size` | File size in bytes |
 | `path` | Location relative to `raw/` |
 | `original-filename` | Filename as received |
-| `doc-type` | From the controlled vocabulary (`statement`, `transactions`, `paystub`, `w2`, `1099-int`, `1099-div`, `1099-b`, `1099-r`, `1098`, `return`, `transcript`, `confirmation`, `appraisal`, `receipt`, ...) |
+| `doc-type` | From the controlled vocabulary (`statement`, `transactions`, `paystub`, `w2`, `1099-int`, `1099-div`, `1099-b`, `1099-r`, `1098`, `return`, `transcript`, `confirmation`, `appraisal`, `receipt`, `plaid-transactions`, `plaid-investments`, `plaid-holdings`, `plaid-liabilities`, `plaid-accounts`, ...) |
 | `institution` | Issuing institution slug |
 | `accounts` | Account slug(s) the document covers, if any |
 | `owner` | `self`, `spouse`, or `joint` |
@@ -224,6 +224,10 @@ Within `raw/`, files are stored at `<institution>/<account-slug>/<YYYY>/<YYYY-MM
 T0 holds every source document as received: bank and credit card CSV or OFX/QFX exports, PDF statements, brokerage statements and trade confirmations, retirement plan statements, pay stubs, W-2s, 1099s, 1098s, and other information returns, filed federal and state returns (including amended returns and 1040-X forms), IRS account and wage-and-income transcripts, appraisals and assessments, and receipts.
 
 Every file in `raw/` is registered, and every registered file not marked `lost` is present in `raw/` with a matching hash. Raw files are never modified or deleted. Corrections from institutions arrive as new documents that supersede earlier ones; overlapping downloads that differ in content are both kept.
+
+**Aggregator responses are documents too.** Data obtained from an aggregation API (currently Plaid) enters `raw/` as the JSON payload exactly as the API returned it, serialized to a file, with one document **per fetch** rather than one per account. An aggregator delivers changes as cursor-based deltas — transactions appear in `added`, are rewritten in `modified`, and disappear in `removed` — and a mutable "current state" file would violate the immutability rule above and make the ledger's provenance point at something that no longer exists. So each fetch is a distinct, hash-addressed document; the reconciled current state is a *derived* view assembled from the sequence of fetches, never a hand-maintained file. The cursor returned by a fetch is recorded on the registry record so that the next fetch can be shown to continue from it, and a fetch that supersedes an earlier one for the same account is linked with `supersedes` (§6.4).
+
+Because an aggregator's payload is a *transmission* rather than a printed statement, it carries no closing balance for the period it covers. Accounts fed only this way are handled by the waiver in §9.7.
 
 ---
 
@@ -262,6 +266,8 @@ The ledger must validate whether or not raw files are present on the machine. It
 ### 9.2 Generated versus manual entries
 
 `ledger/generated/` is produced entirely by ingestion from T1, the registry, and configuration. It is never hand-edited; any correction (a recategorization, a fix to a mismatched transfer, an ignored duplicate) is expressed as a rule or override in `config/` so that regeneration reproduces it.
+
+`ledger/accounts.beancount` is **generated**, not curated, even though it sits outside `ledger/generated/`. `config/accounts.yaml` is the single source of truth for the account tree: every `open` directive, its `owner` and `ownership` metadata, its opening date, and its commodity declarations are derived from that file, and the copy in `ledger/` exists only so that Beancount can read the ledger without loading configuration. Hand-editing it is a defect; regeneration overwrites the edit. It lives beside `main.beancount` rather than under `generated/` purely because it is stable enough to read comfortably.
 
 `ledger/manual/` holds entries that have no automatable source: opening balances at the start of each account's coverage, physical asset purchases and valuations, and rare one-off adjustments. Every manual entry carries `fidelity: "manual"` and, where a supporting document exists, a `source-doc` reference.
 
@@ -393,6 +399,10 @@ Every statement closing balance in T1 produces a generated `balance` assertion f
 
 Balance assertions on a parent account include its subaccounts, so a single statement total can verify an account that is split into leaves.
 
+**Waiver.** Some accounts have no source document that states a closing balance — typically an account fed only by an aggregator (§7), whose payloads transmit transactions but never a printed period-end total. Such an account is recorded in `config/accounts.yaml` with `balance-assertions: waived` and a **required** `reason` explaining why no balance source exists. The waiver is per account, never global, so that the set of unverifiable accounts stays a deliberate, enumerable list rather than an accident of provenance.
+
+A waiver is a statement about verification, not about the data's usefulness: transactions on a waived account are still imported, still carry provenance, and still net against clearing accounts. What is lost is the independent check that the transaction stream is *complete*, which is precisely what a balance assertion catches. The derived data-quality table (§12) must therefore report every waived account alongside accounts whose assertions pass or fail, and no output may describe a waived account as reconciled. If a statement later becomes available for a waived account, the waiver is removed in configuration and the assertion is generated like any other.
+
 A balance assertion is also recorded for every account that existed on the **marriage date** (recorded in `config/household.yaml`). Because statements rarely end exactly on that date, the marriage-date balance is anchored by the statements bracketing it, and the supporting document identifiers are listed in the account's registry entry. This snapshot is the most important single data point for marital tracing.
 
 ### 9.8 Investments
@@ -475,7 +485,9 @@ Personal configuration, in `data/config/`, is where all human judgment about the
 
 `household.yaml` records the two people (`self`, `spouse`), the marriage date, filing status by year, and any other household facts that affect interpretation.
 
-`accounts.yaml` is the account registry. Each entry records the account's slug, ledger account name, institution, type, last four digits, owner, ownership (`separate`, `marital`, `mixed`), tax treatment (`taxable`, `pretax`, `roth`, `hsa`, `none`), opened and closed dates, coverage start date, known gaps, the booking method for investment accounts, and for accounts that existed at the marriage date, the document identifiers of the statements anchoring the marriage-date balance.
+`accounts.yaml` is the account registry. Each entry records the account's slug, ledger account name, institution, type, last four digits, owner, ownership (`separate`, `marital`, `mixed`), tax treatment (`taxable`, `pretax`, `roth`, `hsa`, `none`), opened and closed dates, coverage start date, known gaps, the booking method for investment accounts, whether balance assertions are `asserted` or `waived` with the reason for a waiver (§9.7), and for accounts that existed at the marriage date, the document identifiers of the statements anchoring the marriage-date balance.
+
+`plaid.yaml` maps aggregator identifiers to this household's account slugs: each item (one linked institution) records its item identifier and institution, and each of its accounts records the aggregator's own account identifier alongside the local `accounts.yaml` slug it corresponds to. Aggregator identifiers are relationship-revealing and so are private configuration like everything else here, but they are **not** credentials: API keys, secrets, and access tokens live outside both repositories and are never stored in `data/config/`, because the private repository's history is meant to be readable and diffable, and a token in git history is a token to rotate. The tooling reads credentials from the environment or from a file outside the repository tree, and nothing in this system writes them into a versioned file.
 
 `employers.yaml` records each employer's slug, which person it employs, the date ranges for which pay stubs are available, and the per-employer mapping from printed pay stub labels to ledger accounts. Payroll providers rename line items over time, so the label map accumulates every label variant seen.
 
@@ -517,7 +529,7 @@ The derived tier is expected to provide at least the following. Additional table
 
 The data is considered healthy when all of the following hold. Ingestion should not finish successfully while any is violated, unless the violation is explicitly acknowledged in configuration.
 
-Every file in `raw/` has a registry record, and every registry record not marked `lost` has its file present at its recorded path with a matching hash. Every registered document has exactly one extraction whose recorded hash matches the registry, and every extraction satisfies its document's internal totals. Every `source-doc` value anywhere in the ledger or tax record resolves to a registry record. Every T1 transaction record maps to exactly one ledger transaction via `import-id`, or is explicitly ignored by an override, and no `import-id` appears twice. Beancount's own checks pass, including every balance assertion, on a machine with no raw files present. Every posting to `Assets:Clearing:Transfers` is linked to its other side or is reported as unmatched. Every stubbed employer's payroll clearing account returns to zero after each pay period, and every stub's year-to-date figures agree with the ledger's running totals for that employer and year. Regenerating `ledger/generated/` from unchanged inputs produces no diff. No full account number or SSN appears outside `raw/`. The public repository tracks no personal data (§5.2).
+Every file in `raw/` has a registry record, and every registry record not marked `lost` has its file present at its recorded path with a matching hash. Every registered document has exactly one extraction whose recorded hash matches the registry, and every extraction satisfies its document's internal totals. Every `source-doc` value anywhere in the ledger or tax record resolves to a registry record. Every T1 transaction record maps to exactly one ledger transaction via `import-id`, or is explicitly ignored by an override, and no `import-id` appears twice. Beancount's own checks pass, including every balance assertion, on a machine with no raw files present, except for assertions on accounts whose balance source is explicitly waived in configuration (§9.7). Every posting to `Assets:Clearing:Transfers` is linked to its other side or is reported as unmatched. Every stubbed employer's payroll clearing account returns to zero after each pay period, and every stub's year-to-date figures agree with the ledger's running totals for that employer and year. Regenerating `ledger/generated/` from unchanged inputs produces no diff. No full account number or SSN appears outside `raw/`. The public repository tracks no personal data (§5.2).
 
 ---
 
@@ -559,3 +571,19 @@ Do not copy sensitive identifiers into chat output, notes, or derived data.
 **Synthetic entry:** a ledger entry constructed by rule from other data rather than transcribed from a document.
 **Tax record identifier:** the identifier of a logical tax document or filing, distinct from the document identifier of the file it was transcribed from.
 **True-up:** the annual synthetic payroll entry for an un-stubbed employer, derived from its W-2.
+
+---
+
+## 16. Amendments
+
+This document is the contract, and implementations are not supposed to invent conventions (§14). Recording what changed here, and why, is what keeps that rule enforceable rather than aspirational.
+
+### 2026-10-15 — tooling bootstrap
+
+Made at the same time as the first implementation scaffold (`src/`, `schemas/`, `reference/`), which surfaced three gaps the original text left open.
+
+- **§4, §9.2 — `ledger/accounts.beancount` is generated.** The layout listed it outside `generated/` while §9.3 made `config/accounts.yaml` the source of account names, leaving it ambiguous which was authoritative. Resolved in favor of configuration: the file is derived output that happens to live beside `main.beancount` for readability.
+- **§6.4, §7, §11 — aggregator responses as raw documents.** The original text enumerated downloaded files (CSV, OFX/QFX, PDF) and had no model for a source that delivers cursor-based deltas rather than documents. Added: one immutable raw document per fetch, the cursor recorded on the registry record, and `plaid-*` document types in the vocabulary. Also added `config/plaid.yaml` for aggregator-to-account mapping, and stated explicitly that credentials never enter either repository.
+- **§9.7, §13 — per-account balance-assertion waiver.** Aggregator payloads carry no period-end balance, so an account fed only that way cannot produce the assertion §13 demanded of every account. Added an explicit, per-account waiver with a required reason, scoped the invariant to it, and required the data-quality table to report waived accounts so the loss of verification stays visible.
+
+Deliberately **not** changed: the operating currency remains USD (§9.1), and the household remains two people, `self` and `spouse` (§1). Reusing this repository for a different currency or household shape means amending those sections first.
