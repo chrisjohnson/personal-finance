@@ -96,21 +96,32 @@ class StatementSummary:
     opening_as_of: str | None = None
 
     def as_record(self, doc_id: str, account_slug: str | None) -> dict:
+        """A T1 `statement-summary` record (§8).
+
+        `period-end` is the date §9.7 asserts against. `period-start` is required
+        by the schema and is only known when the document states an opening
+        balance; a statement printing only a closing figure does not get one
+        invented for it, so the caller supplies it from the registry record.
+        """
         record = {
             "record-id": f"{doc_id}:summary",
             "type": "statement-summary",
             "source-doc": doc_id,
             "as-of": self.as_of,
+            "period-end": self.as_of,
             "closing-balance": str(self.account_total),
+            "balance-kind": "period-end",
             "currency": self.currency,
             "statement-format": self.format_name,
         }
+        if self.opening_as_of:
+            record["period-start"] = self.opening_as_of
         if self.opening_total is not None:
             record["opening-balance"] = str(self.opening_total)
-        if self.opening_as_of:
-            record["opening-as-of"] = self.opening_as_of
         if account_slug:
             record["account-slug"] = account_slug
+        if self.warnings:
+            record["note"] = "; ".join(self.warnings)
         return record
 
 

@@ -357,12 +357,12 @@
           },
           "then": {
             "required": [
-              "period-start",
               "period-end"
             ],
             "properties": {
               "period-start": {
-                "$ref": "#/$defs/date"
+                "$ref": "#/$defs/date",
+                "description": "Omitted when the document prints only a closing figure. Deriving it from the previous statement would be cross-document inference, and extraction transcribes only what its own document says (Rule 2)."
               },
               "period-end": {
                 "$ref": "#/$defs/date"
@@ -391,6 +391,17 @@
                   "available",
                   "led"
                 ]
+              },
+              "statement-format": {
+                "type": "string",
+                "description": "Which layout parser produced this, so a drift monitor can group by it."
+              },
+              "account-slug": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string",
+                "description": "Reviewer-facing caveat, e.g. a zero balance that needs confirming."
               }
             }
           }

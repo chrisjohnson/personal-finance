@@ -360,9 +360,11 @@ def test_re_extraction_is_byte_identical(roots):
     assert first == second
 
 
-def test_binary_documents_are_recorded_not_silently_skipped(roots):
-    """A PDF with no text extractor must still produce an extraction file, or
-    'not extracted' is indistinguishable from 'nothing in it' (§13)."""
+def test_unreadable_pdfs_are_recorded_not_silently_skipped(roots):
+    """A PDF that yields nothing must still produce an extraction file, or
+    "not extracted" is indistinguishable from "nothing in it" (§13). The reason
+    must also say *why* — a truncated file and an unsupported format are
+    different problems with different fixes."""
     from personal_finance.bootstrap import run as bootstrap_run
     from personal_finance.registry import save_record
 
@@ -379,7 +381,58 @@ def test_binary_documents_are_recorded_not_silently_skipped(roots):
     out = ex.extract_document(roots, record, ExtractorRegistry([]))
     document = json.loads(out.read_text(encoding="utf-8"))
     assert document["records"][0]["type"] == "raw-payload"
+    reason = document["records"][0]["reason"]
+    assert "statement PDF" in reason and "unreadable document" in reason, reason
+
+
+def test_non_pdf_binaries_still_fall_back(roots):
+    from personal_finance.bootstrap import run as bootstrap_run
+    from personal_finance.registry import save_record
+
+    bootstrap_run(roots)
+    record = complete_record(**{
+        "doc-type": "other",
+        "path": "_inbox/d-0123456789abcdef.bin",
+        "original-filename": "export.dat",
+    })
+    save_record(roots, record)
+    blob = roots.raw / record["path"]
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(b"\x00\x01\x02 proprietary")
+    out = ex.extract_document(roots, record, ExtractorRegistry([]))
+    document = json.loads(out.read_text(encoding="utf-8"))
     assert "no text extractor" in document["records"][0]["reason"]
+
+
+def test_a_recognized_statement_pdf_produces_a_summary_record(roots):
+    """The payoff path: a real-shaped statement PDF becomes a statement-summary
+    record, which is the only thing §9.7 balance assertions are generated from."""
+    import sys
+    sys.path.insert(0, str(roots.repo))
+    from tests.test_pdfstat import overview_page  # noqa: E402
+
+    from personal_finance.bootstrap import run as bootstrap_run
+    from personal_finance.registry import save_record
+
+    bootstrap_run(roots)
+    record = complete_record(**{
+        "doc-type": "statement",
+        "path": "_inbox/d-0123456789abcdef.pdf",
+        "original-filename": "2024-03-31_statement.pdf",
+        "accounts": ["example-checking"],
+    })
+    save_record(roots, record)
+    pdf = roots.raw / record["path"]
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    pdf.write_bytes(overview_page())
+    out = ex.extract_document(roots, record, ExtractorRegistry([]))
+    document = json.loads(out.read_text(encoding="utf-8"))
+    row = document["records"][0]
+    assert row["type"] == "statement-summary"
+    assert row["closing-balance"] == "12345.67"
+    assert row["period-end"] == "2024-03-31"
+    assert row["account-slug"] == "example-checking"
+    assert document["header"]["source-format"].startswith("pdf/")
 
 
 def test_missing_raw_file_is_an_error(roots):

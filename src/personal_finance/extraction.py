@@ -438,6 +438,67 @@ def raw_path_for(roots: Roots, registry_record: dict) -> Path:
     return path
 
 
+def _pdf_fallback(raw: Path, doc_id: str, kind: str, detail: str, accounts: list[str]) -> ExtractionResult:
+    """A `raw-payload` record standing in for a PDF that yielded no summary."""
+    return ExtractionResult(
+        source_format="pdf/statement",
+        records=[{
+            "record-id": f"{doc_id}:raw",
+            "type": "raw-payload",
+            "source-doc": doc_id,
+            "reason": f"statement PDF, {kind}: {detail}",
+            "byte-length": raw.stat().st_size,
+        }],
+        checks=[],
+        warnings=[f"statement PDF not parsed ({kind})"],
+        accounts=sorted(set(accounts)),
+    )
+
+
+def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> ExtractionResult:
+    """Turn a statement PDF into a `statement-summary` record (§8).
+
+    Falls back to a `raw-payload` record when no registered layout matches, but
+    names the reason: an unrecognized layout is a drift signal (§7.1 layer 3),
+    and silently recording "no text extractor" would make an institution's
+    redesign look identical to a file type we never claimed to support.
+    """
+    from . import pdfstat
+
+    accounts = [str(a) for a in (registry_record.get("accounts") or []) if a]
+    # One account per statement is the norm; a document spanning several is not
+    # attributed to a guess, because a balance asserted against the wrong account
+    # fails as a reconciliation mystery rather than as a clear error.
+    slug = accounts[0] if len(accounts) == 1 else None
+    try:
+        summary = pdfstat.extract(raw)
+    except (pdfstat.StatementFormatUnknown, pdfstat.StatementUnparsable) as exc:
+        kind = ("unrecognized layout" if isinstance(exc, pdfstat.StatementFormatUnknown)
+                else "unreadable value")
+        return _pdf_fallback(raw, doc_id, kind, str(exc), accounts)
+    except Exception as exc:  # noqa: BLE001 - deliberately broad, see below
+        # A PDF that cannot be opened at all — truncated download, encrypted
+        # export, a parser library choking on malformed structure — is still a
+        # registered raw file. Crashing here would abort a batch over one bad
+        # document and lose the work of every file after it, which is the worst
+        # possible failure mode for an ingestion run over hundreds of files.
+        # Recording "unreadable" and moving on keeps the run resumable and the
+        # gap visible.
+        return _pdf_fallback(raw, doc_id, f"unreadable document ({type(exc).__name__})",
+                             str(exc), accounts)
+    if slug is None and accounts:
+        summary.warnings.append(
+            f"statement spans {len(accounts)} accounts; no account-slug recorded"
+        )
+    return ExtractionResult(
+        source_format=f"pdf/{summary.format_name}",
+        records=[summary.as_record(doc_id, slug)],
+        checks=[],
+        warnings=list(summary.warnings),
+        accounts=sorted(set(accounts)),
+    )
+
+
 def extract_document(
     roots: Roots,
     registry_record: dict,
@@ -461,7 +522,9 @@ def extract_document(
         )
 
     raw = raw_path_for(roots, registry_record)
-    if raw.suffix.lower() != ".json":
+    if raw.suffix.lower() == ".pdf":
+        result = _extract_pdf_statement(raw, registry_record, doc_id)
+    elif raw.suffix.lower() != ".json":
         # Register-only formats (PDFs, images) have no transcription yet. They
         # are recorded as such rather than skipped silently, so "not extracted"
         # is never mistaken for "nothing in it".

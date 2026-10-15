@@ -573,3 +573,116 @@ def test_an_ignore_override_suppresses_a_trade_entirely(world):
     gen.write_generated(world, files)
     assert report.transactions == 0
     assert any("ignored by override" in reason for reason in report.skipped.values())
+
+
+# --- statement PDFs -> balance assertions -----------------------------------------
+
+
+def _statement_record(world, doc_hex: str, filename: str, slug: str):
+    from personal_finance import registry
+    from tests.test_pdfstat import overview_page
+
+    record = {
+        "doc-id": f"d-{doc_hex * 16}",
+        "sha256": doc_hex * 64,
+        "size": 1000,
+        "path": f"2024/statements/d-{doc_hex * 16}.pdf",
+        "original-filename": filename,
+        "doc-type": "statement",
+        "institution": "example-custodian",
+        "accounts": [slug],
+        "owner": "self",
+        "period-start": "2024-01-01",
+        "period-end": "2024-03-31",
+        "retrieved": "2024-04-03",
+        "registered": "2024-04-03T00:00:00+00:00",
+        "retrieval": "portal",
+        "description": "Example plan statement",
+        "status": "active",
+        "history": [],
+    }
+    (world.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
+    (world.raw / record["path"]).write_bytes(overview_page())
+    registry.save_record(world, record)
+    gen.clear_caches()
+    return record
+
+
+def test_a_statement_pdf_becomes_a_balance_assertion(world):
+    """The full loop on a document shaped like a real statement: register the
+    PDF, extract its printed total, generate, and the ledger carries an
+    assertion. This is what §9.7 was waiting for."""
+    record = _statement_record(world, "a", "2024-03-31_statement.pdf", "example-checking")
+    out = ex.extract_document(world, record, ExtractorRegistry([]))
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["records"][0]["type"] == "statement-summary"
+    assert doc["records"][0]["balance-kind"] == "period-end"
+
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.assertions >= 1
+    body = (world.ledger / "generated/balances/2024.beancount").read_text(encoding="utf-8")
+    # Asserted the day AFTER the statement date: Beancount checks at day start.
+    assert "2024-04-01 balance Assets:ExampleCustodian:Checking" in body or \
+           "2024-04-01 balance" in body, body
+    assert "12345.67" in body
+    assert record["doc-id"] in body
+
+
+def test_a_waived_account_ignores_its_statement(world):
+    """The waiver must stay meaningful once real balances are extractable, or it
+    silently becomes a way to switch verification off."""
+    record = _statement_record(world, "b", "2024-03-31_visa.pdf", "example-visa")
+    ex.extract_document(world, record, ExtractorRegistry([]))
+    files, report = gen.generate(world)
+    assert report.assertions == 0
+    assert any("waived" in str(v) for v in report.skipped.values())
+
+
+def test_generated_assertion_is_valid_beancount(world):
+    """The assertion must parse and be understood, not merely look right.
+
+    It is expected to *fail* bean-check here, and that is the point: this fixture
+    has a statement but no postings, and an assertion over an account with no
+    transactions is a genuine ledger error, not a syntax one. Distinguishing the
+    two is what makes this test worth having — a generator emitting malformed
+    directives would produce a parse error instead, and ingesting statements
+    before their transactions must fail loudly rather than silently pass.
+    """
+    record = _statement_record(world, "c", "2024-03-31_statement.pdf", "example-checking")
+    ex.extract_document(world, record, ExtractorRegistry([]))
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    write_ledger(world, load_config(world).accounts)
+    ok, output = bean_check(world)
+    assert not ok
+    assert "Balance failed" in output, output
+    assert "expected 12345.67 USD != accumulated 0 USD" in output, output
+
+
+def test_assertion_passes_once_the_postings_exist(world):
+    """The complement: with transactions summing to the statement total, the
+    same generated assertion must pass. Without this pair, the previous test
+    could be read as 'assertions never work'."""
+    from personal_finance import registry
+
+    record = _statement_record(world, "c", "2024-03-31_statement.pdf", "example-checking")
+    ex.extract_document(world, record, ExtractorRegistry([]))
+    files, _ = gen.generate(world)
+    gen.write_generated(world, files)
+    # A manual entry supplying the balance the statement asserts.
+    (world.ledger / "manual").mkdir(parents=True, exist_ok=True)
+    (world.ledger / "manual/seed.beancount").write_text(
+        '2020-01-01 open Equity:Opening USD\n'
+        '2024-03-01 * "Opening funding"\n'
+        '  Assets:Bank:ExampleFcu:ExampleChecking  12345.67 USD\n'
+        '  Equity:Opening\n\n',
+        encoding="utf-8",
+    )
+    main = world.ledger / "main.beancount"
+    text = main.read_text(encoding="utf-8")
+    if "manual/seed.beancount" not in text:
+        main.write_text(text + '\ninclude "manual/seed.beancount"\n', encoding="utf-8")
+    write_ledger(world, load_config(world).accounts)
+    ok, output = bean_check(world)
+    assert ok, output
