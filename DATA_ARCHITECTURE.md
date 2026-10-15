@@ -322,6 +322,39 @@ Every extracted transaction record has a stable `record-id`. When the institutio
 
 Each extraction is checked against the document's own internal totals: transaction amounts in a statement must sum to the difference between its opening and closing balances, holdings values must equal quantity times price within rounding, and pay stub current amounts must sum to net pay. An extraction that fails its own document's totals is not ingested further.
 
+### 8.1 When a source provides no identifier, and when it provides no total
+
+Two absences recur across real institutional formats, and each changes what the
+tier above can promise.
+
+**No institution-supplied record identifier.** Some exports — a spreadsheet
+transaction download, most commonly — carry no field that uniquely names a
+transaction. §8's fallback then applies: the record-id is a hash of the fields
+that describe the event, so re-acquiring the same file yields the same
+identifiers. But the guarantee is only as good as the inputs. A re-export whose
+description formatting changed, or whose amount column gained a sign, produces
+different identifiers for the same real transactions, and the ledger then holds
+each one twice — balanced, plausible, and wrong by the duplicated amount.
+
+Where an identifier exists, take it, even when acquiring it costs more: a stable
+institution-scoped id is worth preferring one source over another for. Where none
+exists, the synthesized seed is recorded in the extraction header, so a later
+reader can see which fields a duplicate would turn on.
+
+**No period-end total to check against.** A transaction list and a positions
+list are different documents, and neither is a statement. A transaction export
+with no balance column cannot satisfy `opening + Σ = closing` from that file
+alone, and the absence is not a failure — §8's gate treats "the document made no
+claim" as different from "the document's claim did not hold," and records which
+occurred. The consequence is worth stating plainly: an account fed only by
+identifier-less, balance-less exports has transactions that can be transcribed
+faithfully and *cannot be verified as complete*. That is the §9.7 waiver, and it
+is a property of the source, not a defect in the pipeline.
+
+Pairing two documents to manufacture a total the institution never published is
+estimation, and §2 forbids it silently. If a period-end balance is wanted, the
+printed statement is the source.
+
 ---
 
 ## 9. Tier 2-L: The ledger
@@ -761,3 +794,21 @@ The per-institution decisions and their evidence are deliberately not in this
 document: naming which institutions a household banks with is a Rule 1
 disclosure, and it is disclosure by *selection* rather than by content, which no
 pattern-matching guard catches.
+
+### 2026-10-15 — §8.1: sources with no identifier and sources with no total
+
+Prompted by reading two institutions' actual export formats rather than assuming
+them. One common spreadsheet export carries neither a per-row identifier nor any
+balance column, which means the two guarantees §8 and §9.7 lean on — stable
+identity across re-acquisition, and a total to check against — silently do not
+hold for that source.
+
+Written down because the failure is invisible: a re-export that reformats a
+description yields new identifiers for old transactions, the ledger books each
+twice, and everything still balances. And because "no total to check" must not be
+recorded as a failed check, which is why §8's gate distinguishes a claim that did
+not hold from a claim that was never made.
+
+Also states the limit explicitly: pairing two documents to invent a period-end
+balance the institution never published is estimation, and the printed statement
+is the source if that number is wanted.
