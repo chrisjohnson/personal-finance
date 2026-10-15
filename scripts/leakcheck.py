@@ -82,24 +82,41 @@ CONTENT_RULES = [
         re.compile(r"(?<![0-9A-Za-z.-])\d{9,17}(?![0-9A-Za-z.-])"),
     ),
     # Aggregator credentials. Plaid access tokens are the shape we would most
-    # plausibly leak; the pattern is documented and stable.
+    # plausibly leak; the pattern is documented and stable. The value class
+    # deliberately excludes quotes and backslashes so a match is the credential
+    # itself and not the surrounding source text — a match that runs past the
+    # token cannot be allowlisted, and unallowable findings get bypassed.
     ("aggregator-token", re.compile(r"\b(sandbox|development|live)-[0-9a-f]{20,}\b", re.I)),
-    ("aggregator-access-token", re.compile(r"\baccess-(live|sandbox|development)-\S+", re.I)),
+    (
+        "aggregator-access-token",
+        re.compile(r"\baccess-(live|sandbox|development)-[A-Za-z0-9]{16,}", re.I),
+    ),
     # Generic secret assignment.
     (
         "secret-assignment",
         re.compile(
             r"\b(?:client[_-]?secret|api[_-]?key|secret|password|access[_-]?token)\b"
-            r"\s*[:=]\s*[\"']?(?!\s*$)[^\s\"']{12,}",
+            r"\s*[:=]\s*[\"']?[A-Za-z0-9_\-./+=]{12,}",
             re.I,
         ),
     ),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 ]
 
-# Lines that look like a digit run but are legitimately long: SHAs, UUIDs,
-# base64. Checked before reporting so the tool does not cry wolf.
-BENIGN_LINE = re.compile(r"\b[0-9a-f]{16,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-", re.I)
+# Lines that look like a digest or identifier rather than an account number.
+# Requiring at least one letter is the whole point: a 16-digit card number is
+# also a legal hex string, and a suppression rule that cannot tell the two
+# apart would excuse the exact thing it is supposed to catch.
+_HEXISH = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+_UUIDISH = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-")
+
+
+def looks_like_hash(text: str) -> bool:
+    if _UUIDISH.search(text):
+        return True
+    return any(
+        any(c.isalpha() for c in match.group(0)) for match in _HEXISH.finditer(text)
+    )
 
 
 @dataclass
@@ -192,10 +209,11 @@ def check_content(rel: str, text: str, allow: set[str]) -> list[Finding]:
                 matched = match.group(0)
                 if matched in allow:
                     continue
-                # A hash or UUID on the line explains a long digit run.
-                if rule == "long-digit-run" and BENIGN_LINE.search(line):
-                    candidate = line[max(0, match.start() - 4): match.end() + 4]
-                    if BENIGN_LINE.search(candidate):
+                # A hash or document id explains a long digit run, but only if
+                # the run is actually adjacent to the hex letters.
+                if rule == "long-digit-run":
+                    window = line[max(0, match.start() - 8): match.end() + 8]
+                    if looks_like_hash(window):
                         continue
                 findings.append(Finding(rel, lineno, rule, masked(matched)))
     return findings
