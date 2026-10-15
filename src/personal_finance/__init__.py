@@ -14,7 +14,8 @@ Public entry points:
     status.collect        describe what exists
     config.load           read private configuration
     validate              schema loading and validation
-    ingest                registration and extraction contracts (not yet built)
+    registry              registration: inbox -> raw + registry record (§6.2)
+    extraction            the T1 contract: record ids, totals gate, dispatch
 """
 
 from __future__ import annotations

@@ -1,8 +1,9 @@
 """`pf check` — run the invariants and report.
 
-§13 lists the invariants that define a healthy dataset. Not all of them are
-checkable yet — the ones that depend on ingestion arrive with it — but these
-are, and each is a separate flag so a failing check can be run in isolation:
+§13 lists the invariants that define a healthy dataset. These are the ones
+checkable before any document has been ingested; the ingestion-dependent
+invariants join them as those tiers are built. Each is a separate flag so a
+failing check can be run in isolation:
 
     --preflight   the public/private repository boundary is intact
     --config      configuration parses, matches its schema, has no <UNKNOWN> left

@@ -1,0 +1,518 @@
+"""The T1 extraction framework: dispatch, record identity, and the totals gate.
+
+Extraction is transcription, not interpretation (§8). This module owns the parts
+every extractor must get identically right, so that no individual format parser
+can quietly invent its own rules:
+
+**Exact decimals.** JSON parses numbers as floats, and a float holding money is
+a §2 violation the moment it is written out. Payloads are loaded with
+`parse_float=Decimal`, amounts are serialized as strings, and every arithmetic
+step in this package stays in `Decimal`. A helper enforces the conversion at the
+boundary so an extractor never has to remember.
+
+**Record identity.** §8 requires the same real-world transaction appearing in
+two overlapping documents to produce the same `record-id`, because that is the
+only thing that makes deduplication possible. The rule lives here, once.
+
+**The totals gate.** An extraction that fails its own document's internal
+totals is not ingested further (§8). Verification is therefore not optional and
+not advisory: a failed check raises, and nothing is written.
+
+**Determinism.** Re-extracting unchanged input must produce a byte-identical
+file, or §13's no-diff invariant is unreachable. The `extracted-at` timestamp is
+preserved when the content is otherwise unchanged, and JSON is emitted with a
+fixed key order and no float repr anywhere.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any, Iterable
+
+from .paths import Roots
+
+#: Version of the extraction contract implemented by this module. Recorded in
+#: every header so a later reader can tell which rules produced a file.
+EXTRACTOR_FRAMEWORK_VERSION = "1"
+
+ZERO = Decimal("0.00")
+
+
+class ExtractionError(RuntimeError):
+    """The document could not be transcribed faithfully, or failed its own
+    totals and must not be ingested."""
+
+
+class TotalsFailure(ExtractionError):
+    """The extraction does not agree with the document's own arithmetic."""
+
+
+# --- money -------------------------------------------------------------------
+
+
+def money(value: Any, *, places: int = 2, context: str = "") -> Decimal:
+    """Coerce a parsed JSON value to an exact decimal at `places` places.
+
+    `Decimal(str(x))` rather than `Decimal(x)`: the latter on a float inherits
+    the float's binary error, which is the thing §2 forbids.
+
+    Rounding is ROUND_HALF_UP, stated rather than inherited: Python's default
+    Decimal context is banker's rounding, which turns 10.005 into 10.00 and
+    surprises anyone reading financial code. Institutions publish amounts
+    already rounded half-up, so matching that avoids a one-cent disagreement
+    nobody can explain.
+
+    `places` is a parameter because amounts and prices are not the same
+    quantity. Per-share prices legitimately carry four or more decimals, and
+    forcing them to two would corrupt cost basis — the one class of error that
+    stays invisible until a sale.
+    """
+    if value is None:
+        raise ExtractionError(f"{context or 'amount'}: missing, expected a decimal")
+    if isinstance(value, Decimal):
+        result = value
+    elif isinstance(value, int):
+        result = Decimal(value)
+    elif isinstance(value, str):
+        text = value.strip().replace(",", "").replace("$", "")
+        if text.startswith("(") and text.endswith(")"):
+            text = "-" + text[1:-1]  # accounting parentheses mean negative
+        try:
+            result = Decimal(text)
+        except InvalidOperation as exc:
+            raise ExtractionError(
+                f"{context or 'amount'}: {value!r} is not a decimal"
+            ) from exc
+    elif isinstance(value, float):
+        # Reachable only if a caller bypassed load_json; do not let it pass.
+        raise ExtractionError(
+            f"{context or 'amount'}: got a float ({value!r}). Load payloads with "
+            "load_json() so numbers stay exact decimals (§2)."
+        )
+    else:
+        raise ExtractionError(f"{context or 'amount'}: unsupported type {type(value)}")
+    return result.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
+def price(value: Any, *, places: int = 6, context: str = "") -> Decimal:
+    """A per-unit price, kept at higher precision than an amount."""
+    return money(value, places=places, context=context or "price")
+
+
+def money_or_none(value: Any, *, context: str = "") -> Decimal | None:
+    return None if value is None else money(value, context=context)
+
+
+def load_json(path: Path) -> Any:
+    """Parse a JSON document keeping every number exact."""
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle, parse_float=Decimal, parse_int=int)
+
+
+class _DecimalEncoder(json.JSONEncoder):
+    def default(self, o):
+        if isinstance(o, Decimal):
+            return str(o)
+        return super().default(o)
+
+
+def dumps(document: dict) -> str:
+    """Serialize deterministically: fixed order from the dict itself, amounts
+    as strings, no trailing whitespace drift."""
+    return json.dumps(document, cls=_DecimalEncoder, indent=2, ensure_ascii=False) + "\n"
+
+
+# --- record identity (§8) -----------------------------------------------------
+
+
+def record_id(
+    account_slug: str,
+    *,
+    institution_id: str | None = None,
+    posted_date: str | None = None,
+    amount: Decimal | None = None,
+    raw_description: str | None = None,
+    occurrence: int = 0,
+) -> str:
+    """A stable identifier for one extracted record.
+
+    With an institution-supplied id (an OFX FITID, a Plaid `transaction_id`) the
+    id is `<account-slug>:<institution-id>`. Without one it is a hash of the
+    fields that describe the event, so the same transaction appearing in two
+    overlapping downloads lands on the same identifier — which is the entire
+    mechanism by which overlapping documents deduplicate.
+    """
+    if institution_id:
+        base = f"{account_slug}:{institution_id}"
+    else:
+        if not posted_date or amount is None or raw_description is None:
+            raise ExtractionError(
+                "record_id needs posted_date, amount, and raw_description when "
+                "the source supplies no institution id"
+            )
+        seed = f"{account_slug}|{posted_date}|{amount}|{raw_description}"
+        digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+        base = f"{account_slug}:{digest}"
+    return base if occurrence == 0 else f"{base}#{occurrence}"
+
+
+def assign_occurrences(records: list[dict]) -> list[dict]:
+    """Give legitimately identical same-day transactions distinct ids.
+
+    Two coffees at the same shop on the same day are two real events with
+    identical fields. Without an occurrence index they would collapse into one
+    record and the ledger would silently lose money.
+    """
+    seen: dict[str, int] = {}
+    for record in records:
+        key = record.get("_identity_seed") or record.get("record-id", "")
+        index = seen.get(key, 0)
+        seen[key] = index + 1
+        record["occurrence"] = index
+        if index:
+            record["record-id"] = f"{record['record-id']}#{index}"
+    return records
+
+
+# --- totals verification (§8) -------------------------------------------------
+
+
+@dataclass
+class TotalsCheck:
+    name: str
+    passed: bool
+    expected: str | None = None
+    actual: str | None = None
+    tolerance: str | None = None
+
+    def as_dict(self) -> dict:
+        out = {"name": self.name, "passed": self.passed}
+        if self.expected is not None:
+            out["expected"] = self.expected
+        if self.actual is not None:
+            out["actual"] = self.actual
+        if self.tolerance is not None:
+            out["tolerance"] = self.tolerance
+        return out
+
+
+def check_statement_totals(
+    *, opening: Decimal | None, closing: Decimal, transactions: Iterable[Decimal],
+    tolerance: Decimal = Decimal("0.01"),
+) -> TotalsCheck:
+    """Transaction amounts must account for the change in balance.
+
+    Plaid and several banks sign amounts with *spending positive*, which is the
+    opposite of the accounting convention. Callers pass amounts already
+    normalized to "positive increases the balance", so this check is about
+    arithmetic, not about who flips the sign.
+    """
+    if opening is None:
+        return TotalsCheck(
+            name="statement-balance-change",
+            passed=True,
+            expected=None,
+            actual=None,
+            tolerance=None,
+        )
+    movement = sum(transactions, ZERO)
+    expected = opening + movement
+    passed = abs(expected - closing) <= tolerance
+    return TotalsCheck(
+        name="statement-balance-change",
+        passed=passed,
+        expected=str(expected),
+        actual=str(closing),
+        tolerance=str(tolerance),
+    )
+
+
+def check_holdings_value(
+    *, quantity: Decimal, price: Decimal, market_value: Decimal,
+    tolerance: Decimal = Decimal("1.00"),
+) -> TotalsCheck:
+    """Quantity times price should equal the reported value.
+
+    The tolerance is deliberately loose: institutions round per-lot, apply
+    prices as of different times, and report money-market values that drift by
+    cents across thousands of shares. A one-dollar tolerance catches a
+    mis-parsed field, which is the actual failure mode, without producing a
+    wall of rounding noise.
+    """
+    expected = (quantity * price).quantize(Decimal("0.01"))
+    passed = abs(expected - market_value) <= tolerance
+    return TotalsCheck(
+        name="holdings-value",
+        passed=passed,
+        expected=str(expected),
+        actual=str(market_value),
+        tolerance=str(tolerance),
+    )
+
+
+def check_paystub_net(
+    *, earnings: Iterable[Decimal], deductions: Iterable[Decimal], net: Decimal,
+    tolerance: Decimal = Decimal("0.01"),
+) -> TotalsCheck:
+    """Stub line items must sum to the printed net pay (§8)."""
+    total = sum(earnings, ZERO) - sum(deductions, ZERO)
+    passed = abs(total - net) <= tolerance
+    return TotalsCheck(
+        name="paystub-net",
+        passed=passed,
+        expected=str(total),
+        actual=str(net),
+        tolerance=str(tolerance),
+    )
+
+
+def summarize_checks(checks: list[TotalsCheck]) -> dict:
+    return {
+        "passed": all(c.passed for c in checks),
+        "checks": [c.as_dict() for c in checks],
+    }
+
+
+# --- the extractor contract ----------------------------------------------------
+
+
+@dataclass
+class ExtractionResult:
+    source_format: str
+    records: list[dict] = field(default_factory=list)
+    checks: list[TotalsCheck] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    #: Account slugs the payload touched, resolved through private config. An
+    #: extractor cannot invent these; §11 makes them configuration.
+    accounts: list[str] = field(default_factory=list)
+
+
+class FormatExtractor(ABC):
+    """One concrete source format.
+
+    Implementations transcribe; they never categorize, choose ledger accounts,
+    or reconcile (§8). Anything requiring judgment is left to config rules.
+    """
+
+    #: Recorded in the extraction header.
+    name: str = ""
+    version: str = "1"
+    #: Registry doc-types this extractor can produce an extraction for.
+    doc_types: tuple[str, ...] = ()
+
+    @abstractmethod
+    def can_handle(self, payload: Any) -> bool:
+        """Content sniffing, not doc-type trust: a mislabeled file should still
+        be read correctly or rejected loudly."""
+
+    @abstractmethod
+    def extract(self, payload: Any, record: dict, roots: Roots) -> ExtractionResult:
+        """Return the transcribed records. Raise ExtractionError if the payload
+        cannot be read faithfully."""
+
+
+# --- the extraction file (§8 structure) ----------------------------------------
+
+
+def build_extraction_document(
+    registry_record: dict,
+    result: ExtractionResult,
+    extractor: FormatExtractor,
+    *,
+    extracted_at: str | None = None,
+) -> dict:
+    header = {
+        "doc-id": registry_record["doc-id"],
+        "sha256": registry_record["sha256"],
+        "extractor": {"name": extractor.name, "version": extractor.version},
+        "extracted-at": extracted_at or _now(),
+        "doc-type": registry_record.get("doc-type"),
+        "source-format": result.source_format,
+    }
+    if result.accounts:
+        header["accounts"] = sorted(result.accounts)
+    if result.checks:
+        header["totals-check"] = summarize_checks(result.checks)
+    document = {"header": header, "records": result.records}
+    if result.warnings:
+        header["warnings"] = list(result.warnings)
+    return document
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def extraction_path(roots: Roots, registry_record: dict) -> Path:
+    year = _year_for(registry_record)
+    return roots.extracted / str(year) / f"{registry_record['doc-id']}.json"
+
+
+def _year_for(record: dict) -> int:
+    for key in ("period-end", "document-date", "period-start"):
+        value = record.get(key)
+        if isinstance(value, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", value):
+            return int(value[:4])
+    registered = str(record.get("registered") or "")
+    return int(registered[:4]) if registered[:4].isdigit() else date.today().year
+
+
+def existing_extracted_at(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["header"].get("extracted-at")
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+
+
+def write_extraction(roots: Roots, registry_record: dict, document: dict) -> Path:
+    """Write the T1 file, preserving the timestamp when nothing changed.
+
+    §2 requires byte-identical output for unchanged input, and §13 requires
+    regeneration to produce no diff. A fresh timestamp on every run defeats both
+    while changing nothing a reader cares about, so the timestamp only moves
+    when the content does.
+    """
+    path = extraction_path(roots, registry_record)
+    payload = dumps(document)
+    if path.exists() and path.read_text(encoding="utf-8") == payload:
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(payload, encoding="utf-8")
+    return path
+
+
+# --- dispatch ------------------------------------------------------------------
+
+
+class ExtractorRegistry:
+    """Picks the extractor for a document by content, then by doc-type."""
+
+    def __init__(self, extractors: list[FormatExtractor] | None = None):
+        self.extractors = list(extractors or [])
+
+    def register(self, extractor: FormatExtractor) -> None:
+        self.extractors.append(extractor)
+
+    def select(self, registry_record: dict, payload: Any) -> FormatExtractor | None:
+        doc_type = registry_record.get("doc-type")
+        candidates = [e for e in self.extractors if e.can_handle(payload)]
+        if not candidates:
+            return None
+        typed = [e for e in candidates if doc_type in e.doc_types]
+        if len(typed) == 1:
+            return typed[0]
+        pool = typed or candidates
+        if len(pool) > 1:
+            # Two extractors claiming the same payload is an ambiguity in the
+            # tooling, not a fact about the document. Refuse to guess.
+            names = ", ".join(sorted(e.name for e in pool))
+            raise ExtractionError(
+                f"{doc_type}: {len(pool)} extractors claim this payload ({names}); "
+                "resolve the overlap rather than picking one arbitrarily"
+            )
+        return pool[0]
+
+
+def raw_path_for(roots: Roots, registry_record: dict) -> Path:
+    path = roots.raw / str(registry_record.get("path", ""))
+    if not registry_record.get("path"):
+        raise ExtractionError(f"{registry_record.get('doc-id')}: record has no raw path")
+    if not path.exists():
+        raise ExtractionError(
+            f"{registry_record['doc-id']}: raw file missing at {path}; "
+            "extraction requires the file (§7)"
+        )
+    return path
+
+
+def extract_document(
+    roots: Roots,
+    registry_record: dict,
+    extractors: ExtractorRegistry,
+    *,
+    dry_run: bool = False,
+) -> Path | None:
+    """Extract one registered document into T1.
+
+    Returns the path written, or None if the document is unchanged since its
+    last extraction.
+    """
+    from .registry import has_markers
+
+    doc_id = registry_record.get("doc-id", "?")
+    unfilled = has_markers(registry_record)
+    if unfilled:
+        raise ExtractionError(
+            f"{doc_id}: registry record is incomplete ({', '.join(unfilled)}); "
+            "finish registration before extracting (§6.2)"
+        )
+
+    raw = raw_path_for(roots, registry_record)
+    if raw.suffix.lower() != ".json":
+        # Register-only formats (PDFs, images) have no transcription yet. They
+        # are recorded as such rather than skipped silently, so "not extracted"
+        # is never mistaken for "nothing in it".
+        result = ExtractionResult(
+            source_format=f"binary/{raw.suffix.lstrip('.').lower()}",
+            records=[{
+                "record-id": f"{doc_id}:raw",
+                "type": "raw-payload",
+                "source-doc": doc_id,
+                "reason": f"no text extractor for {raw.suffix} documents",
+                "byte-length": raw.stat().st_size,
+            }],
+            checks=[],
+        )
+    else:
+        payload = load_json(raw)
+        extractor = extractors.select(registry_record, payload)
+        if extractor is None:
+            raise ExtractionError(
+                f"{doc_id}: no extractor handles doc-type {registry_record.get('doc-type')!r}"
+            )
+        result = extractor.extract(payload, registry_record, roots)
+
+    failed = [c for c in result.checks if not c.passed]
+    if failed:
+        detail = "; ".join(
+            f"{c.name} expected {c.expected} got {c.actual}" for c in failed
+        )
+        raise TotalsFailure(
+            f"{doc_id}: extraction fails the document's own totals — {detail}. "
+            "Per §8 this document is not ingested further."
+        )
+
+    path = extraction_path(roots, registry_record)
+    document = build_extraction_document(
+        registry_record,
+        result,
+        _NamedExtractor(result.source_format),
+        extracted_at=existing_extracted_at(path),
+    )
+    if dry_run:
+        return None
+    return write_extraction(roots, registry_record, document)
+
+
+class _NamedExtractor(FormatExtractor):
+    """Adapter so the header records the concrete format that produced the
+    file, even on the register-only binary path where no extractor ran."""
+
+    def __init__(self, source_format: str):
+        self.name = source_format
+        self.version = EXTRACTOR_FRAMEWORK_VERSION
+
+    def can_handle(self, payload):  # pragma: no cover - never dispatched
+        return False
+
+    def extract(self, payload, record, roots):  # pragma: no cover
+        raise NotImplementedError

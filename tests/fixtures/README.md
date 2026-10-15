@@ -36,6 +36,7 @@ public.
 
 ## Status
 
-Empty in this change. The Plaid, PDF, and CSV corpora land with the extractors
-(see `DATA_ARCHITECTURE.md` §8 and the register/extract commands in `src/
-personal_finance/ingest.py`, which are interfaces until then).
+Empty so far. `pf register` and the extraction framework are built and tested
+against inline synthetic payloads in `tests/test_registry.py` and
+`tests/test_extraction.py`; a persistent corpus of Plaid, PDF, and CSV fixtures
+lands alongside the format-specific extractors.

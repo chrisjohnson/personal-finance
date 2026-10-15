@@ -30,7 +30,7 @@ def _command_modules():
     instruction instead.
     """
     try:
-        from . import bootstrap, check, ingest
+        from . import bootstrap, check
         from . import status as status_module
     except ImportError as exc:
         name = getattr(exc, "name", None) or str(exc)
@@ -40,7 +40,7 @@ def _command_modules():
             "    scripts/setup-env.sh\n\n"
             "(`pf --version` works without it.)"
         ) from exc
-    return bootstrap, check, ingest, status_module
+    return bootstrap, check, status_module
 
 
 def _add_root_options(parser: argparse.ArgumentParser) -> None:
@@ -183,6 +183,52 @@ def _register_finalize(roots, doc_ids: list[str], *, dry_run: bool = False) -> i
     return 1 if blocked else 0
 
 
+def _cmd_extract(args, roots) -> int:
+    """`pf extract` — transcribe registered documents into T1."""
+    from . import extraction, registry
+    from .plaid import default_extractors
+
+    records = registry.load_registry(roots)
+    if args.all:
+        targets = sorted(records.values(), key=lambda r: r.get("doc-id", ""))
+    elif args.doc_ids:
+        wanted = set(args.doc_ids)
+        targets = [r for r in records.values() if r.get("doc-id") in wanted]
+        for doc_id in sorted(wanted - {r.get("doc-id") for r in targets}):
+            print(f"extract: no registry record for {doc_id}", file=sys.stderr)
+    else:
+        print("extract: name document identifiers, or pass --all", file=sys.stderr)
+        return 2
+    if not targets:
+        print("extract: nothing to do")
+        return 0
+
+    extractors = default_extractors(roots)
+    written = unchanged = 0
+    failures: list[str] = []
+    for record in targets:
+        doc_id = record.get("doc-id", "?")
+        try:
+            path = extraction.extract_document(roots, record, extractors, dry_run=args.dry_run)
+        except extraction.TotalsFailure as exc:
+            failures.append(f"TOTALS  {exc}")
+            continue
+        except extraction.ExtractionError as exc:
+            failures.append(f"SKIP    {exc}")
+            continue
+        if path is None:
+            unchanged += 1
+        else:
+            written += 1
+            print(f"  + {doc_id} -> {roots.relative(path)}")
+
+    verb = "would write" if args.dry_run else "wrote"
+    print(f"\nextract: {verb} {written}, unchanged {unchanged}, failed {len(failures)}")
+    for failure in failures:
+        print(f"  ! {failure}")
+    return 1 if failures else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pf",
@@ -231,10 +277,20 @@ def build_parser() -> argparse.ArgumentParser:
         "are missing or do not match their hash",
     )
 
-    ext = sub.add_parser("extract", help="transcribe registered documents into T1")
+    ext = sub.add_parser(
+        "extract",
+        help="transcribe registered documents into T1 (§8)",
+        description=(
+            "Extraction is faithful transcription with no accounting judgment. Each "
+            "document is checked against its own internal totals; one that fails is "
+            "not ingested further. Re-extracting unchanged input produces a "
+            "byte-identical file."
+        ),
+    )
     _add_root_options(ext)
     ext.add_argument("doc_ids", nargs="*", help="document identifiers to extract")
     ext.add_argument("--all", action="store_true", help="every registered document")
+    ext.add_argument("--dry-run", action="store_true", help="extract and verify, write nothing")
 
     chk = sub.add_parser("check", help="run the invariants")
     _add_root_options(chk)
@@ -255,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    bootstrap, check, ingest, status_module = _command_modules()
+    bootstrap, check, status_module = _command_modules()
 
     try:
         roots = resolve_roots(getattr(args, "repo", None), getattr(args, "data", None))
@@ -280,8 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_register(args, roots)
 
     if args.command == "extract":
-        print(ingest.extract_unimplemented().render())
-        return 66
+        return _cmd_extract(args, roots)
 
     if args.command == "check":
         flags = {

@@ -30,7 +30,6 @@ from pathlib import Path
 
 import yaml
 
-from .ingest import doc_id_for, sha256_of
 from .paths import Roots
 
 #: Flat staging directory under raw/ for registered-but-unsorted files.
@@ -47,6 +46,28 @@ UNKNOWN = "<UNKNOWN"
 JUDGMENT_FIELDS = ("doc-type", "retrieval", "description")
 
 _MARKER_RE = re.compile(re.escape(UNKNOWN) + r"(?::[^>]*)?>")
+
+
+DOC_ID_PREFIX = "d-"
+DOC_ID_HEX_LENGTH = 16
+
+
+def sha256_of(path: Path, chunk_size: int = 1 << 20) -> str:
+    """Full SHA-256 of a file, streamed so a 150 MB statement costs no memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def doc_id_for(sha256: str) -> str:
+    """`d-` plus the first 16 hex characters (§6.3). Content-derived, so the
+    same file always yields the same identifier wherever it is stored, and the
+    same file can never be registered twice."""
+    if len(sha256) < DOC_ID_HEX_LENGTH:
+        raise ValueError(f"not a sha256: {sha256!r}")
+    return f"{DOC_ID_PREFIX}{sha256[:DOC_ID_HEX_LENGTH]}"
 
 
 @dataclass(frozen=True)
