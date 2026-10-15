@@ -1,0 +1,461 @@
+# Plaid investment transaction classification
+#
+# Maps Plaid's `type` / `subtype` pair on an investment transaction to a
+# semantic kind that the ledger can act on. This is *format* knowledge, so it
+# lives in the public repository (§5.2): a taxonomy is not a household's data.
+#
+# ## Provenance, and how much to trust each part
+#
+# - The **type and subtype lists** are transcribed from Plaid's own OpenAPI
+#   specification (`InvestmentTransactionType`, `InvestmentTransactionSubtype`,
+#   plaid/plaid-openapi `2020-09-14.yml`, fetched 2026-10-15): 6 types, 45
+#   subtypes. Treat those as authoritative for what can arrive.
+# - The **kind assignments** are reasoned from the names and from what the
+#   ledger needs to distinguish. They have **not** been confirmed against real
+#   Plaid payloads, because no Plaid data has been ingested yet. Each carries a
+#   `confidence` field; anything not `high` should be checked against a live
+#   statement before it is trusted to book a posting.
+# - The **institution quirks** at the bottom are observed behavior reported by
+#   the `reitblatt/plaid2beancount` project (Mark Reitblatt), which has run
+#   against real Vanguard data. That repository has no LICENSE file, so no code
+#   is reproduced here — the finding is restated in our own words and credited.
+#   Treat these as credible and unverified by us.
+#
+# ## The rule this file exists to enforce
+#
+# An unmapped `type`/`subtype` pair is a **hard error**, never a silent default.
+# §2 forbids estimating silently, and guessing that an unknown transaction is a
+# fee would put a wrong number in the ledger with a confident-looking label.
+
+kind: format-mapping
+name: plaid-investment-kinds
+version: 1
+status: unverified-against-real-data
+
+# --- Plaid's own vocabulary, verbatim ----------------------------------------
+#
+# Transcribed from plaid/plaid-openapi 2020-09-14.yml, fetched 2026-10-15.
+# tests/test_plaid_kinds.py asserts every subtype below is covered by a mapping
+# or by an explicit type fallback, so the map cannot silently fall behind the
+# source it describes.
+plaid_enum:
+  types:
+    - buy
+    - sell
+    - cancel
+    - cash
+    - fee
+    - transfer
+  subtypes:
+    - account fee
+    - adjustment
+    - assignment
+    - buy
+    - buy to cover
+    - collection
+    - contribution
+    - deposit
+    - distribution
+    - dividend
+    - dividend reinvestment
+    - exercise
+    - expire
+    - interest
+    - interest receivable
+    - interest reinvestment
+    - legal fee
+    - long-term capital gain
+    - long-term capital gain reinvestment
+    - management fee
+    - margin expense
+    - merger
+    - miscellaneous fee
+    - non-qualified dividend
+    - non-resident tax
+    - pending credit
+    - pending debit
+    - qualified dividend
+    - return of principal
+    - request
+    - sell
+    - sell short
+    - send
+    - short-term capital gain
+    - short-term capital gain reinvestment
+    - spin off
+    - split
+    - stock distribution
+    - tax
+    - tax withheld
+    - trade
+    - transfer
+    - transfer fee
+    - trust fee
+    - unqualified gain
+    - withdrawal
+
+# --- the semantic kinds the ledger distinguishes -----------------------------
+kinds:
+  - id: purchase
+    summary: Cash leaves, a position increases.
+    ledger_shape: debit the security lot, credit cash or a clearing account.
+  - id: sale
+    summary: A position decreases, cash arrives; realized gain is derived.
+    ledger_shape: >
+      credit the relieved lot, debit cash, post the difference to
+      Income:Invest:Gains. Short/long character comes from the 1099-B (§9.8),
+      not from here.
+  - id: income-dividend
+    summary: Distribution of earnings, cash retained or reinvested.
+    ledger_shape: >
+      credit Income:Invest:Dividends:Qualified or :Ordinary. Qualified versus
+      ordinary is a tax determination the payload does not reliably make; see
+      the subtypes below.
+  - id: income-interest
+    summary: Interest earned.
+    ledger_shape: credit Income:Invest:Interest:Taxable or :Exempt.
+  - id: income-capital-gain
+    summary: Capital gain distributed by a fund, already realized at fund level.
+    ledger_shape: credit Income:Invest:Gains.
+  - id: contribution
+    summary: External money entering the account (payroll deferral, rollover in).
+    ledger_shape: >
+      debit cash, credit Assets:Clearing:Payroll:<Employer> for a payroll
+      deferral, or the sending account for a rollover (§9.6).
+  - id: withdrawal
+    summary: Money leaving to an external destination.
+    ledger_shape: credit cash, debit the receiving account or clearing account.
+  - id: distribution
+    summary: >
+      A retirement distribution. Economically a withdrawal, but it carries tax
+      consequences reported on a 1099-R, so it is kept distinct.
+    ledger_shape: >
+      credit cash, debit the clearing account, and cite the 1099-R via `tax-doc`
+      when one exists.
+  - id: expense
+    summary: A fee charged against the account.
+    ledger_shape: credit cash, debit Expenses:<appropriate fee account>.
+  - id: tax
+    summary: Tax withheld or paid from the account.
+    ledger_shape: credit cash, debit Expenses:Taxes:…
+  - id: non-cash-position-change
+    summary: >
+      The holding changes with no money moving: a split, a merger, a stock
+      dividend, an option expiring or being assigned.
+    ledger_shape: >
+      A transfer between lots of the same security, or a quantity and basis
+      adjustment. Never a cash posting. Getting these wrong corrupts cost basis
+      silently, which is the hardest class of error to notice later.
+  - id: basis-reduction
+    summary: Money returned that is not income, such as a return of principal.
+    ledger_shape: credit the lot's basis rather than an income account.
+  - id: ignore
+    summary: Carries no ledger consequence — a pending row, a request, a no-op.
+    ledger_shape: >
+      Recorded in T1 because the document says it, never turned into a posting.
+      §9.4: pending transactions are never ingested.
+  - id: ambiguous
+    summary: >
+      The pair cannot be classified from type and subtype alone.
+    ledger_shape: >
+      Resolved by the mapping's `disambiguate` rule: `sign-of-amount` means the
+      payload's own sign decides the direction, `human-review` means nothing in
+      the payload decides it and the record goes to config/overrides for a
+      person to classify (§9.12). Guessing is not an option here.
+
+# --- the mapping -------------------------------------------------------------
+#
+# `by` is either a bare type (applies when no subtype rule matches) or an
+# explicit type/subtype pair. Entries are ordered: the most specific match wins.
+
+mappings:
+  # buy / sell ---------------------------------------------------------------
+  - by: { type: buy }
+    kind: purchase
+    confidence: high
+  - by: { type: sell }
+    kind: sale
+    confidence: high
+
+  # cash ---------------------------------------------------------------------
+  - by: { type: cash, subtype: deposit }
+    kind: contribution
+    confidence: medium
+    note: >
+      Usually an external transfer in. See the Vanguard quirk below: the same
+      pair can mean an internal money-market sweep.
+  - by: { type: cash, subtype: contribution }
+    kind: contribution
+    confidence: high
+  - by: { type: cash, subtype: withdrawal }
+    kind: withdrawal
+    confidence: medium
+    note: See the Vanguard quirk; may be a sweep in the other direction.
+  - by: { type: cash, subtype: distribution }
+    kind: distribution
+    confidence: high
+  - by: { type: cash, subtype: dividend }
+    kind: income-dividend
+    confidence: high
+  - by: { type: cash, subtype: "dividend reinvestment" }
+    kind: income-dividend
+    reinvested: true
+    confidence: high
+    note: >
+      Income plus a purchase in the same account with no cash leaving it (§9.8).
+      Both legs, or the ledger's cash and position totals will not agree with
+      the statement.
+  - by: { type: cash, subtype: interest }
+    kind: income-interest
+    confidence: high
+  - by: { type: cash, subtype: "interest reinvestment" }
+    kind: income-interest
+    reinvested: true
+    confidence: high
+  - by: { type: cash, subtype: "long-term capital gain" }
+    kind: income-capital-gain
+    term: long
+    confidence: high
+  - by: { type: cash, subtype: "short-term capital gain" }
+    kind: income-capital-gain
+    term: short
+    confidence: high
+  - by: { type: cash, subtype: "long-term capital gain reinvestment" }
+    kind: income-capital-gain
+    term: long
+    reinvested: true
+    confidence: medium
+  - by: { type: cash, subtype: "short-term capital gain reinvestment" }
+    kind: income-capital-gain
+    term: short
+    reinvested: true
+    confidence: medium
+  - by: { type: cash, subtype: "qualified dividend" }
+    kind: income-dividend
+    tax-character: qualified
+    confidence: medium
+  - by: { type: cash, subtype: "non-qualified dividend" }
+    kind: income-dividend
+    tax-character: ordinary
+    confidence: medium
+  - by: { type: cash, subtype: "return of principal" }
+    kind: basis-reduction
+    confidence: medium
+  - by: { type: cash, subtype: "unqualified gain" }
+    kind: income-capital-gain
+    confidence: low
+    note: >
+      Rare and poorly named. Confirm against a real payload before booking it;
+      it may be a non-qualified dividend rather than a gain.
+  - by: { type: cash, subtype: "pending credit" }
+    kind: ignore
+    confidence: high
+    note: §9.4 — pending is never ingested.
+  - by: { type: cash, subtype: "pending debit" }
+    kind: ignore
+    confidence: high
+  - by: { type: cash, subtype: adjustment }
+    kind: ambiguous
+    disambiguate: sign-of-amount
+    confidence: low
+    note: >
+      An institution correction with no stated meaning. Do not guess: book to
+      an explicit review account and let a human classify it via a config
+      override (§9.12).
+  - by: { type: cash, subtype: request }
+    kind: ignore
+    confidence: low
+
+  # fee ----------------------------------------------------------------------
+  - by: { type: fee, subtype: dividend }
+    kind: income-dividend
+    confidence: medium
+    note: >
+      Counterintuitive but reported: some institutions file dividends under
+      `fee`. The word in the type is not the meaning of the transaction.
+  - by: { type: fee, subtype: interest }
+    kind: income-interest
+    confidence: low
+    note: >
+      Also reported as a money-market sweep at Vanguard — see the quirks
+      section. Do not treat this as settled.
+  - by: { type: fee, subtype: "account fee" }
+    kind: expense
+    confidence: high
+  - by: { type: fee, subtype: "management fee" }
+    kind: expense
+    confidence: high
+  - by: { type: fee, subtype: "miscellaneous fee" }
+    kind: expense
+    confidence: medium
+  - by: { type: fee, subtype: "legal fee" }
+    kind: expense
+    confidence: medium
+  - by: { type: fee, subtype: "transfer fee" }
+    kind: expense
+    confidence: high
+  - by: { type: fee, subtype: "trust fee" }
+    kind: expense
+    confidence: medium
+  - by: { type: fee, subtype: "margin expense" }
+    kind: expense
+    confidence: medium
+  - by: { type: fee, subtype: tax }
+    kind: tax
+    confidence: high
+  - by: { type: fee, subtype: "tax withheld" }
+    kind: tax
+    confidence: high
+  - by: { type: fee, subtype: "non-resident tax" }
+    kind: tax
+    confidence: medium
+
+  # transfer -----------------------------------------------------------------
+  - by: { type: transfer, subtype: transfer }
+    kind: ambiguous
+    disambiguate: sign-of-amount
+    confidence: medium
+    note: >
+      Direction comes from the sign of `amount`: positive is money leaving,
+      negative is money arriving. This is the pair most often mis-booked, and
+      the one Vanguard reuses for sweeps.
+  - by: { type: transfer, subtype: send }
+    kind: withdrawal
+    confidence: medium
+  - by: { type: transfer, subtype: collection }
+    kind: contribution
+    confidence: low
+
+  # subtypes that name the direction themselves --------------------------------
+  #
+  # Plaid's enum is flat, so `buy` and `sell` appear as subtypes as well as
+  # types. Which type carries them is not documented; the pairs below are the
+  # plausible reading, and the bare-type rules for buy and sell in
+  # type_fallbacks absorb the rest.
+  - by: { type: buy, subtype: buy }
+    kind: purchase
+    confidence: medium
+  - by: { type: sell, subtype: sell }
+    kind: sale
+    confidence: medium
+  - by: { type: transfer, subtype: trade }
+    kind: ambiguous
+    disambiguate: human-review
+    confidence: low
+    note: >
+      A generic "trade" with no stated direction, and the sign of `amount` does
+      not reliably distinguish a buy from a sell once fees are involved. Route
+      to review rather than guessing: a mis-directed trade posting corrupts
+      both cash and position totals, and the error is invisible until a balance
+      assertion fails.
+
+  # cancel -------------------------------------------------------------------
+  - by: { type: cancel }
+    kind: ignore
+    confidence: medium
+    note: >
+      Voids another transaction, identified by `cancel_transaction_id`. The
+      correct handling is to suppress the cancelled entry, not to post a
+      reversal beside it — two offsetting postings would misstate activity even
+      though the balance ends up right.
+
+  # remaining subtypes: position changes with no cash -------------------------
+  - by: { type: transfer, subtype: merger }
+    kind: non-cash-position-change
+    confidence: medium
+  - by: { type: transfer, subtype: "spin off" }
+    kind: non-cash-position-change
+    confidence: medium
+  - by: { type: transfer, subtype: split }
+    kind: non-cash-position-change
+    confidence: high
+    note: >
+      A share split changes quantity and per-share basis together and must not
+      change total basis. Getting this wrong silently corrupts every later gain.
+  - by: { type: transfer, subtype: "stock distribution" }
+    kind: non-cash-position-change
+    confidence: medium
+  - by: { type: transfer, subtype: assignment }
+    kind: non-cash-position-change
+    confidence: low
+  - by: { type: transfer, subtype: exercise }
+    kind: non-cash-position-change
+    confidence: low
+  - by: { type: transfer, subtype: expire }
+    kind: non-cash-position-change
+    confidence: low
+  - by: { type: transfer, subtype: "buy to cover" }
+    kind: purchase
+    confidence: low
+  - by: { type: transfer, subtype: "sell short" }
+    kind: sale
+    confidence: low
+  - by: { type: transfer, subtype: "interest receivable" }
+    kind: income-interest
+    confidence: low
+
+# --- fallbacks for a type with an unlisted subtype ----------------------------
+#
+# Ordered after every explicit pair. A type whose subtypes are all enumerated
+# above should never reach here; if it does, the payload contains a value Plaid
+# did not document, and that is worth stopping for.
+type_fallbacks:
+  - type: buy
+    kind: purchase
+    confidence: medium
+  - type: sell
+    kind: sale
+    confidence: medium
+  - type: cancel
+    kind: ignore
+    confidence: medium
+
+# --- what to do with a pair that is not here ----------------------------------
+unmapped_policy:
+  action: fail
+  message: >
+    Unmapped Plaid investment transaction type/subtype. Add it here with a
+    confidence level and a note, or record an override in config/ for the
+    specific record. Do not default it to a kind: an unknown transaction booked
+    as a plausible fee is a wrong number nobody will think to check.
+
+# --- institution-specific behavior --------------------------------------------
+#
+# Restated from reitblatt/plaid2beancount's Vanguard handling, which reports
+# these from live data. Not verified by us. Each quirk is keyed by institution
+# slug so a household's own configuration can opt into it — the mapping above is
+# generic, and this is where the exceptions belong.
+institution_quirks:
+  - institution: vanguard
+    source: >
+      reitblatt/plaid2beancount, transactions/institutions/vanguard.py
+      (no license file in that repository; finding restated, code not copied)
+    verified_by_us: false
+    quirks:
+      - observed: '{type: cash, subtype: deposit, name: "Sweep out"}'
+        means: sweep-out
+        instead_of: contribution
+        note: >
+          Vanguard reports a money-market sweep out as a cash deposit whose
+          *name* says "Sweep out". The name is doing work the type does not.
+      - observed: '{type: cash, subtype: withdrawal, name: "Sweep in"}'
+        means: sweep-in
+        instead_of: withdrawal
+      - observed: '{type: fee, subtype: interest}'
+        means: sweep-out
+        instead_of: income-interest
+        note: >
+          A money-market-to-cash sweep arrives as fee/interest. Booking it as
+          interest income would invent taxable income that does not exist.
+      - observed: '{type: transfer, subtype: transfer, name: "Sweep in"|"Sweep out"}'
+        means: sweep-in-or-out-by-name
+        instead_of: ambiguous-by-sign
+        note: >
+          Vanguard began using transfer/transfer for sweeps at some point, so
+          the same economic event arrives under three different type/subtype
+          pairs depending on the era. Any importer that keys only on type and
+          subtype will mis-book one of the three.
+    consequence: >
+      A sweep is an internal movement between two holdings of the same account,
+      not a contribution, withdrawal, or income event. It must net to zero
+      within the account.
