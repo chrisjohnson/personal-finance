@@ -16,8 +16,30 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__, bootstrap, check, ingest, status as status_module
+from . import __version__
 from .paths import PathError, resolve_roots
+
+
+def _command_modules():
+    """Import the command modules, or explain how to make them importable.
+
+    `bootstrap`, `check`, and `status` all reach for PyYAML, and on a fresh
+    clone with no venv that raises ImportError from three layers down and looks
+    like a bug in the tooling rather than a missing setup step. Fail with the
+    instruction instead.
+    """
+    try:
+        from . import bootstrap, check, ingest
+        from . import status as status_module
+    except ImportError as exc:
+        name = getattr(exc, "name", None) or str(exc)
+        raise SystemExit(
+            f"pf: cannot start, because `{name}` is not importable.\n"
+            "Create the project environment and try again:\n\n"
+            "    scripts/setup-env.sh\n\n"
+            "(`pf --version` works without it.)"
+        ) from exc
+    return bootstrap, check, ingest, status_module
 
 
 def _add_root_options(parser: argparse.ArgumentParser) -> None:
@@ -79,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    bootstrap, check, ingest, status_module = _command_modules()
 
     try:
         roots = resolve_roots(getattr(args, "repo", None), getattr(args, "data", None))
