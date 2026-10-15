@@ -59,7 +59,7 @@ def test_fresh_templates_are_reported_unanswered():
     """The whole point of the absent-vs-null rule: a brand new bootstrap must
     be detectably incomplete, not ambiguously empty."""
     household = yaml.safe_load(CONFIG_FILES["household.yaml"])
-    assert "marriage-date" in unfilled(household, "household.yaml")
+    assert "tax-jurisdictions.state" in unfilled(household, "household.yaml")
 
     accounts = yaml.safe_load(CONFIG_FILES["accounts.yaml"])
     assert any(f.startswith("accounts") for f in unfilled(accounts, "accounts.yaml"))
@@ -73,7 +73,6 @@ def test_explicit_null_counts_as_answered():
         "version": 1,
         "people": [{"id": "self"}, {"id": "spouse"}],
         "currency": "USD",
-        "marriage-date": "2018-06-16",
         "tax-jurisdictions": {"federal": "federal", "state": None},
     }
     assert unfilled(household, "household.yaml") == []

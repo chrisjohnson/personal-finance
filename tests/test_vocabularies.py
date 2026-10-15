@@ -59,7 +59,6 @@ def test_account_types_all_have_a_ledger_prefix_except_other():
 @pytest.mark.parametrize(
     "field,vocab_name",
     [
-        ("ownership", "ownership"),
         ("tax-treatment", "tax-treatment"),
         ("balance-assertions", "balance-assertions"),
         ("booking-method", "booking-methods"),
@@ -82,28 +81,14 @@ def test_owner_enum_matches():
     assert schema("config-accounts")["$defs"]["account"]["properties"]["owner"]["enum"] == values
 
 
-def test_fidelity_levels_cover_the_schema_subsets():
-    """config-accounts allows a subset of fidelity levels for an anchored
-    marriage balance: only levels that make sense for a single asserted
-    figure. The subset must still be a subset."""
-    all_levels = set(enum(vocab("fidelity-levels")["values"]))
-    subset = set(
-        schema("config-accounts")["$defs"]["account"]["properties"]["marriage-balance"][
-            "properties"
-        ]["fidelity"]["enum"]
-    )
-    assert subset <= all_levels, f"{subset - all_levels} is not a fidelity level"
-
-
 def test_metadata_keys_document_the_keys_the_ledger_emits():
-    """`pf check --ledger` writes owner/ownership/tax-treatment/slug/
+    """`pf check --ledger` writes owner/tax-treatment/slug/last4/
     balance-assertions/waiver-reason onto open directives. Every key it can
     emit must be in the vocabulary, or the vocabulary has silently fallen
     behind the generator."""
     keys = {v["id"] for v in vocab("metadata-keys")["values"]}
     emitted = {
         "owner",
-        "ownership",
         "tax-treatment",
         "slug",
         "last4",

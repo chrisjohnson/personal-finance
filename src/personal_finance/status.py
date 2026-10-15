@@ -29,7 +29,7 @@ class Status:
     tax_years: list[str] = field(default_factory=list)
     accounts: int = 0
     accounts_waived: list[str] = field(default_factory=list)
-    accounts_mixed: list[str] = field(default_factory=list)
+    accounts_by_owner: dict[str, int] = field(default_factory=dict)
     employers: int = 0
     employers_unstubbed: list[str] = field(default_factory=list)
     config_missing: list[str] = field(default_factory=list)
@@ -79,11 +79,11 @@ class Status:
                 + ", ".join(self.accounts_waived)
                 + "  (§9.7 waiver — these are NOT reconciled)"
             )
-        if self.accounts_mixed:
-            lines.append(
-                f"mixed-ownership accounts: {', '.join(self.accounts_mixed)} "
-                "(tracing facts required, §9.9)"
+        if self.accounts_by_owner:
+            breakdown = ", ".join(
+                f"{owner}: {count}" for owner, count in sorted(self.accounts_by_owner.items())
             )
+            lines.append(f"accounts by owner   : {breakdown}")
         if self.employers_unstubbed:
             lines.append(
                 f"un-stubbed employers: {', '.join(self.employers_unstubbed)} "
@@ -122,9 +122,11 @@ def collect(roots: Roots) -> Status:
     status.accounts_waived = [
         a.get("slug", "?") for a in config.accounts if a.get("balance-assertions") == "waived"
     ]
-    status.accounts_mixed = [
-        a.get("slug", "?") for a in config.accounts if a.get("ownership") == "mixed"
-    ]
+    by_owner: dict[str, int] = {}
+    for account in config.accounts:
+        owner = str(account.get("owner", "unattributed"))
+        by_owner[owner] = by_owner.get(owner, 0) + 1
+    status.accounts_by_owner = by_owner
     status.employers = len(config.employers)
     status.employers_unstubbed = [
         e.get("slug", "?")

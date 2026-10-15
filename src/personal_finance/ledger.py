@@ -158,7 +158,6 @@ def generate_accounts(
             open_line += f" {_quote(entry['booking-method'])}"
         lines.append(open_line)
         lines.append(f'  owner: {_quote(entry.get("owner"))}')
-        lines.append(f'  ownership: {_quote(entry.get("ownership"))}')
         lines.append(f'  tax-treatment: {_quote(entry.get("tax-treatment"))}')
         lines.append(f'  slug: {_quote(slug)}')
         if entry.get("last4"):

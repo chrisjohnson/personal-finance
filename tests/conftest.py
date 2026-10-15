@@ -59,9 +59,9 @@ def filled_roots(roots: Roots) -> Roots:
 
     The accounts here are synthetic and deliberately cover the cases that have
     already broken once: an aggregator-fed account with a waived balance
-    assertion, an investment account with a booking method and commodities, a
-    mixed-ownership account that existed at the marriage date, and a property
-    account whose ledger name is derived differently from the others.
+    assertion, an investment account with a booking method and commodities, an
+    account owned jointly rather than by one person, and a property account
+    whose ledger name is derived differently from the others.
     """
     from personal_finance.bootstrap import run as bootstrap_run
 
@@ -75,7 +75,6 @@ people:
     tax-role: primary
   - id: spouse
     tax-role: secondary
-marriage-date: 2018-06-16
 currency: USD
 tax-jurisdictions:
   federal: federal
@@ -97,22 +96,17 @@ accounts:
     type: bank
     last4: "0000"
     owner: self
-    ownership: marital
     tax-treatment: none
     opened: 2015-04-01
     closed: null
     coverage-start: 2019-01-01
     balance-assertions: asserted
-    existed-at-marriage: true
-    marriage-balance-docs:
-      - d-0000000000000000
     gaps: []
   - slug: example-card
     institution: example-card
     type: credit
     last4: "0001"
     owner: spouse
-    ownership: separate
     tax-treatment: none
     coverage-start: 2024-01-01
     balance-assertions: waived
@@ -123,15 +117,11 @@ accounts:
     type: brokerage
     last4: "0002"
     owner: self
-    ownership: mixed
     tax-treatment: taxable
     opened: 2016-01-01
     coverage-start: 2019-01-01
     balance-assertions: asserted
     booking-method: FIFO
-    existed-at-marriage: true
-    marriage-balance-docs:
-      - d-1111111111111111
     commodities:
       - ticker: VTI
         name: Total Market Index
@@ -142,7 +132,6 @@ accounts:
     type: property
     last4: null
     owner: joint
-    ownership: marital
     tax-treatment: none
     opened: 2020-08-01
     coverage-start: 2020-08-01

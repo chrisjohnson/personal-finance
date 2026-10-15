@@ -9,8 +9,8 @@ The rule, stated once because everything else follows from it:
 This is the same distinction the specification draws elsewhere — a recorded gap
 is not an unrecorded one (§2) — and it is what lets `pf check` report precisely
 which fields a household still has to answer instead of grepping for a magic
-string. A magic marker would also be wrong on its face: `marriage-date:
-"<UNKNOWN>"` is not a date, so a template carrying one could never validate
+string. A magic marker would also be wrong on its face: a date field
+holding `"<UNKNOWN>"` is not a date, so the template could never validate
 against its own schema.
 
 So the templates below leave required-but-unanswered keys *out*, with a comment
@@ -26,7 +26,6 @@ from typing import Any
 #: counts as answered. Absence is a finding; `null` is not.
 REQUIRED: dict[str, list[str]] = {
     "household.yaml": [
-        "marriage-date",
         "tax-jurisdictions.state",
     ],
     "accounts.yaml": ["accounts"],
@@ -56,11 +55,6 @@ people:
     tax-role: secondary
 
 # --- not yet answered ------------------------------------------------------
-#
-# marriage-date: YYYY-MM-DD
-#   The pivot for every marital-versus-separate question (§9.7, §9.9). Accounts
-#   opened before it are candidates for `mixed` ownership and get `premarital`
-#   lot labels.
 #
 # tax-jurisdictions:
 #   state: <slug>
@@ -118,8 +112,7 @@ accounts: []
 # type                  bank | brokerage | retirement | hsa | property |
 #                       credit | loan | receivable | other
 # last4                 2-4 digits, or null when unknown
-# owner                 self | spouse | joint
-# ownership             separate | marital | mixed
+# owner                 self | spouse | joint — who holds the account
 # tax-treatment         taxable | pretax | roth | hsa | none
 # opened / closed       ISO dates or null
 # coverage-start        earliest date with registered documents (§9.11)
@@ -128,9 +121,6 @@ accounts: []
 # booking-method        investment accounts only, and only Beancount v3's own
 #                       strings: NONE | STRICT | FIFO | LIFO | HIFO | AVERAGE.
 #                       Must match what the institution actually does (§9.8).
-# existed-at-marriage   true triggers the §9.7 marriage-date assertion
-# marriage-balance-docs document ids bracketing the marriage date
-# marriage-balance      {date, amount, fidelity} once established
 # gaps                  [{from, to, reason, unrecoverable}] (§9.11)
 # opening-balance       {date, amount, source-doc}
 # commodities           [{ticker, name, security-type, asset-class}]
@@ -142,15 +132,11 @@ accounts: []
 #   type: bank
 #   last4: "0000"
 #   owner: self
-#   ownership: marital
 #   tax-treatment: none
 #   opened: 2015-04-01
 #   closed: null
 #   coverage-start: 2019-01-01
 #   balance-assertions: asserted
-#   existed-at-marriage: true
-#   marriage-balance-docs:
-#     - d-0000000000000000
 #   gaps: []
 #
 # --- example: an aggregator-fed account, which cannot be balance-verified ----
@@ -159,8 +145,7 @@ accounts: []
 #   institution: example-card
 #   type: credit
 #   last4: "0000"
-#   owner: self
-#   ownership: marital
+#   owner: spouse
 #   tax-treatment: none
 #   coverage-start: 2024-01-01
 #   balance-assertions: waived

@@ -125,7 +125,7 @@ by hand in `ledger/generated/` is a defect — it will be erased on the next run
 
 | File | Holds | Spec |
 |---|---|---|
-| `household.yaml` | the two people, marriage date, filing status, currency | §11 |
+| `household.yaml` | the two people, filing status, currency, jurisdictions | §11 |
 | `accounts.yaml` | the account registry, and the ledger account tree | §11, §9 |
 | `employers.yaml` | employers, stub coverage, pay-stub label maps | §9.6, §11 |
 | `plaid.yaml` | aggregator item and account identifiers | §11 |

@@ -137,7 +137,6 @@ def test_account_without_any_date_is_a_hard_error():
                 "institution": "x",
                 "type": "bank",
                 "owner": "self",
-                "ownership": "marital",
                 "tax-treatment": "none",
             }
         ])
@@ -154,7 +153,6 @@ def test_unknown_account_type_is_a_hard_error():
                 "type": "not-a-type",
                 "opened": "2020-01-01",
                 "owner": "self",
-                "ownership": "marital",
                 "tax-treatment": "none",
             }
         ])
