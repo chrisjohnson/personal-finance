@@ -340,7 +340,11 @@ def build_extraction_document(
         header["accounts"] = sorted(result.accounts)
     if result.checks:
         header["totals-check"] = summarize_checks(result.checks)
-    document = {"header": header, "records": result.records}
+    # Keys prefixed `_` are scratch an extractor used to compute identity; they
+    # are inputs to record-id generation, not transcribed facts, and writing
+    # them out would put tool internals in the authoritative file.
+    records = [{k: v for k, v in r.items() if not k.startswith("_")} for r in result.records]
+    document = {"header": header, "records": records}
     if result.warnings:
         header["warnings"] = list(result.warnings)
     return document

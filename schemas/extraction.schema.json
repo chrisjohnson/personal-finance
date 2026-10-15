@@ -41,6 +41,11 @@
           "type": "string",
           "description": "The concrete format parsed, e.g. 'plaid/transactions-sync', 'ofx/102', 'csv/ally-2024'. Format knowledge is public; the mapping to accounts is not."
         },
+        "warnings": {
+          "type": "array",
+          "description": "Non-fatal observations an extractor wants a human to see — pending rows excluded from the ledger, a missing cursor. Recorded in the file so the caveat travels with the data instead of living in a log nobody reads.",
+          "items": { "type": "string" }
+        },
         "totals-check": {
           "type": "object",
           "description": "Result of §8's verification against the document's own internal totals. An extraction that fails is not ingested further.",
@@ -95,6 +100,7 @@
           "type": "string",
           "enum": [
             "transaction-row",
+            "delta-removal",
             "statement-summary",
             "holding",
             "security",
@@ -131,7 +137,23 @@
               "date": { "$ref": "#/$defs/date" },
               "posted-date": { "$ref": "#/$defs/date" },
               "transaction-date": { "$ref": "#/$defs/date" },
-              "amount": { "$ref": "#/$defs/amount" },
+              "amount": {
+                "$ref": "#/$defs/amount",
+                "description": "The value exactly as the source states it, including the source's own sign convention. Never rewritten in place (§8)."
+              },
+              "amount-accounting": {
+                "$ref": "#/$defs/amount",
+                "description": "The same magnitude normalized so that positive increases the balance of an asset account. Stored alongside the verbatim value, never instead of it. The rule that produced it is recorded in the header's `sign-convention`."
+              },
+              "sign-convention": {
+                "type": ["string", "null"],
+                "description": "How the source signs amounts, e.g. 'positive-is-outflow'. Makes the normalization auditable rather than folklore."
+              },
+              "delta": {
+                "type": ["string", "null"],
+                "description": "For a cursor-based feed (§7): whether this fetch added or modified the record. A removed transaction is a separate `delta-removal` record, because it has no amount to transcribe.",
+                "enum": ["added", "modified", null]
+              },
               "currency": { "type": "string" },
               "raw-description": {
                 "type": "string",
@@ -162,6 +184,18 @@
                 "type": ["string", "null"],
                 "description": "The institution's unparsed description line, when the source provides one separately from the cleaned name."
               }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "delta-removal" } } },
+          "then": {
+            "description": "A transaction the feed reports as no longer existing. Recorded rather than dropped: §7 keeps every fetch immutable, so the removal has to be part of the record or the deletion is invisible to everything downstream.",
+            "required": ["removed-transaction-id", "account-slug"],
+            "properties": {
+              "removed-transaction-id": { "type": "string", "minLength": 1 },
+              "account-slug": { "type": "string" },
+              "reason": { "type": ["string", "null"] }
             }
           }
         },
