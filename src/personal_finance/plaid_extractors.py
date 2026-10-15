@@ -40,6 +40,7 @@ from .extraction import (
 )
 from .paths import Roots
 from .plaid import AccountResolver
+from .plaid_kinds import normalize
 
 #: Plaid's own convention, recorded so the normalization is auditable.
 PLAID_SIGN_CONVENTION = "positive-is-outflow"
@@ -252,6 +253,7 @@ def build_extractors(resolver: AccountResolver) -> list[FormatExtractor]:
         PlaidTransactionsExtractor(resolver),
         PlaidHoldingsExtractor(resolver),
         PlaidInvestmentsExtractor(resolver),
+        PlaidLiabilitiesExtractor(resolver),
     ]
 
 
@@ -535,6 +537,250 @@ class PlaidInvestmentsExtractor(FormatExtractor):
 
         return ExtractionResult(
             source_format="plaid/investments-transactions-get",
+            records=rows,
+            checks=checks,
+            warnings=warnings,
+            accounts=sorted(accounts),
+        )
+
+
+# --- liabilities --------------------------------------------------------------
+
+#: Plaid's `/liabilities/get` groups by these keys.
+LIABILITY_CATEGORIES = ("credit", "mortgage", "student", "loan", "line_of_credit")
+
+#: Plaid's group keys mapped onto this repository's account-type vocabulary, so
+#: a T1 record uses the same spelling as `config/accounts.yaml` and a join
+#: between them does not depend on remembering which separator each system uses.
+LIABILITY_TYPE_VOCAB = {
+    "credit": "credit",
+    "mortgage": "mortgage",
+    "student": "student",
+    "loan": "other",
+    "line_of_credit": "line-of-credit",
+}
+
+#: Fields that must never leave `raw/`. Rule 1 and §5.6: a full account number
+#: exists only in the raw file, and other tiers identify accounts by slug. T1 is
+#: in the private repository, which is not the same as being allowed to hold it —
+#: the ledger, the tax record, and anything derived from this file would inherit
+#: it, and a copy that far from its source is the one that leaks.
+FORBIDDEN_FIELDS = frozenset({
+    "account_number", "number", "account-number", "full_account_number",
+    "ssn", "social_security_number", "taxpayer_identification_number",
+})
+
+
+def _scrub(item: dict) -> tuple[dict, list[str]]:
+    """Drop identifier fields that must not be transcribed, and say what was dropped.
+
+    Silent omission would be the wrong shape here: a later reader comparing T1
+    against the raw file needs to know the field was there and was left out on
+    purpose, not that the parser missed it.
+    """
+    dropped = sorted(k for k in item if k.lower() in FORBIDDEN_FIELDS)
+    clean = {k: v for k, v in item.items() if k.lower() not in FORBIDDEN_FIELDS}
+    return clean, dropped
+
+
+def _balance_for(category: str, item: dict) -> tuple[Decimal | None, str | None, str | None]:
+    """Pick the balance field this category actually reports.
+
+    There is no single "balance" in Plaid's liability objects, and guessing
+    across categories is how a mortgage ends up carrying its origination amount
+    as if it were what is owed today.
+    """
+    if category == "credit":
+        if item.get("last_statement_balance") is not None:
+            return money(item["last_statement_balance"]), "last_statement_balance", None
+        return None, None, "Plaid reports no current balance for this credit account"
+    if category in ("loan", "line_of_credit"):
+        if item.get("principal_balance") is not None:
+            return money(item["principal_balance"]), "principal_balance", None
+        if item.get("current_balance") is not None:
+            return money(item["current_balance"]), "current_balance", None
+        return None, None, "no principal balance in the payload"
+    if category == "student":
+        for key in ("principal_balance_amount", "principal_balance"):
+            if item.get(key) is not None:
+                return money(item[key]), key, None
+        return None, None, "no principal balance in the payload"
+    if category == "mortgage":
+        # Plaid's mortgage object carries origination and YTD figures but no
+        # current principal balance. Recording origination as the balance would
+        # be a confident wrong number, so the balance is left null and the gap
+        # is stated.
+        return (
+            None,
+            None,
+            "Plaid's mortgage object reports no current principal balance; "
+            "origination_principal_amount is not a substitute",
+        )
+    return None, None, f"unhandled liability category {category!r}"
+
+
+def _percentage(value: Any) -> Decimal | None:
+    """Plaid nests rates as `{type, percentage}` in some objects and as a bare
+    number in others; accept both without guessing which is which."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return _percentage(value.get("percentage") or value.get("apr_percentage"))
+    try:
+        return money(value, places=4, context="rate")
+    except ExtractionError:
+        return None
+
+
+class PlaidLiabilitiesExtractor(FormatExtractor):
+    """`/liabilities/get` — credit cards, mortgages, student and other loans."""
+
+    name = "plaid-liabilities"
+    version = "1"
+    doc_types = ("plaid-liabilities",)
+
+    def __init__(self, resolver: AccountResolver):
+        self.resolver = resolver
+
+    def can_handle(self, payload: Any) -> bool:
+        return isinstance(payload, dict) and isinstance(payload.get("liabilities"), dict)
+
+    def extract(self, payload: dict, record: dict, roots: Roots) -> ExtractionResult:
+        doc_id = record["doc-id"]
+        groups = payload["liabilities"]
+        rows: list[dict] = []
+        accounts: set[str] = set()
+        warnings: list[str] = []
+        checks: list[TotalsCheck] = []
+
+        unknown_groups = sorted(set(groups) - set(LIABILITY_CATEGORIES))
+        if unknown_groups:
+            warnings.append(
+                f"liability categories not recognized and not transcribed: "
+                f"{', '.join(unknown_groups)}"
+            )
+
+        for category in LIABILITY_CATEGORIES:
+            for item in groups.get(category) or []:
+                clean, dropped = _scrub(item)
+                if dropped:
+                    warnings.append(
+                        f"{category} {item.get('account_id', '?')}: withheld "
+                        f"{', '.join(dropped)} — Rule 1 keeps account numbers in raw/ only"
+                    )
+                slug = _account_of(clean, self.resolver)
+                accounts.add(slug)
+                balance, balance_source, balance_note = _balance_for(category, clean)
+                row: dict[str, Any] = {
+                    "record-id": f"{slug}:liability:{clean.get('account_id')}",
+                    "type": "liability",
+                    "source-doc": doc_id,
+                    "account-id": str(clean.get("account_id")),
+                    "account-slug": slug,
+                    "liability-type": LIABILITY_TYPE_VOCAB[category],
+                    "balance": str(balance) if balance is not None else None,
+                }
+                if balance_source:
+                    row["balance-source"] = balance_source
+                if balance_note:
+                    row["balance-note"] = balance_note
+
+                if clean.get("credit_limit") is not None:
+                    row["credit-limit"] = str(money(clean["credit_limit"]))
+                if clean.get("available_credit") is not None:
+                    row["available-credit"] = str(money(clean["available_credit"]))
+                if clean.get("minimum_payment_amount") is not None:
+                    row["minimum-payment"] = str(money(clean["minimum_payment_amount"]))
+                if clean.get("next_payment_amount") is not None or clean.get("next_monthly_payment") is not None:
+                    amount = clean.get("next_payment_amount") or clean.get("next_monthly_payment")
+                    row["next-payment"] = {"amount": str(money(amount))}
+                    due = _date(clean.get("next_payment_due_date"))
+                    if due:
+                        row["next-payment"]["date"] = due
+                if (due := _date(clean.get("next_payment_due_date"))):
+                    row["due-date"] = due
+                if clean.get("last_payment_amount") is not None:
+                    row["last-payment"] = {
+                        "amount": str(money(clean["last_payment_amount"])),
+                        **({"date": _date(clean.get("last_payment_date"))}
+                           if _date(clean.get("last_payment_date")) else {}),
+                    }
+                if (issue := _date(clean.get("last_statement_issue_date"))):
+                    row["statement-issue-date"] = issue
+                if clean.get("past_due_amount") is not None:
+                    row["past-due"] = str(money(clean["past_due_amount"]))
+                if clean.get("is_overdue") is not None:
+                    row["is-overdue"] = bool(clean["is_overdue"])
+                if clean.get("current_late_fee") is not None:
+                    row["current-late-fee"] = str(money(clean["current_late_fee"]))
+                if clean.get("cash_advance_limit") is not None:
+                    row["cash-advance-limit"] = str(money(clean["cash_advance_limit"]))
+                if clean.get("escrow_balance") is not None:
+                    row["escrow-balance"] = str(money(clean["escrow_balance"]))
+                if clean.get("has_pmi") is not None:
+                    row["has-pmi"] = bool(clean["has_pmi"])
+                if clean.get("origination_principal_amount") is not None:
+                    row["original-principal"] = str(money(clean["origination_principal_amount"]))
+                if (orig := _date(clean.get("origination_date"))):
+                    row["origination-date"] = orig
+                if (mat := _date(clean.get("maturity_date"))):
+                    row["maturity-date"] = mat
+                if clean.get("ytd_interest_paid") is not None:
+                    row["ytd-interest-paid"] = str(money(clean["ytd_interest_paid"]))
+                if clean.get("ytd_principal_paid") is not None:
+                    row["ytd-principal-paid"] = str(money(clean["ytd_principal_paid"]))
+                if clean.get("payoff_amount") is not None:
+                    row["payoff-amount"] = str(money(clean["payoff_amount"]))
+                if clean.get("payment_count") is not None:
+                    row["payment-count"] = int(clean["payment_count"])
+                if (freq := _text(clean.get("payment_frequency"))):
+                    row["payment-frequency"] = freq
+                if (term := _text(clean.get("loan_term") or clean.get("loan_term_months"))):
+                    row["loan-term"] = term
+                if (loan_type := _text(clean.get("loan_type_description"))):
+                    row["loan-type-description"] = loan_type
+                if (loan_name := _text(clean.get("loan_name"))):
+                    row["loan-name"] = loan_name
+                if (status := _text(clean.get("loan_status"))):
+                    row["loan-status"] = status
+                if (guarantor := _text(clean.get("guarantor"))):
+                    row["guarantor"] = guarantor
+                if clean.get("is_federal") is not None:
+                    row["is-federal"] = bool(clean["is_federal"])
+                if (repayment := _text(clean.get("repayment_plan_description"))):
+                    row["repayment-plan"] = repayment
+                if (expected := _date(clean.get("expected_payoff_date"))):
+                    row["expected-payoff-date"] = expected
+                if (draw_end := _date(clean.get("draw_period_end_date"))):
+                    row["draw-period-end-date"] = draw_end
+                if clean.get("finance_charges") is not None:
+                    row["finance-charges"] = str(money(clean["finance_charges"]))
+                if (address := clean.get("property_address")) and isinstance(address, dict):
+                    row["property-address"] = {
+                        k: v for k, v in address.items() if v is not None
+                    }
+                if (servicer := clean.get("servicer_address")) and isinstance(servicer, dict):
+                    row["servicer-address"] = {k: v for k, v in servicer.items() if v is not None}
+
+                rate = _percentage(clean.get("interest_rate") or clean.get("interest_rate_percentage"))
+                if rate is not None:
+                    row["apr"] = str(rate)
+                if (aprs := clean.get("aprs")):
+                    row["aprs"] = list(aprs)
+                    if rate is None:
+                        for entry in aprs:
+                            if isinstance(entry, dict) and normalize(entry.get("apr_type")) == "purchase":
+                                row["apr"] = str(_percentage(entry) or 0)
+                                row.setdefault("credit-limit-note", "apr taken from the purchase APR entry")
+                                break
+
+                rows.append(row)
+
+        if not rows:
+            warnings.append("liabilities payload contained no records")
+
+        return ExtractionResult(
+            source_format="plaid/liabilities-get",
             records=rows,
             checks=checks,
             warnings=warnings,

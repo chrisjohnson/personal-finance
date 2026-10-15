@@ -765,8 +765,8 @@
           },
           "then": {
             "required": [
-              "liability-type",
-              "account-id"
+              "account-id",
+              "liability-type"
             ],
             "properties": {
               "liability-type": {
@@ -783,7 +783,15 @@
                 "type": "string"
               },
               "balance": {
-                "$ref": "#/$defs/amount"
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/amount"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The balance the source actually reports, which is not the same field for every liability kind. Null when the source gives no current balance at all \u2014 Plaid's mortgage object has no current principal, and inventing one from the origination amount would put a number in the ledger that no document states."
               },
               "credit-limit": {
                 "$ref": "#/$defs/amount"
@@ -820,6 +828,118 @@
               },
               "minimum-payment-due": {
                 "$ref": "#/$defs/amount"
+              },
+              "balance-source": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Which payload field `balance` came from, e.g. 'last_statement_balance'. Makes the choice auditable instead of folklore."
+              },
+              "balance-note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "is-overdue": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "current-late-fee": {
+                "$ref": "#/$defs/amount"
+              },
+              "cash-advance-limit": {
+                "$ref": "#/$defs/amount"
+              },
+              "credit-limit-note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "finance-charges": {
+                "$ref": "#/$defs/amount"
+              },
+              "draw-period-end-date": {
+                "$ref": "#/$defs/date"
+              },
+              "payment-count": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "payment-frequency": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "payoff-amount": {
+                "$ref": "#/$defs/amount"
+              },
+              "loan-term": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "loan-type-description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "statement-issue-date": {
+                "$ref": "#/$defs/date"
+              },
+              "aprs": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "loan-name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "guarantor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "is-federal": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "expected-payoff-date": {
+                "$ref": "#/$defs/date"
+              },
+              "repayment-plan": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "servicer-address": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "disbursement-dates": {
+                "type": [
+                  "object",
+                  "null"
+                ]
               }
             }
           }

@@ -18,6 +18,13 @@
 123456789012
 4111111111111111
 
+# --- invented liability account numbers, tests/test_plaid_liabilities.py ------
+# These exist only to prove the extractor withholds them. The Rule 1 test plants
+# a number-shaped string in a synthetic Plaid payload and asserts it never
+# reaches T1, so the fixture has to contain the shape the guard rejects.
+9876543210
+5551234500
+
 # --- invented SSN-shaped string, tests/test_leakcheck.py ---------------------
 # Made up for the test. It is not the SSA's published sample range, so there
 # is no chance of it colliding with a real number issued from that block.

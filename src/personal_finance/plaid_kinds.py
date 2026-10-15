@@ -48,8 +48,12 @@ class Kind:
         return self.disambiguate == "human-review"
 
 
-def _normalize(text: str) -> str:
+def normalize(text: object) -> str:
+    """Case- and whitespace-insensitive comparison key for map lookups."""
     return re.sub(r"\s+", " ", str(text or "").strip().lower())
+
+
+_normalize = normalize
 
 
 @lru_cache(maxsize=8)
