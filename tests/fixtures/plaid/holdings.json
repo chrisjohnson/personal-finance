@@ -1,0 +1,152 @@
+{
+  "accounts": [
+    {
+      "account_id": "ex-acct-brokerage"
+    },
+    {
+      "account_id": "ex-acct-roth"
+    }
+  ],
+  "holdings": [
+    {
+      "account_id": "ex-acct-brokerage",
+      "security_id": "sec-total-market",
+      "quantity": 40,
+      "institution_price": 250.0,
+      "institution_price_as_of": "2024-03-29",
+      "institution_value": 10000.0,
+      "cost_basis": 8000.0,
+      "vested_quantity": null,
+      "vested_value": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "institution_price_datetime": null,
+      "tax_lots": [
+        {
+          "id": "lot-1",
+          "quantity": 10,
+          "cost_basis": 1500.0,
+          "price": 150.0,
+          "purchase_date": "2019-01-15",
+          "trader_id": null
+        },
+        {
+          "id": "lot-2",
+          "quantity": 30,
+          "cost_basis": 6500.0,
+          "price": 216.67,
+          "purchase_date": "2021-06-01",
+          "trader_id": null
+        }
+      ]
+    },
+    {
+      "account_id": "ex-acct-brokerage",
+      "security_id": "sec-settlement",
+      "quantity": 2500.0,
+      "institution_price": 1.0,
+      "institution_price_as_of": "2024-03-29",
+      "institution_value": 2500.0,
+      "cost_basis": null,
+      "vested_quantity": null,
+      "vested_value": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "institution_price_datetime": null,
+      "tax_lots": []
+    },
+    {
+      "account_id": "ex-acct-roth",
+      "security_id": "sec-target-date",
+      "quantity": 120.5,
+      "institution_price": 100.0,
+      "institution_price_as_of": "2024-03-29",
+      "institution_value": 12050.0,
+      "cost_basis": 9000.0,
+      "vested_quantity": null,
+      "vested_value": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "institution_price_datetime": null,
+      "tax_lots": []
+    }
+  ],
+  "securities": [
+    {
+      "security_id": "sec-total-market",
+      "isin": null,
+      "cusip": null,
+      "sedol": null,
+      "institution_security_id": null,
+      "institution_id": null,
+      "proxy_security_id": null,
+      "name": "Total Market Index Fund",
+      "ticker_symbol": "TMIX",
+      "is_cash_equivalent": false,
+      "type": "etf",
+      "subtype": "etf",
+      "close_price": null,
+      "close_price_as_of": null,
+      "update_datetime": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "market_identifier_code": null,
+      "cfi_code": null,
+      "figi": null,
+      "option_contract": null,
+      "fixed_income": null
+    },
+    {
+      "security_id": "sec-settlement",
+      "isin": null,
+      "cusip": null,
+      "sedol": null,
+      "institution_security_id": null,
+      "institution_id": null,
+      "proxy_security_id": null,
+      "name": "Settlement Fund",
+      "ticker_symbol": "SETL",
+      "is_cash_equivalent": true,
+      "type": "cash",
+      "subtype": "cash",
+      "close_price": null,
+      "close_price_as_of": null,
+      "update_datetime": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "market_identifier_code": null,
+      "cfi_code": null,
+      "figi": null,
+      "option_contract": null,
+      "fixed_income": null
+    },
+    {
+      "security_id": "sec-target-date",
+      "isin": null,
+      "cusip": null,
+      "sedol": null,
+      "institution_security_id": null,
+      "institution_id": null,
+      "proxy_security_id": null,
+      "name": "Target Date Fund",
+      "ticker_symbol": "TDF",
+      "is_cash_equivalent": false,
+      "type": "mutual fund",
+      "subtype": "mutual fund",
+      "close_price": null,
+      "close_price_as_of": null,
+      "update_datetime": null,
+      "iso_currency_code": "USD",
+      "unofficial_currency_code": null,
+      "market_identifier_code": null,
+      "cfi_code": null,
+      "figi": null,
+      "option_contract": null,
+      "fixed_income": null
+    }
+  ],
+  "item": {
+    "instance_id": "example-instance"
+  },
+  "request_id": "example-request-id"
+}

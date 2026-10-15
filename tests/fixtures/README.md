@@ -34,9 +34,27 @@ public.
   with a comment saying what it is, so the pre-commit check stays green and the
   list of fake numbers stays auditable.
 
+## What is here
+
+One synthetic household, described in `scenario.yaml`, so a fixture cannot
+quietly invent an account id no other fixture recognizes.
+
+| Path | Imitates | Exercises |
+|---|---|---|
+| `plaid/transactions-sync.json` | `/transactions/sync` | added, modified, removed, a cursor, a pending row, a transaction appearing in two delta categories |
+| `plaid/holdings.json` | `/investments/holdings/get` | securities, positions, tax lots, and a holding with none |
+| `plaid/investment-transactions.json` | `/investments/transactions/get` | buy, sell, reinvested dividend, contribution, and a money-market sweep arriving under two different type/subtype pairs |
+| `plaid/liabilities.json` | `/liabilities/get` | credit, mortgage, student; includes `account_number` fields the extractor must withhold |
+| `pdf/example-statement.pdf` | a bank statement with a text layer | the register-only path: hashed, recorded, and extracted as `raw-payload` |
+| `csv/example-checking-2024-03.csv` | a bank CSV export | registration of a format with no extractor yet |
+
+`test_fixtures.py` loads all of them through the real pipeline — inbox, register,
+finalize, extract — and validates every output against the published schemas.
+
 ## Status
 
-Empty so far. `pf register` and the extraction framework are built and tested
-against inline synthetic payloads in `tests/test_registry.py` and
-`tests/test_extraction.py`; a persistent corpus of Plaid, PDF, and CSV fixtures
-lands alongside the format-specific extractors.
+The Plaid extractors and the registration path are covered by this corpus plus
+inline payloads in `test_registry.py`, `test_extraction.py`,
+`test_plaid_transactions.py`, `test_plaid_investments.py`, and
+`test_plaid_liabilities.py`. Not yet covered: OFX, pay stubs, and tax forms,
+which have no extractors.

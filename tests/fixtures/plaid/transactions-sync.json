@@ -1,0 +1,145 @@
+{
+  "item": {
+    "instance_id": "example-instance",
+    "installed": true
+  },
+  "added": [
+    {
+      "transaction_id": "txn-1001",
+      "account_id": "ex-acct-checking",
+      "date": "2024-03-01",
+      "name": "Example Payroll",
+      "original_description": "ACH CREDIT DIRECT DEP PAYROLL",
+      "amount": -3200.0,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "other",
+      "merchant_name": null,
+      "check_number": null,
+      "location": {
+        "address": null,
+        "city": null,
+        "region": null,
+        "postal_code": null,
+        "country": null
+      },
+      "personal_finance_category": {
+        "primary": "INCOME",
+        "detailed": "PAYROLL"
+      }
+    },
+    {
+      "transaction_id": "txn-1002",
+      "account_id": "ex-acct-checking",
+      "date": "2024-03-04",
+      "name": "Corner Grocery",
+      "original_description": "SQ 4471 CORNER GROCERY #12 SPRINGFIELD IL",
+      "amount": 84.15,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "in store",
+      "merchant_name": "Corner Grocery",
+      "location": {
+        "address": "12 Main St",
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "00000",
+        "country": "US"
+      },
+      "personal_finance_category": {
+        "primary": "FOOD_AND_DRINK",
+        "detailed": "GROCERY_STORES"
+      }
+    },
+    {
+      "transaction_id": "txn-1003",
+      "account_id": "ex-acct-checking",
+      "date": "2024-03-05",
+      "name": "Corner Grocery",
+      "original_description": "SQ 4471 CORNER GROCERY #12 SPRINGFIELD IL",
+      "amount": 21.4,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "in store",
+      "merchant_name": "Corner Grocery",
+      "personal_finance_category": {
+        "primary": "FOOD_AND_DRINK",
+        "detailed": "GROCERY_STORES"
+      }
+    },
+    {
+      "transaction_id": "txn-1004",
+      "account_id": "ex-acct-visa",
+      "date": "2024-03-08",
+      "name": "Electric Utility",
+      "original_description": "ACH DEBIT ELECTRIC UTILITY RECURRING",
+      "amount": 112.03,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "other",
+      "personal_finance_category": {
+        "primary": "UTILITIES",
+        "detailed": "ELECTRIC"
+      }
+    },
+    {
+      "transaction_id": "txn-1005",
+      "account_id": "ex-acct-checking",
+      "date": "2024-03-15",
+      "name": "Transfer to Savings",
+      "original_description": "ONLINE TRANSFER TO SAVINGS ENDING 0000",
+      "amount": 500.0,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "other",
+      "personal_finance_category": {
+        "primary": "BANK_FEES",
+        "detailed": "TRANSFERS"
+      }
+    },
+    {
+      "transaction_id": "txn-1006",
+      "account_id": "ex-acct-checking",
+      "date": "2024-03-20",
+      "name": "Coffee Cart",
+      "original_description": "SQ 9931 COFFEE CART",
+      "amount": 4.75,
+      "iso_currency_code": "USD",
+      "pending": true,
+      "payment_channel": "in store",
+      "personal_finance_category": {
+        "primary": "FOOD_AND_DRINK",
+        "detailed": "COFFEE_AND_TEAS"
+      }
+    }
+  ],
+  "modified": [
+    {
+      "transaction_id": "txn-1004",
+      "account_id": "ex-acct-visa",
+      "date": "2024-03-08",
+      "name": "Electric Utility",
+      "original_description": "ACH DEBIT ELECTRIC UTILITY RECURRING",
+      "amount": 118.03,
+      "iso_currency_code": "USD",
+      "pending": false,
+      "payment_channel": "other",
+      "personal_finance_category": {
+        "primary": "UTILITIES",
+        "detailed": "ELECTRIC"
+      }
+    }
+  ],
+  "removed": [
+    {
+      "account_id": "ex-acct-checking",
+      "transaction_id": "txn-0999",
+      "name": "Stale Pending Charge",
+      "amount": 33.0,
+      "iso_currency_code": "USD"
+    }
+  ],
+  "next_cursor": "example-cursor-value-0001",
+  "has_more": false,
+  "request_id": "example-request-id"
+}

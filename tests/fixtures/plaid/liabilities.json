@@ -1,0 +1,94 @@
+{
+  "accounts": [
+    {
+      "account_id": "ex-acct-visa"
+    },
+    {
+      "account_id": "ex-acct-mortgage"
+    },
+    {
+      "account_id": "ex-acct-student"
+    }
+  ],
+  "liabilities": {
+    "credit": [
+      {
+        "account_id": "ex-acct-visa",
+        "aprs": [
+          {
+            "apr_type": "purchase",
+            "balance_subject_to_apr": 1200.0,
+            "apr_percentage": 24.99,
+            "interest_rate_percentage": null
+          }
+        ],
+        "is_overdue": false,
+        "last_payment_amount": 150.0,
+        "last_payment_date": "2024-02-20",
+        "last_statement_issue_date": "2024-03-01",
+        "last_statement_balance": 1200.0,
+        "minimum_payment_amount": 35.0,
+        "next_payment_due_date": "2024-04-15",
+        "cash_advance_limit": 2000.0
+      }
+    ],
+    "mortgage": [
+      {
+        "account_id": "ex-acct-mortgage",
+        "account_number": "00001234",
+        "current_late_fee": null,
+        "escrow_balance": 2400.0,
+        "has_pmi": false,
+        "has_prepayment_penalty": false,
+        "interest_rate": {
+          "type": "fixed",
+          "percentage": 6.5
+        },
+        "last_payment_amount": 1800.0,
+        "last_payment_date": "2024-03-01",
+        "loan_type_description": "Conventional",
+        "loan_term": "30 years",
+        "maturity_date": "2049-06-01",
+        "next_monthly_payment": 1800.0,
+        "next_payment_due_date": "2024-04-01",
+        "origination_date": "2019-05-20",
+        "origination_principal_amount": 300000.0,
+        "past_due_amount": null,
+        "property_address": {
+          "street": "100 Example Way",
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "00000",
+          "country": "US"
+        },
+        "ytd_interest_paid": 4800.0,
+        "ytd_principal_paid": 600.0
+      }
+    ],
+    "student": [
+      {
+        "account_id": "ex-acct-student",
+        "account_number": "00005678",
+        "interest_rate_percentage": 5.5,
+        "is_overdue": false,
+        "last_payment_amount": 210.0,
+        "last_payment_date": "2024-03-01",
+        "loan_status": "repayment",
+        "next_payment_due_date": "2024-04-01",
+        "origination_date": "2012-05-01",
+        "principal_balance_amount": 18000.0,
+        "ytd_interest_paid": 700.0,
+        "ytd_principal_paid": 200.0,
+        "is_federal": true,
+        "guarantor": "Example Guarantor",
+        "repayment_plan_description": "Standard"
+      }
+    ],
+    "loan": [],
+    "line_of_credit": []
+  },
+  "item": {
+    "instance_id": "example-instance"
+  },
+  "request_id": "example-request-id"
+}

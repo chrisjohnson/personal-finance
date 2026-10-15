@@ -1,0 +1,50 @@
+# The synthetic household every fixture belongs to.
+#
+# Nothing here is real. One file defines the world so a test cannot quietly
+# invent a fourth account id that no other fixture recognizes — the kind of
+# drift that makes a fixture suite prove less than it appears to.
+#
+# Fixtures may imitate real formats. They are never produced by redacting real
+# documents (DATA_ARCHITECTURE.md §5.2, AGENTS.md Rule 1).
+
+kind: test-scenario
+name: example-household
+
+institutions:
+  - slug: example-fcu
+    name: Example Federal Credit Union
+  - slug: example-custodian
+    name: Example Custodian
+
+accounts:
+  - slug: example-checking
+    plaid-account-id: ex-acct-checking
+    institution: example-fcu
+    type: depository
+    subtype: checking
+  - slug: example-visa
+    plaid-account-id: ex-acct-visa
+    institution: example-fcu
+    type: credit
+    subtype: visa
+  - slug: example-mortgage
+    plaid-account-id: ex-acct-mortgage
+    institution: example-fcu
+    type: mortgage
+  - slug: example-student
+    plaid-account-id: ex-acct-student
+    institution: example-fcu
+    type: student
+  - slug: example-brokerage
+    plaid-account-id: ex-acct-brokerage
+    institution: example-custodian
+    type: brokerage
+  - slug: example-roth
+    plaid-account-id: ex-acct-roth
+    institution: example-custodian
+    type: retirement
+    subtype: roth
+
+# `tests/test_fixtures.py` builds `config/plaid.yaml` from the list above rather
+# than storing a second copy: two sources for one mapping is how a fixture suite
+# starts disagreeing with itself.

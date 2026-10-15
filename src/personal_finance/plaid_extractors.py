@@ -191,12 +191,39 @@ class PlaidTransactionsExtractor(FormatExtractor):
                 rows.append(_transaction_record(tx, self.resolver, doc_id, delta=None))
         else:
             source_format = "plaid/transactions-sync"
-            for tx in payload.get("added") or []:
-                rows.append(_transaction_record(tx, self.resolver, doc_id, delta="added"))
-            for tx in payload.get("modified") or []:
-                rows.append(_transaction_record(tx, self.resolver, doc_id, delta="modified"))
+            # One transaction may legitimately be described twice in a single
+            # response — added, then modified before the cursor advanced. That
+            # is one event, and emitting two records would post it twice. The
+            # later state wins, and the collapse is announced rather than done
+            # quietly. A repeat *within* one category is different: it says the
+            # payload is internally inconsistent, and nothing here can tell
+            # which copy is right.
+            by_id: dict[str, dict] = {}
+            same_category_repeats: list[str] = []
+            for category, delta in (("added", "added"), ("modified", "modified")):
+                seen_here: set[str] = set()
+                for tx in payload.get(category) or []:
+                    tx_id = str(tx.get("transaction_id"))
+                    if tx_id in seen_here:
+                        same_category_repeats.append(tx_id)
+                    seen_here.add(tx_id)
+                    built = _transaction_record(tx, self.resolver, doc_id, delta=delta)
+                    prior = by_id.get(tx_id)
+                    if prior is not None and prior["delta"] != delta:
+                        warnings.append(
+                            f"{built['record-id']}: appeared as both {prior['delta']} and "
+                            f"{delta} in one fetch; keeping {delta}"
+                        )
+                    by_id[tx_id] = built
             for item in payload.get("removed") or []:
                 rows.append(_removal_record(item, self.resolver, doc_id))
+            rows = list(by_id.values()) + rows
+            if same_category_repeats:
+                checks.append(TotalsCheck(
+                    name="unique-transaction-ids", passed=False,
+                    expected="no transaction_id repeated within one delta category",
+                    actual=f"{len(set(same_category_repeats))} repeated",
+                ))
             if payload.get("has_more"):
                 # A paginated fetch is not a complete statement of what changed.
                 # Recording it as though it were would make the ledger look
@@ -214,17 +241,18 @@ class PlaidTransactionsExtractor(FormatExtractor):
             if row.get("account-slug"):
                 accounts.add(row["account-slug"])
 
-        # Duplicate institution ids inside one fetch mean the payload is
-        # internally inconsistent; §13 forbids an import-id appearing twice.
-        ids = [r.get("institution-id") for r in rows if r.get("institution-id")]
-        duplicates = sorted({i for i in ids if ids.count(i) > 1})
-        if duplicates:
-            checks.append(TotalsCheck(
-                name="unique-transaction-ids",
-                passed=False,
-                expected="no repeated transaction_id",
-                actual=f"{len(duplicates)} repeated",
-            ))
+        if source_format == "plaid/transactions-get":
+            # A statement-shaped response has no delta semantics at all: the
+            # same id twice is unambiguously a broken payload.
+            ids = [r.get("institution-id") for r in rows if r.get("institution-id")]
+            duplicates = sorted({i for i in ids if ids.count(i) > 1})
+            if duplicates:
+                checks.append(TotalsCheck(
+                    name="unique-transaction-ids",
+                    passed=False,
+                    expected="no repeated transaction_id",
+                    actual=f"{len(duplicates)} repeated",
+                ))
         if not any(c.name == "fetch-completeness" for c in checks):
             checks.append(TotalsCheck(name="fetch-completeness", passed=True))
 
