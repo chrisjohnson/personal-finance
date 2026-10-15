@@ -92,13 +92,13 @@ carry a fidelity level (`itemized`, `net-only`, `synthetic`, `estimated`,
 diffable text — Beancount, YAML, JSON. Analytical databases and columnar files
 are build artifacts that can be deleted and regenerated at any time.
 
-The household's assets also have to stay traceable as **marital or separate**
-property, including accounts that predate the marriage but later received
-marital contributions. The system records the facts that tracing needs —
-a marriage-date balance assertion, `"premarital"` lot labels, a `character`
-marker on each later inflow — and does the allocation only in the derived tier,
-under an explicitly named method. It never presents an output as a legal
-determination of what is marital or separate property.
+The system records **who holds an account** — `self`, `spouse`, or `joint` —
+because tax documents, payroll, and per-person attributes like HSA limits are
+individual. It deliberately does **not** classify property as marital or
+separate, trace the character of contributions, or allocate appreciation: those
+are legal conclusions, not observations, and they depend on jurisdiction and
+judgment. A household that needs them decides them outside this system, from the
+dated facts the ledger does record. See `DATA_ARCHITECTURE.md` §9.9 and §16.
 
 ## Setting up
 

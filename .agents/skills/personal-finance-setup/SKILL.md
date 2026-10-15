@@ -15,7 +15,7 @@ Two parts, deliberately separated:
 - **The script** (`scripts/pf`) does the mechanical work and is deterministic.
   Run it; do not reproduce it by hand.
 - **You** do the interview. Configuration is human judgment — which account is
-  whose, whether it predates the marriage, which employer sends stubs — and no
+  whose, which employer sends stubs — and no
   script can supply it. `intake.md` in this directory is the question list.
 
 ## What this skill is not for
@@ -29,14 +29,14 @@ you to bring in statements, say that ingestion is separate work and stop.
 1. **Nothing personal goes into the public repository.** Not in code, comments,
    tests, commit messages, or output. No account numbers including last-four, no
    employer or institution names that reveal the household's relationships, no
-   marriage date, no amounts. `data/` is where all of that lives. Read
+   personal dates, no amounts. `data/` is where all of that lives. Read
    `AGENTS.md` Rule 1 if you have not.
 2. **Never ask for a full account number or an SSN.** They exist only in raw
    files, and no configuration field wants them (§5.6). If a user volunteers
    one, do not repeat it back and do not write it into a config file.
 3. **Do not echo household values into chat.** Write the user's answers straight
    into `data/config/`. When you report on configuration, name the *field*, not
-   the value — "marriage-date is set" rather than the date.
+   the value — "state is set" rather than the value itself.
 4. **Never delete anything under `data/`.** The bootstrap is create-if-absent for
    exactly this reason. If something looks wrong, stop and say so.
 5. **The specification is the authority.** `DATA_ARCHITECTURE.md` wins over this
@@ -131,10 +131,9 @@ Rules for the interview:
   in a state with no income tax writes `state: null`; a household that has not
   looked yet omits the key. Those are different facts and the tooling treats
   them differently.
-- **Explain why a question matters when it is not obvious.** "Marriage date is
-  the pivot for every separate-versus-marital question, and accounts that existed
-  then get a balance assertion anchored on it" gets a better answer than
-  "marriage date?".
+- **Explain why a question matters when it is not obvious.** "Whether an
+  account is aggregator-fed decides whether anything can verify its
+  transactions are complete" gets a better answer than "balance source?".
 - **Write as you go.** Do not collect forty answers and write one file at the
   end; you will lose some. Edit `data/config/household.yaml`, then
   `accounts.yaml`, as sections complete.
@@ -145,19 +144,19 @@ Configuration files and what belongs in each:
 
 | File | Holds | Spec |
 |---|---|---|
-| `data/config/household.yaml` | people, marriage date, currency, jurisdictions, filing status | §11 |
+| `data/config/household.yaml` | people, currency, jurisdictions, filing status | §11 |
 | `data/config/accounts.yaml` | every account, and therefore the ledger account tree | §11, §9 |
 | `data/config/employers.yaml` | employers, stub coverage, pay-stub label maps | §9.6, §11 |
 | `data/config/plaid.yaml` | aggregator item/account ids mapped to slugs | §11 |
 
 Each template documents its own fields inline. Read the file before editing it.
 
-### The three questions people get wrong
+### The two questions people get wrong
 
-1. **`ownership` vs `owner`.** `owner` is *whose* account (self/spouse/joint).
-   `ownership` is its *marital character* (separate/marital/mixed). An account
-   can be `owner: self, ownership: marital` — earned during the marriage, in
-   one person's name.
+1. **`owner` is identity, nothing more.** `self`, `spouse`, or `joint` answers
+   *whose* account this is, which matters for tax documents and per-person
+   attributes like HSA limits. The system does not classify property as marital
+   or separate (§9.9), so there is no second ownership axis to get confused.
 2. **`balance-assertions`.** `asserted` means a document exists that states a
    period-end balance. If the only source is an aggregator feed, there is no such
    document, and the honest answer is `waived` with a reason. Guessing `asserted`
@@ -198,13 +197,13 @@ git -C data status --short
 git -C data add -A
 git -C data commit -m "Bootstrap the data tree and record household configuration
 
-<one paragraph on what was decided and why — which accounts are mixed,
-which employers have no stubs, which accounts cannot be balance-verified>"
+<one paragraph on what was decided and why — which employers have no stubs,
+which accounts cannot be balance-verified, which coverage gaps are unrecoverable>"
 ```
 
 The message must explain the *decisions*, because this history is the audit
-trail for a record that is partly about marital property. "Add config" is not
-acceptable here.
+trail for the record itself: when a fact was recorded, and on what evidence.
+"Add config" is not acceptable here.
 
 Confirm before committing that `git -C data status` shows nothing under `raw/`,
 `inbox/`, or `derived/`. If it does, the private `.gitignore` is broken — fix
@@ -232,9 +231,10 @@ Tell the user plainly:
   before the tax record means anything.
 - **Two people, `self` and `spouse`** is baked into §1 and the schemas. A
   different household shape is a specification change, not a configuration edit.
-- **The marital-property machinery is optional in practice.** If it does not
-  apply, set every account `ownership: marital` and skip the marriage-date
-  questions; nothing else needs changing.
+- **Marital property is not modelled at all.** The system records who holds an
+  account and stops there (§9.9). A household that needs separate-versus-marital
+  tracing must restore it in the specification first; see §16 for what was
+  removed and what a restoration would require.
 - **`FINANCE_DATA_ROOT`** relocates the data root if `data/` should not live
   inside the working tree.
 

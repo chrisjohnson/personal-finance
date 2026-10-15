@@ -9,7 +9,7 @@ password, or a Plaid access token. None of them have a home in configuration,
 and once one is in a chat transcript it is there permanently.
 
 **Reporting rule:** when you summarize progress back to the user or into a commit
-message, name the field, not the value. "marriage-date is set" — not the date.
+message, name the field, not the value. "state is set" — not the value.
 
 ---
 
@@ -17,20 +17,15 @@ message, name the field, not the value. "marriage-date is set" — not the date.
 
 Ask together.
 
-1. Marriage date, `YYYY-MM-DD`.
-   *Why it matters:* it is the pivot for every separate-versus-marital question.
-   Accounts that existed then get a balance assertion anchored on that date
-   (§9.7), and investment lots bought before it get a `premarital` label so they
-   stay identifiable through later sales and reorganizations.
-2. Is the two-person `self` / `spouse` shape right?
+1. Is the two-person `self` / `spouse` shape right?
    *If not:* stop. That is a change to §1 of the specification, not a
    configuration edit. Say so and don't improvise.
-3. State of residence now, and any states before that.
+2. State of residence now, and any states before that.
    *If the state has no income tax:* write `state: null`. That is an answer.
    Leaving the key out means "not answered yet" and `pf check` will keep asking.
-4. Filing status by year, or a range if it has been constant.
-5. Any locality with its own return or withholding.
-6. Anything else that changes how the numbers should be read: dependents, a
+3. Filing status by year, or a range if it has been constant.
+4. Any locality with its own return or withholding.
+5. Anything else that changes how the numbers should be read: dependents, a
    trust, a business entity, an account co-owned with someone outside the
    household.
 
@@ -56,7 +51,7 @@ talking through it account by account while you write.
 For each account:
 
 ```
-slug | institution | type | last4 | owner | ownership | tax-treatment |
+slug | institution | type | last4 | owner | tax-treatment |
 opened | coverage-start | balance-source
 ```
 
@@ -67,22 +62,17 @@ Then the conditional ones:
   cost basis will disagree with the 1099-B. Mutual funds are usually `AVERAGE`.
 - **Investment accounts:** which securities are held, if they know off-hand.
   This can be filled in later from statements; do not block on it.
-- **Any account that existed on the marriage date:** flag
-  `existed-at-marriage: true`. The anchoring documents come later, when files
-  are registered.
-
-Three fields people conflate — say the distinction out loud:
+Two fields people conflate — say the distinction out loud:
 
 | Field | Question it answers |
 |---|---|
 | `owner` | Whose name is the account in? `self`, `spouse`, `joint` |
-| `ownership` | What is its marital character? `separate`, `marital`, `mixed` |
 | `tax-treatment` | How is it taxed? `taxable`, `pretax`, `roth`, `hsa`, `none` |
 
-An account can be `owner: self, ownership: marital`: earned during the marriage,
-in one person's name. `mixed` means it genuinely contains both — usually
-something that predates the marriage and later received marital contributions —
-and it commits you to the tracing facts in §9.9.
+`owner` is identity and nothing more. The system does not classify property as
+marital or separate (§9.9), so there is no second ownership axis here. A joint
+account is `owner: joint`: a statement about titling, not about anything legal
+beyond it.
 
 For `balance-source`:
 
@@ -178,6 +168,6 @@ back to the user as *fields*, and ask whether they want to answer any of them no
 or consciously defer them. A deferred field is fine; an unnoticed one is not.
 
 Then commit `data/` with a message that explains the decisions — which accounts
-are mixed and why, which employers have no stubs, which accounts cannot be
-balance-verified. This history is the audit trail for a record that is partly
-about marital property, so "add config" is not an acceptable message.
+which employers have no stubs, which accounts cannot be
+balance-verified. This history is the audit trail for the record, so "add config" is not an
+acceptable message.

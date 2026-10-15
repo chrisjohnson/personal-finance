@@ -28,7 +28,7 @@ Specifically excluded:
   would reveal a relationship
 - categorization rules and pay-stub label maps (they embed payee and employer
   names)
-- dates such as the marriage date
+- personal dates that identify the household
 - amounts
 
 Full account numbers and SSNs exist only in `raw/` and are never transcribed
@@ -63,7 +63,7 @@ belongs in `leakcheck.allow` with a comment saying what it is — never behind a
   through registration from `inbox/`, with a complete registry record: a clear
   `description` and enough `retrieval` detail to obtain the document again.
 - **Generated output is regenerated, never hand-edited.** Every judgment —
-  a category, a transfer match, an ownership classification, an ignored record
+  a category, a transfer match, an ownership attribution, an ignored record
   — is expressed as a rule or override in `config/` so regeneration reproduces
   it. `ledger/generated/` is machine-owned; `ledger/manual/` is for entries
   with no automatable source, each carrying `fidelity: "manual"`.
@@ -103,9 +103,6 @@ reflects Medicare wages rather than true gross pay, its deductions are not
 itemized, and in a year whose W-2 has not arrived it exists only as "net pay
 received to date" from the payroll clearing balance. A large or negative
 unitemized residual means missing or misattributed data, not a real expense.
-
-Present ownership tracing with the allocation method named, and never as a
-legal determination of marital versus separate property.
 
 Do not copy sensitive identifiers into chat output, notes, or derived data.
 
