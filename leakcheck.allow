@@ -1,0 +1,12 @@
+# Values declared as synthetic, one per line, for scripts/leakcheck.py.
+#
+# Listing a number here is an assertion that it is fake. Every entry must carry
+# a comment saying what it is and where it appears, so that a reviewer can tell
+# a documented synthetic value apart from a real one that someone gave up on.
+#
+# Test fixtures may imitate real formats. They must never be produced by
+# redacting real documents (DATA_ARCHITECTURE.md §5.2), so anything in this
+# file was invented, not scrubbed.
+
+# --- examples ---
+# (none yet)

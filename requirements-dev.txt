@@ -1,0 +1,11 @@
+# Development-only dependencies. Install after requirements.txt:
+#
+#   .venv/bin/pip install -r requirements-dev.txt
+#
+# or use scripts/setup-env.sh, which installs both.
+
+-r requirements.txt
+
+# Test runner. Tests also remain runnable with `python -m unittest` for anyone
+# without a venv; see tests/README.md.
+pytest>=9.1,<10

@@ -1,0 +1,17 @@
+#!/bin/sh
+# pre-commit: refuse to commit personal data into this public repository.
+#
+# DATA_ARCHITECTURE.md §5.2 requires a check that refuses commits adding
+# data-like files outside tests/fixtures/, or content matching account-number
+# and SSN patterns. The logic lives in scripts/leakcheck.py so it is testable
+# and runnable by hand; this hook only invokes it against the staged content.
+#
+# Enable with scripts/setup-env.sh (sets core.hooksPath = .githooks).
+# Bypass in a genuine emergency with `git commit --no-verify`, which is itself
+# a visible act in a shared history rather than a silent one.
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
+
+# System python3, not the project venv: the guard must work on a fresh clone
+# before anyone has run setup-env.sh. scripts/leakcheck.py is stdlib-only.
+exec "${PYTHON:-python3}" "$REPO_ROOT/scripts/leakcheck.py" --staged

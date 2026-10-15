@@ -1,0 +1,20 @@
+# Runtime dependencies for the personal-finance tooling.
+#
+# Install with scripts/setup-env.sh, which creates .venv/ at the repository
+# root and installs these into it. See README ("Setting up the environment").
+#
+# Deliberately small. Everything authoritative in this system is plain text
+# (DATA_ARCHITECTURE.md §2), so the dependency surface is the minimum needed to
+# (a) read and write YAML, (b) validate records against schemas/, and (c) run
+# Beancount's own checks over the generated ledger.
+
+# YAML is the authoritative config, registry, and tax-record format (§4).
+PyYAML>=6.0,<7
+
+# Schema validation for registry, extraction, configuration, and tax records.
+jsonschema>=4.26,<5
+
+# The ledger format. DATA_ARCHITECTURE.md §9.1 specifies Beancount version 3.
+# Pinned to the 3.2 line: 3.2.2 is the first release with cp314 wheels, and
+# the 3.x CLI entry point is `bean-check`.
+beancount>=3.2.2,<4
