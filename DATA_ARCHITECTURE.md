@@ -181,7 +181,15 @@ The registry is the authoritative catalog of every raw file the system has ever 
 
 ### 6.2 Registration
 
-New files are placed in `data/inbox/`. **Registration** is the act that brings a file into the system. It computes the file's SHA-256 hash; if the hash is already registered, the file is a duplicate and is discarded with no new record. Otherwise registration assigns a document identifier, moves the file into `raw/` under its canonical name, and writes a registry record. A file is never referenced by any other tier until it is registered.
+New files are placed in `data/inbox/`. **Registration** is the act that brings a file into the system, and it happens in two phases because the information needed to *name* a file is not the information needed to *identify* one.
+
+**Phase one — identification.** Registration computes the file's SHA-256 hash; if the hash is already registered, the file is a duplicate and no new record is written. Otherwise it assigns a document identifier and moves the file into a flat staging directory under `raw/`, named only after that identifier. The registry record is written immediately, with everything derivable from the file itself filled in and every judgment field — document type, institution, accounts, owner, how it was retrieved, what it is — left as an explicit marker. A file is never referenced by any other tier until it is registered.
+
+**Phase two — finalization.** Once a human or agent has supplied the judgment fields, finalization computes the canonical name (§6.5), moves the file to it, updates the record's `path`, and appends the move to `history`. Finalization refuses to run on a record with unfilled markers, so a document cannot reach the tier above it while its identity is still guesswork.
+
+The split exists because the canonical path is made of decisions — which institution, which account, what kind of document — and a hash answers none of them. Naming a file from fields nobody has filled in would bury a gap inside a filename that looks authoritative. Splitting registration also means the first phase is safe to run unattended over a large inbox: it preserves and describes nothing falsely, and it makes every open question visible as a count.
+
+Nothing in either phase overwrites or deletes. A duplicate is reported and left where it is, because discarding a file the household put in the inbox is not the tool's decision to make.
 
 ### 6.3 Document identifiers
 
@@ -217,7 +225,7 @@ After registration only `status`, `supersedes`, `description`, `path`, and `hist
 
 ### 6.5 Raw file naming
 
-Within `raw/`, files are stored at `<institution>/<account-slug>/<YYYY>/<YYYY-MM-DD>_<doc-type>[_<qualifier>]_<doc-id>.<ext>`. Documents not tied to a single account use a descriptive slug such as `household` or `irs` in place of the account slug. The canonical name is a convenience for humans browsing backups; the registry's `path` field is what the system relies on.
+Within `raw/`, finalized files are stored at `<institution>/<account-slug>/<YYYY>/<YYYY-MM-DD>_<doc-type>[_<qualifier>]_<doc-id>.<ext>`. Documents not tied to a single account use a descriptive slug such as `household` or `irs` in place of the account slug. Until a record is finalized (§6.2) its file sits at `raw/_inbox/<doc-id>.<ext>`, which is why the staging directory is inside `raw/` and shares its exclusion from version control. The canonical name is a convenience for humans browsing backups; the registry's `path` field is what the system relies on.
 
 ---
 
@@ -583,3 +591,11 @@ The reason is that the ledger's job is to record what happened, and the characte
 What is preserved: acquisition dates on lots, dated balance assertions on every account, and `owner` on accounts and transactions. The two-person household remains, because tax documents, payroll routing, and per-person attributes such as HSA limits are individual — that is identity, not marital status.
 
 What a household that needs tracing would have to restore: §9.9's classification and its §11 configuration fields, the marriage-date assertion in §9.7, the lot label in §9.8, and an allocation method for the §12 table. The dated facts are in the ledger either way, so the restoration is additive and does not require re-ingesting anything, provided the raw statements that bracket the date were kept.
+
+### 2026-10-15 — registration split into two phases
+
+§6.2 described registration as a single act that moved a file into `raw/` "under its canonical name" while also requiring a complete record including description, institution, and accounts. Those cannot both happen at once: the canonical path is built from judgment, and a hash supplies none of it.
+
+Rewritten as identification followed by finalization. Phase one moves the file to `raw/_inbox/<doc-id>.<ext>` — a name derived only from content — and writes a record whose judgment fields are explicit markers. Phase two, which refuses to run while any marker remains, computes the §6.5 name, moves the file, and logs the move in `history` under the allowance §6.4 already grants to `path`. §6.5 now names the staging location.
+
+The practical reason is the same one behind every other "gaps are explicit" rule in this document: an unattended pass over a few hundred downloaded statements should be safe, and it is only safe if the files it cannot yet classify stay visibly unclassified rather than being filed under a confident-looking guess.

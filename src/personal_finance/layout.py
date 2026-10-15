@@ -161,10 +161,15 @@ INBOX_README = """\
 
 Drop zone for new documents. Nothing here is registered, trusted, or backed up.
 
-Registration (`scripts/pf register`) computes each file's SHA-256, discards
-duplicates, moves the file into `raw/` under its canonical name, and writes a
-registry record with the judgment fields left as `<UNKNOWN: ...>` markers for a
-human or agent to fill in.
+Registration (`scripts/pf register`) computes each file's SHA-256, leaves
+duplicates in place and reports them, moves the file to `raw/_inbox/` under a
+name derived from its content hash, and writes a registry record whose judgment
+fields — doc-type, institution, accounts, owner, retrieval, description — are
+explicit `<UNKNOWN: ...>` markers. Fill those in, then run
+`scripts/pf register --finalize` to move the file to its canonical path (§6.5).
+
+`README.md` and `notes.md` in this directory are treated as instructions, not
+documents, and are skipped by registration.
 
 Files here are personal data. Do not commit them anywhere, and do not copy their
 contents into chat output, notes, or the public repository.

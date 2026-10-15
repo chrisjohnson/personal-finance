@@ -152,7 +152,11 @@ def validate_tree(roots: Roots, subset: str = "all") -> ValidationReport:
             report.errors.append(ValidationError(label, f"unreadable: {exc}"))
             continue
         if "<UNKNOWN" in text:
-            report.skipped.append(f"{label} (still has <UNKNOWN> markers)")
+            # A half-registered record fails its schema on every judgment field
+            # at once, which buries the one useful message: fill these in. It is
+            # reported as incomplete instead, and `pf check` still fails on it.
+            report.skipped.append(f"{label} (judgment fields unfilled)")
+            continue
         try:
             instance = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
         except (json.JSONDecodeError, yaml.YAMLError) as exc:

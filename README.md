@@ -16,10 +16,11 @@ The specification is complete, and the repository now carries the scaffold it
 describes: schemas, controlled vocabularies, the tooling package, tests, and a
 reusable setup skill.
 
-**No data has been ingested.** The ledger is an empty, valid skeleton; the
-document registry is empty; `pf register` and `pf extract` are interfaces, not
-implementations. Ingestion — registration, the Plaid extractors, the fixture
-corpus — is the next body of work and is deliberately not part of this scaffold.
+**No data has been ingested.** The ledger is an empty, valid skeleton and the
+document registry is empty. `pf register` is implemented — two-phase
+registration per §6.2 — but has never been run against real documents. The Plaid
+extractors (`pf extract`) and the synthetic fixture corpus are the next body of
+work.
 
 See [Setting up](#setting-up) to create the data layer for a household, and
 [Status](#status-1) below for the exact inventory.
@@ -155,7 +156,7 @@ personal-finance/                 this (public) repository
 │   ├── pf                        CLI wrapper: bootstrap, register, extract, check, status
 │   ├── setup-env.sh              create .venv and enable the git hooks
 │   └── leakcheck.py              stdlib-only guard against committing personal data
-├── src/personal_finance/         bootstrap, preflight, schemas, ledger generation, status
+├── src/personal_finance/         bootstrap, registration, preflight, schemas, ledger, status
 ├── schemas/                      JSON Schema for registry, extraction, config, tax records
 ├── reference/                    non-personal reference material
 │   ├── tax-concepts.yaml         cross-year map of tax concepts to form fields
@@ -209,9 +210,9 @@ What exists today:
 
 What does not exist yet:
 
-- **Ingestion.** `pf register` and `pf extract` are interfaces. No document has
-  ever been registered, and `data/raw/`, `data/documents/`, and
-  `data/extracted/` are empty by construction.
+- **Ingestion at scale.** `pf register` exists and is tested, but no real
+  document has been registered yet; `data/raw/`, `data/documents/`, and
+  `data/extracted/` are empty by construction. `pf extract` is an interface.
 - **The Plaid extractors** for transactions, investments, and liabilities, and
   the synthetic fixture corpus in `tests/fixtures/` that would exercise them.
 - **Categorization rules, transfer matching, clearing-account reconciliation,

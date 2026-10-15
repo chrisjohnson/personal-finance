@@ -1,13 +1,13 @@
-"""Registration and extraction: interfaces, not implementations.
+"""Shared identifiers and the extraction contract.
 
-`pf register` and `pf extract` are the two steps that turn an inbox file into a
-registry record and a registry record into T1. They are deliberately **not
-implemented in this change**: the bootstrap, the schemas, and the boundary
-checks had to exist first, and the extractors are their own body of work.
+Registration is implemented in `registry.py`; the helpers here are the parts
+both tiers need — the document identifier derivation (§6.3) and the record
+identity rules (§8) that an extractor must reproduce exactly or overlapping
+downloads will not deduplicate.
 
-What lives here is the contract they will implement, written as real types so
-that (a) the schema work in this change is checked against an actual consumer,
-and (b) whoever implements them is not free to invent a different shape.
+The `Extractor` ABC below is the contract the Plaid extractors implement. It
+lives here, apart from any one format, so that the rules it has to honor are
+stated once and are impossible to miss:
 
 The rules they must honor, restated from the specification so they are next to
 the code that enforces them:
@@ -131,15 +131,6 @@ class NotImplementedCommand:
         )
 
 
-def register_unimplemented() -> NotImplementedCommand:
-    return NotImplementedCommand(
-        "pf register",
-        "Registration computes each inbox file's SHA-256, discards duplicates,\n"
-        "moves the file into raw/ under its canonical name (§6.5), and writes a\n"
-        "registry record with judgment fields left as <UNKNOWN> markers.",
-    )
-
-
 def extract_unimplemented() -> NotImplementedCommand:
     return NotImplementedCommand(
         "pf extract",
@@ -148,9 +139,6 @@ def extract_unimplemented() -> NotImplementedCommand:
         "terms, then verifies it against the document's internal totals (§8).",
     )
 
-
-def build_registrar(roots: Roots) -> Registrar:
-    raise NotImplementedError("registration lands with the ingestion change")
 
 
 def build_extractors(roots: Roots) -> list[Extractor]:

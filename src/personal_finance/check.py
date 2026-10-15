@@ -87,10 +87,12 @@ def check_schemas(roots: Roots) -> Section:
     report = validate_tree(roots, "all")
     lines = [error.render() for error in report.errors]
     for skipped in report.skipped:
-        lines.append(f"skipped {skipped}")
+        lines.append(f"incomplete: {skipped}")
     if not lines:
         lines.append(f"{report.checked} file(s) validated, no errors")
-    return Section("schemas", report.ok, lines)
+    # An incomplete registration is a §13 failure, not a pass with a note: a
+    # document nobody has described yet cannot be relied on by anything upstream.
+    return Section("schemas", report.ok and not report.skipped, lines)
 
 
 def check_ledger(roots: Roots, *, regenerate: bool = True) -> Section:

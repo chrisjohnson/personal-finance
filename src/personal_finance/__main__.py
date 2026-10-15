@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from . import __version__
 from .paths import PathError, resolve_roots
@@ -53,6 +54,135 @@ def _add_root_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _cmd_register(args, roots) -> int:
+    """`pf register` — plan, execute, finalize, or validate."""
+    from . import registry
+
+    if args.validate:
+        return _register_validate(roots)
+
+    if args.finalize is not None:
+        return _register_finalize(roots, args.finalize, dry_run=args.dry_run)
+
+    if args.paths:
+        files = []
+        for raw in args.paths:
+            path = Path(raw)
+            if not path.is_absolute():
+                path = roots.inbox / raw
+            if not path.exists():
+                print(f"register: no such file: {raw}", file=sys.stderr)
+                return 2
+            files.append(
+                registry.InboxFile(
+                    path=path,
+                    sha256=registry.sha256_of(path),
+                    size=path.stat().st_size,
+                )
+            )
+    else:
+        files = registry.scan_inbox(roots)
+
+    if not files:
+        print("register: nothing in inbox/ to register")
+        return 0
+
+    plans = registry.plan_all(roots, files)
+    verb = "would register" if args.dry_run else "registering"
+    print(f"register: {verb} {len(plans)} file(s)")
+    for plan in plans:
+        print(plan.render(roots))
+
+    if args.dry_run:
+        print("\ndry run: nothing moved, no records written")
+        return 0
+
+    done = 0
+    for plan in plans:
+        try:
+            registry.execute(roots, plan)
+            done += 1
+        except registry.RegistrationError as exc:
+            print(f"register: FAILED — {exc}", file=sys.stderr)
+            return 1
+    print(
+        f"\n{done} registered. Records carry <UNKNOWN> judgment fields: fill them, "
+        "then run `pf register --finalize`."
+    )
+    return 0
+
+
+def _register_validate(roots) -> int:
+    from . import registry
+
+    records = list(registry.load_registry(roots).values())
+    incomplete = []
+    for record in records:
+        unfilled = registry.has_markers(record)
+        if unfilled:
+            incomplete.append((record.get("doc-id", "?"), unfilled))
+    raw_problems = registry.verify_raw(roots)
+
+    print(f"register --validate: {len(records)} record(s)")
+    for doc_id, fields in incomplete:
+        print(f"  incomplete {doc_id}: {', '.join(fields)}")
+    for problem in raw_problems:
+        print(f"  raw {problem}")
+    if not records:
+        print("  (nothing registered yet)")
+    if incomplete or raw_problems:
+        print(
+            f"\n{len(incomplete)} awaiting judgment, {len(raw_problems)} raw-file "
+            "problem(s). §13 treats both as failures."
+        )
+        return 1
+    print("  all records complete and every raw file present with a matching hash")
+    return 0
+
+
+def _register_finalize(roots, doc_ids: list[str], *, dry_run: bool = False) -> int:
+    from . import registry
+
+    records = list(registry.load_registry(roots).values())
+    if doc_ids:
+        wanted = set(doc_ids)
+        records = [r for r in records if r.get("doc-id") in wanted]
+        missing = wanted - {r.get("doc-id") for r in records}
+        for doc_id in sorted(missing):
+            print(f"register --finalize: no record for {doc_id}", file=sys.stderr)
+    if not records:
+        print("register --finalize: no records to process")
+        return 0
+
+    moved = skipped = blocked = 0
+    for record in records:
+        unfilled = registry.has_markers(record)
+        if unfilled:
+            print(
+                f"  = {record.get('doc-id')}: still needs {', '.join(unfilled)}"
+            )
+            blocked += 1
+            continue
+        try:
+            target = registry.finalize(roots, record, dry_run=dry_run)
+        except registry.RegistrationError as exc:
+            print(f"  ! {record.get('doc-id')}: {exc}")
+            skipped += 1
+            continue
+        if target is None:
+            print(f"  = {record.get('doc-id')}: already canonical")
+            skipped += 1
+            continue
+        if not dry_run:
+            registry.save_record(roots, record)
+        print(f"  + {record.get('doc-id')}: -> {record['path']}")
+        moved += 1
+
+    verb = "would move" if dry_run else "moved"
+    print(f"\n{verb} {moved}, already canonical {skipped}, blocked on judgment {blocked}")
+    return 1 if blocked else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pf",
@@ -72,10 +202,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     boot.add_argument("--show-checks", action="store_true", help="print every preflight check")
 
-    reg = sub.add_parser("register", help="bring inbox files into raw/ and the registry")
+    reg = sub.add_parser(
+        "register",
+        help="bring inbox files into raw/ and the registry (§6.2)",
+        description=(
+            "Registration is two phases. `pf register` moves each inbox file into "
+            "raw/_inbox/ under a content-derived name and writes a record whose "
+            "judgment fields are markers. A human or agent fills those in, then "
+            "`pf register --finalize` moves the file to its canonical path (§6.5) "
+            "and records the move in history. Nothing is ever overwritten or deleted."
+        ),
+    )
     _add_root_options(reg)
-    reg.add_argument("paths", nargs="*", help="files in inbox/ to register")
-    reg.add_argument("--dry-run", action="store_true")
+    reg.add_argument("paths", nargs="*", help="specific files in inbox/ (default: all)")
+    reg.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
+    reg.add_argument(
+        "--finalize",
+        nargs="*",
+        metavar="DOC_ID",
+        default=None,
+        help="move records to their canonical paths; no arguments means every "
+        "record whose judgment fields are complete",
+    )
+    reg.add_argument(
+        "--validate",
+        action="store_true",
+        help="report records with unfilled judgment fields and raw files that "
+        "are missing or do not match their hash",
+    )
 
     ext = sub.add_parser("extract", help="transcribe registered documents into T1")
     _add_root_options(ext)
@@ -123,8 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if report.aborted else 0
 
     if args.command == "register":
-        print(ingest.register_unimplemented().render())
-        return 66  # EX_65: the operation is defined but unavailable
+        return _cmd_register(args, roots)
 
     if args.command == "extract":
         print(ingest.extract_unimplemented().render())
