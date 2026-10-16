@@ -512,3 +512,51 @@ def test_audit_reports_a_broken_tier_as_a_finding(roots):
     report = audit.audit(roots, [])
     assert report.llm_tier.startswith("BROKEN")
     assert any(f.check == "semantic-tier-broken" for f in report.findings)
+
+
+# --- transaction arithmetic -----------------------------------------------------------
+
+
+def _txn(kind="purchase", amount="-525.00", quantity="10.5", price="50.00", fees="0"):
+    return {"doc_id": "d-1", "account": "acct", "record_id": "r-1", "kind": kind,
+            "date": "2024-10-02", "amount": Decimal(amount),
+            "quantity": Decimal(quantity) if quantity else None,
+            "price": Decimal(price) if price else None, "fees": Decimal(fees)}
+
+
+def test_a_consistent_trade_produces_nothing():
+    assert audit.audit_transactions([_txn()]) == []
+
+
+def test_a_column_mispairing_is_caught():
+    """The whole reason for the check: pairing a price with a quantity, or reading
+    a balance column as an amount, moves the figure by multiples."""
+    findings = audit.audit_transactions([_txn(amount="-5400.00")])
+    assert findings and findings[0].check == "trade-arithmetic"
+
+
+def test_rounding_in_both_factors_is_not_a_finding():
+    """The export rounds the price to the cent and derives the shares by division,
+    so their product cannot reproduce the amount exactly. A check that fires on
+    that is noise, and noise gets ignored along with the real signal."""
+    assert audit.audit_transactions(
+        [_txn(quantity="2.9210", price="184.89", amount="-540.02")]) == []
+
+
+def test_dividends_and_contributions_are_not_checked_against_quantity():
+    """There is no quantity-times-price relation for a dividend. Applying the check
+    anyway would manufacture findings out of ordinary rows."""
+    assert audit.audit_transactions(
+        [_txn(kind="income-dividend", amount="123.45", quantity="0", price="0")]) == []
+
+
+def test_fees_widen_the_tolerance():
+    assert audit.audit_transactions([_txn(amount="-530.00", fees="5.00")]) == []
+
+
+def test_quarantined_documents_are_excluded_from_transaction_checks():
+    extractions = [({"status": "quarantined", "institution": "x"},
+                    {"header": {"doc-id": "d-1"}, "records": [
+                        {"type": "transaction-row", "kind": "purchase", "date": "2024-01-01",
+                         "amount": "999.00", "quantity": "1", "price": "10.00"}]})]
+    assert audit._transactions(extractions) == []

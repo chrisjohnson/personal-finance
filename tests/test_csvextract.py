@@ -297,3 +297,38 @@ def test_an_unmappable_reference_is_reported_not_silently_dropped(tmp_path):
     records = [{"account-ref": "9999", "record-id": "r"}]
     assert _attach_slugs(None, {"institution": "x"}, records) == 1
     assert "account-slug" not in records[0]
+
+
+# --- sign convention -------------------------------------------------------------------
+
+
+def test_a_purchase_with_a_magnitude_amount_gets_a_signed_accounting_amount():
+    """Measured on the real corpus: 601 of 650 Vanguard `Buy` rows carry a POSITIVE
+    Amount. The column is a trade magnitude, not a cash flow. Booking those verbatim
+    would post every purchase as money arriving."""
+    record = {"amount": "525.00"}
+    csvextract.apply_sign_convention(record, "purchase")
+    assert record["amount-accounting"] == "-525.00"
+    assert record["sign-convention"] == "magnitude"
+    assert record["amount"] == "525.00", "the source's own value is preserved (§8)"
+
+
+def test_an_already_signed_purchase_is_left_alone():
+    record = {"amount": "-525.00"}
+    csvextract.apply_sign_convention(record, "purchase")
+    assert record["amount-accounting"] == "-525.00"
+    assert record["sign-convention"] == "signed"
+
+
+def test_a_sale_is_an_inflow():
+    record = {"amount": "1200.00"}
+    csvextract.apply_sign_convention(record, "sale")
+    assert record["amount-accounting"] == "1200.00"
+
+
+def test_an_ignored_kind_gets_no_accounting_amount():
+    """`Change in Market Value` is not a transaction; giving it a signed amount
+    would invite someone to book it."""
+    record = {"amount": "4300.48"}
+    csvextract.apply_sign_convention(record, "ignore")
+    assert "amount-accounting" not in record

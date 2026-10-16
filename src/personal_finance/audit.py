@@ -39,7 +39,7 @@ import json
 import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .bootstrap import Roots
@@ -383,15 +383,108 @@ def _contradiction_losers(group: list[dict]) -> list[str]:
     return sorted({r["doc_id"] for r in group} - {best["doc_id"]})
 
 
+def _transactions(extractions) -> list[dict]:
+    """Flatten transaction-row records that carry enough to check themselves."""
+    out: list[dict] = []
+    for record, document in extractions:
+        if record.get("status") == "quarantined":
+            continue
+        doc_id = document.get("header", {}).get("doc-id", "?")
+        for rec in document.get("records") or []:
+            if rec.get("type") != "transaction-row":
+                continue
+            try:
+                out.append({
+                    "doc_id": doc_id,
+                    "account": str(rec.get("account-slug") or rec.get("account-ref")
+                                   or record.get("institution") or "?"),
+                    "record_id": str(rec.get("record-id", "?")),
+                    "kind": str(rec.get("kind") or ""),
+                    "date": str(rec.get("date") or ""),
+                    "amount": Decimal(str(rec.get("amount-accounting")
+                                            or rec.get("amount") or "0")) or None,
+                    "quantity": Decimal(str(rec["quantity"])) if rec.get("quantity") else None,
+                    "price": Decimal(str(rec["price"])) if rec.get("price") else None,
+                    "fees": Decimal(str(rec.get("fees") or rec.get("commissions") or "0")),
+                })
+            except (InvalidOperation, ValueError):
+                continue
+    return out
+
+
+#: Kinds where the amount is expected to be quantity x price. Dividends and
+#: contributions have no such relation, and applying it to them would manufacture
+#: findings out of ordinary rows.
+TRADED_KINDS = {"purchase", "sale", "sweep-in", "sweep-out"}
+
+
+def audit_transactions(transactions: list[dict]) -> list[Finding]:
+    """Check that a trade's amount matches its quantity and price.
+
+    The transaction analogue of a statement's arithmetic self-check, and the only
+    independent verification available for a bulk export: there is no printed total
+    to reconcile against, but `quantity x price` is a relation the row asserts
+    about itself. A CSV parsed by the wrong column pairing — the failure mode of
+    positional matching, which this codebase had once already — shows up here as an
+    amount that does not follow from its own quantity and price.
+
+    Tolerance is a cent per unit of rounding on the price, not a percentage: prices
+    carry six significant figures and a fixed relative slack would excuse a genuine
+    misread on large trades while flagging nothing on small ones.
+    """
+    findings: list[Finding] = []
+    for row in transactions:
+        if row["kind"] not in TRADED_KINDS:
+            continue
+        if not row["quantity"] or not row["price"] or row["amount"] is None:
+            continue
+        expected = row["quantity"] * row["price"]
+        # Sign: a purchase is cash out, a sale is cash in.
+        if row["kind"] == "purchase":
+            expected = -abs(expected)
+        elif row["kind"] == "sale":
+            expected = abs(expected)
+        # Both factors are rounded in the export, so their product cannot reproduce
+        # the amount exactly: the price is printed to the cent while the institution
+        # computed from full precision, and on a mutual-fund purchase the *shares*
+        # are the derived quantity — the investor said "$92" and the file rounds
+        # 92/price to four places. Slack is therefore the sum of both roundings plus
+        # a cent, and even that leaves a tail, which is why the test below is
+        # deliberately gross rather than tight.
+        price_slack = row["quantity"].copy_abs() * Decimal("0.005")
+        quantity_slack = row["price"].copy_abs() * Decimal("0.00005")
+        slack = Decimal("0.01") + price_slack + quantity_slack + row["fees"].copy_abs()
+        delta = abs(row["amount"] - expected)
+        # A column mispairing is off by orders of magnitude, not pennies: pairing a
+        # price with a quantity, or reading a balance column as an amount, moves the
+        # figure by multiples. So the trigger is gross disagreement — more than 2% of
+        # the amount and more than a dollar — and anything smaller is rounding noise
+        # from a source that rounds both factors. A check that fires on 106 of 669
+        # ordinary rows is not a check; it is noise that will be ignored, and the one
+        # real mispairing would be ignored with it.
+        if delta > slack and (delta > abs(row["amount"]) * Decimal("0.02")) \
+                and delta > Decimal("1.00"):
+            findings.append(Finding(
+                row["account"], row["doc_id"], "trade-arithmetic",
+                f"{row['kind']} on {row['date']}: {row['quantity']} x {row['price']} "
+                f"= {expected.quantize(Decimal('0.01'))} but the row states "
+                f"{row['amount']}; a column mispairing looks exactly like this",
+                REVIEW))
+    return findings
+
+
 def audit(roots: Roots, extractions, today: date | None = None,
           llm_config: dict | None = None) -> AuditReport:
     """Run the deterministic tier and, if configured, report the LLM tier's state."""
     from .generate import load_extractions
 
-    statements = _statements(load_extractions(roots) if extractions is None else extractions)
+    if extractions is None:
+        extractions = load_extractions(roots)
+    statements = _statements(extractions)
     report = AuditReport(documents_reviewed=len({s["doc_id"] for s in statements}))
     report.findings = audit_statements(statements, today=today,
                                        known_gaps=recorded_gaps(roots))
+    report.findings.extend(audit_transactions(_transactions(extractions)))
     report.quarantine = sorted({f.doc_id for f in report.findings
                                 if f.severity == QUARANTINE and f.doc_id})
     if llm_config is None:

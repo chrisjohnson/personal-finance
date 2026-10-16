@@ -188,6 +188,43 @@ def normalize_description(text: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+#: Kinds whose cash effect is an outflow, so the ledger needs a negative amount.
+#: Measured, not assumed: 601 of 650 real Vanguard `Buy` rows carry a **positive**
+#: Amount — the column is a trade magnitude, not a signed cash flow. Booking those
+#: verbatim would post every purchase as money arriving, which is a wrong ledger on
+#: the largest class of rows in the corpus. The 49 negative rows are why the rule is
+#: "make the sign correct" rather than "negate the column": either way the result is
+#: right, and the second one breaks the rows that already arrived signed.
+OUTFLOW_KINDS = {"purchase", "expense", "withdrawal", "tax", "sweep-out"}
+INFLOW_KINDS = {"sale", "income-dividend", "income-capital-gain", "contribution",
+                "income-interest", "distribution", "sweep-in"}
+
+
+def apply_sign_convention(record: dict, kind: str) -> None:
+    """Record the ledger-facing amount alongside the source's own, per §8.
+
+    `amount` stays exactly what the file printed. `amount-accounting` is the same
+    magnitude with the sign the ledger requires. Normalizing in place would destroy
+    the record of what the source said, and the source's convention is itself a fact
+    worth keeping: it is the thing that changed between exports without warning.
+    """
+    raw = record.get("amount")
+    if raw is None:
+        return
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        return
+    if kind in OUTFLOW_KINDS:
+        signed = -abs(value)
+    elif kind in INFLOW_KINDS:
+        signed = abs(value)
+    else:
+        return
+    record["amount-accounting"] = str(signed)
+    record["sign-convention"] = "signed" if value == signed else "magnitude"
+
+
 @functools.lru_cache(maxsize=1)
 def _kind_table() -> dict[str, dict]:
     """The public taxonomy of what each institution's type string means."""
@@ -316,6 +353,7 @@ class VanguardTransactions(CsvFormat):
             kind, why = classify_kind(row.get(c_type or ""))
             if kind:
                 record["kind"] = kind
+                apply_sign_convention(record, kind)
             else:
                 record["unbookable-reason"] = why
             records.append(record)
@@ -439,6 +477,7 @@ class FidelityTransactions(CsvFormat):
             kind, why = classify_kind(row.get(c_action or ""))
             if kind:
                 record["kind"] = kind
+                apply_sign_convention(record, kind)
             else:
                 record["unbookable-reason"] = why
             records.append(record)
