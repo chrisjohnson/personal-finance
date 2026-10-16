@@ -382,20 +382,29 @@ class FidelityInvestmentReport(StatementFormat):
         "Change in Investment Value": "change",
         "Ending Account Value": "end",
     }
+    #: Recognized so the row is not mistaken for an unknown label, but *not*
+    #: added: on the annual report "Transaction Costs, Fees & Charges" is a
+    #: sub-detail of the activity already captured elsewhere, and treating it as
+    #: an additive term double-counts it. The arithmetic gate is what proved
+    #: this — with fees included the page came out 4.99 clear of its own printed
+    #: ending value; without them it is exact. A check that fails is telling you
+    #: something, and here it was telling me my model was wrong, not the file.
+    EXTRA_ROWS = {"Transaction Costs, Fees & Charges": "fees_detail"}
+    FLOW_KEYS = ("add", "sub", "change")
     ROW_RE = re.compile(
-        # `\s*\*{0,2}` because the footnote marker is attached to two labels
-        # ("Additions*" style) and set apart by a space on a third
-        # ("Change in Investment Value * 14.23"). Written from one example this
-        # is wrong, and wrong quietly: the missing category makes the page fail
-        # its own arithmetic, so the document is refused rather than misread —
-        # the safe direction, but it cost 18 documents until it was noticed.
-        # The trailing `|-` is dash-for-zero: an account holding nothing prints
-        # `Beginning Account Value - -` rather than `$0.00`, and treating the
-        # dash as unreadable would refuse every statement of an empty account —
-        # which is precisely the account a household most needs a zero assertion
-        # for, because that is when a bad balance matters most. The number
-        # alternative comes first so a negative value cannot match as a bare dash.
-        r"^(" + "|".join(re.escape(k) for k in ROWS) + r")\s*\*{0,2}\s+"
+        r"^(" + "|".join(re.escape(k) for k in list(ROWS) + list(EXTRA_ROWS)) + r")"
+        # Year-end reports suffix the label: "Beginning Account Value as of
+        # Jan 1, 2019". Skipping the qualifier rather than matching it keeps one
+        # pattern covering both the monthly and annual shapes.
+        r"(?: as of [A-Z][a-z]{2} \d{1,2},? \d{4})?"
+        # The footnote marker is attached on some labels and set apart by a space
+        # on others ("Change in Investment Value * 14.23"), and an empty account
+        # prints a dash rather than $0.00. Both were learned the hard way: written
+        # from one example the pattern is wrong quietly, dropping a category so
+        # the page fails its own arithmetic and the document is refused. Safe
+        # direction, but it cost 18 documents before it was noticed. The number
+        # alternative comes first so a negative cannot match as a bare dash.
+        r"\s*\*{0,2}\s+"
         r"\(?\$?(-?[\d,]+\.\d{2}|-)\)?")
 
     def identify(self, rows_by_page):
@@ -441,7 +450,9 @@ class FidelityInvestmentReport(StatementFormat):
             for row in rows:
                 m = self.ROW_RE.match(row.text.strip())
                 if m:
-                    key = self.ROWS[m.group(1)]
+                    key = self.ROWS.get(m.group(1)) or self.EXTRA_ROWS.get(m.group(1))
+                    if key is None:
+                        continue
                     if m.group(2) == "-":
                         dash_zero.add(key)
                         values.setdefault(key, Decimal("0.00"))
@@ -449,15 +460,32 @@ class FidelityInvestmentReport(StatementFormat):
                         values.setdefault(key, _parse_money(m.group(2)))
             if "begin" not in values or "end" not in values:
                 continue
-            implied = values["begin"] + sum(
-                (values[k] for k in ("add", "sub", "change") if k in values), Decimal("0"))
+            flow_keys = [k for k in self.FLOW_KEYS if k in values]
+            implied = values["begin"] + sum((values[k] for k in flow_keys), Decimal("0"))
             if implied != values["end"]:
-                raise StatementUnparsable(
-                    f"account {ref or '?'}: the page does not add up — beginning "
-                    f"{values['begin']} plus stated activity gives {implied}, but the "
-                    f"document prints {values['end']}. A column shift produces exactly "
-                    "this failure."
-                )
+                # Each printed figure is rounded to cents independently, so the
+                # sum of N of them can differ from the printed total by up to
+                # half a cent each. The annual report shows exactly this: its
+                # components sum one cent clear of its own printed ending value.
+                #
+                # The tolerance is therefore derived from the number of rounded
+                # terms, not picked to make a test pass, and a match that needed
+                # it is recorded as such — "verified within rounding" is a
+                # different claim from "verified", and collapsing them would hide
+                # how much slack the check is actually allowing.
+                slack = Decimal("0.005") * (len(flow_keys) + 1)
+                if abs(implied - values["end"]) > slack:
+                    raise StatementUnparsable(
+                        f"account {ref or '?'}: the page does not add up — beginning "
+                        f"{values['begin']} plus stated activity gives {implied}, but "
+                        f"the document prints {values['end']} (more than the "
+                        f"{slack} that {len(flow_keys) + 1} independently rounded "
+                        "figures can account for). A column shift produces exactly "
+                        "this failure."
+                    )
+                rounding = "verified within rounding"
+            else:
+                rounding = "verified"
             notes: list[str] = []
             if dash_zero:
                 notes.append(
@@ -468,7 +496,7 @@ class FidelityInvestmentReport(StatementFormat):
                 format_name=self.name,
                 warnings=notes,
                 opening_total=values["begin"], opening_as_of=period_end,
-                account_ref=ref, arithmetic="verified",
+                account_ref=ref, arithmetic=rounding,
             ))
         if not out:
             raise StatementUnparsable("recognized the report but found no account summary page")

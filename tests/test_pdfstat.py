@@ -396,3 +396,51 @@ def test_fidelity_and_vanguard_formats_do_not_claim_the_same_document(tmp_path):
     f.write_bytes(fidelity_pdf([fidelity_account_page()]))
     assert pdfstat.extract(v).format_name == "vanguard-workplace-plan"
     assert pdfstat.extract_summaries(f)[0].format_name == "fidelity-investment-report"
+
+
+# --- year-end reports and rounding ---------------------------------------------------
+
+
+def test_year_end_labels_with_a_date_suffix_parse(tmp_path):
+    """The annual report writes `Beginning Account Value as of Jan 1, 2019`
+    where the monthly one writes the bare label. One pattern must cover both."""
+    path = tmp_path / "yearend.pdf"
+    path.write_bytes(fidelity_pdf([[
+        (40, 100, "INVESTMENT REPORT"),
+        (40, 110, "January 1, 2023 - December 31, 2023"),
+        (40, 130, "Account Summary"),
+        (300, 122, "Account # Z04-123456"),
+        (40, 170, "Beginning Account Value as of Jan 1, 2019 -"),
+        (40, 190, "Subtractions -1,466.50"),
+        (40, 210, "Transaction Costs, Fees & Charges -4.99"),
+        (40, 230, "Change in Investment Value * 1,466.57"),
+        (40, 250, "Ending Account Value as of Dec 31, 2019 ** $0.07"),
+    ]]))
+    summaries = pdfstat.extract_summaries(path)
+    assert summaries[0].account_total == Decimal("0.07")
+    assert summaries[0].opening_total == Decimal("0.00")
+
+
+def test_a_one_cent_rounding_gap_is_accepted_and_labelled(tmp_path):
+    """Each printed figure is rounded to cents independently, so their sum can
+    land a cent clear of the printed total. The annual report does exactly this.
+    The tolerance is derived from the number of rounded terms, and a match that
+    needed it says so — 'verified within rounding' is a different claim from
+    'verified', and collapsing them would hide how much slack is being allowed."""
+    path = tmp_path / "round.pdf"
+    path.write_bytes(fidelity_pdf([fidelity_account_page(
+        begin="1,000.00", add="250.00", sub="-100.00", change="14.23",
+        end="1,164.24",  # one cent above the exact sum of 1,164.23
+    )]))
+    assert pdfstat.extract_summaries(path)[0].arithmetic == "verified within rounding"
+
+
+def test_a_real_discrepancy_is_still_refused(tmp_path):
+    """Without this test the previous one only proves the check got weaker."""
+    path = tmp_path / "far.pdf"
+    path.write_bytes(fidelity_pdf([fidelity_account_page(
+        begin="1,000.00", add="250.00", sub="-100.00", change="14.23",
+        end="1,164.99",  # 76 cents clear — no rounding story covers that
+    )]))
+    with pytest.raises(StatementUnparsable, match="more than the"):
+        pdfstat.extract_summaries(path)
