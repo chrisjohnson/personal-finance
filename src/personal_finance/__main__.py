@@ -505,7 +505,11 @@ def _audit_llm_client(roots):
     from . import audit as audit_module
     from .llmclient import LLMClient
 
-    config = audit_module.load_llm_config(roots)
+    try:
+        config = audit_module.load_llm_config(roots)
+    except RuntimeError as exc:
+        print(f"audit: {exc}", file=sys.stderr)
+        return None
     if config is None:
         return None
     return LLMClient(config)
@@ -530,10 +534,13 @@ def _cmd_audit(args, roots) -> int:
             if args.llm is True:
                 print("audit: no LLM is configured in config/audit.yaml; the "
                       "semantic tier did not run", file=sys.stderr)
-            report.llm_tier = (
-                "requested but not configured — semantic checks did not run"
-                if args.llm is True
-                else "not configured — semantic checks did not run")
+            # Do not overwrite a BROKEN status: the config was unreadable, which is
+            # a different and more urgent fact than "nobody configured this".
+            if not report.llm_tier.startswith("BROKEN"):
+                report.llm_tier = (
+                    "requested but not configured — semantic checks did not run"
+                    if args.llm is True
+                    else "not configured — semantic checks did not run")
         else:
             config = audit_module.load_llm_config(roots) or {}
             extra = audit_module.sampled_verification(

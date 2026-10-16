@@ -108,23 +108,34 @@ def _slug_for_ref(roots: Roots, ref: str | None, institution: str | None) -> str
     return matches[0] if len(matches) == 1 else None
 
 
-def _configured_institutions(roots: Roots) -> list[str]:
+def _config_accounts(roots: Roots) -> tuple[list[dict], str | None]:
+    """(accounts, problem). A missing config is normal; an unreadable one is not.
+
+    Collapsing the two into `[]` was the bug: a YAML syntax error in
+    `accounts.yaml` made every institution and owner lookup return empty, triage
+    filled nothing, and the stage still exited 0. A broken configuration file is
+    the single most likely way a cron run stops doing useful work while reporting
+    success, so it has to be indistinguishable from a crash — which means it has
+    to be distinguishable from "nothing configured yet".
+    """
     from .config import load as load_config
 
+    if not (roots.config / "accounts.yaml").exists():
+        return [], None
     try:
-        return sorted({str(a.get("institution")) for a in load_config(roots).accounts
-                       if a.get("institution")})
-    except Exception:
-        return []
+        return list(load_config(roots).accounts or []), None
+    except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+        return [], f"{type(exc).__name__}: {exc}"
+
+
+def _configured_institutions(roots: Roots) -> list[str]:
+    accounts, _ = _config_accounts(roots)
+    return sorted({str(a.get("institution")) for a in accounts if a.get("institution")})
 
 
 def _configured_owners(roots: Roots) -> list[str]:
-    from .config import load as load_config
-
-    try:
-        return sorted({str(a.get("owner")) for a in load_config(roots).accounts if a.get("owner")})
-    except Exception:
-        return []
+    accounts, _ = _config_accounts(roots)
+    return sorted({str(a.get("owner")) for a in accounts if a.get("owner")})
 
 
 def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
@@ -336,6 +347,13 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
     from .registry import finalize, save_record as _save
 
     results: list[TriageResult] = []
+    _accounts, config_problem = _config_accounts(roots)
+    if config_problem:
+        # One loud note rather than one per record: the cause is a single file.
+        results.append(TriageResult(
+            doc_id="config", still_marked=["accounts.yaml"],
+            notes=[f"CONFIG UNREADABLE — {config_problem}; no account, institution "
+                   "or owner could be derived for any record"]))
     for record in sorted(load_registry(roots).values(), key=lambda r: r.get("doc-id", "")):
         if doc_ids and record.get("doc-id") not in doc_ids:
             continue

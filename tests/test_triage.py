@@ -229,3 +229,27 @@ def build_unparsable_pdf():
     from pdfbuild import build_pdf
 
     return build_pdf([(40, 100, "nothing recognizable")])
+
+
+def test_a_malformed_accounts_config_is_loud_not_silent(staged):
+    """The most likely way a cron run stops doing useful work while reporting
+    success: `accounts.yaml` gains a syntax error, every lookup returns empty,
+    nothing is attributed, and the stage still exits 0.
+
+    A missing config is normal. An unreadable one is a breakage, and the two must
+    not look alike."""
+    (staged.config / "accounts.yaml").write_text(
+        "version: 1\naccounts: [unclosed\n", encoding="utf-8")
+    _stage(staged, vanguard_bytes())
+    results = triage.triage(staged)
+    config_results = [r for r in results if r.doc_id == "config"]
+    assert config_results, "a broken config must surface as its own result"
+    assert any("CONFIG UNREADABLE" in n for n in config_results[0].notes)
+    assert config_results[0].still_marked == ["accounts.yaml"]
+
+
+def test_a_missing_accounts_config_is_not_reported_as_broken(staged):
+    (staged.config / "accounts.yaml").unlink()
+    _stage(staged, vanguard_bytes())
+    results = triage.triage(staged)
+    assert not any("CONFIG UNREADABLE" in n for r in results for n in r.notes)

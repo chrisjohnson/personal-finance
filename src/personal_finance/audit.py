@@ -322,9 +322,22 @@ def load_llm_config(roots: Roots) -> dict | None:
         return None
     import yaml
 
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # Same reasoning as triage's config handling: a file that exists but
+        # cannot be parsed is not "not configured". Reporting it as absent would
+        # let a stray tab disable the semantic tier while the run still printed
+        # "not configured", which reads like a choice rather than a breakage.
+        raise RuntimeError(f"config/audit.yaml is unreadable: {exc}") from exc
     llm = data.get("llm") or {}
     if not llm.get("model"):
+        # A file with no `llm:` section, or a key misspelled as `lm:`, lands here.
+        # Distinguish the two: silence about a typo is how a tier goes missing.
+        if "llm" not in data:
+            raise RuntimeError(
+                "config/audit.yaml exists but has no `llm:` section — the semantic "
+                "tier will not run. Add `llm: {model: ...}` or delete the file.")
         return None
     return {
         "model": llm["model"],
@@ -378,7 +391,18 @@ def audit(roots: Roots, extractions, today: date | None = None,
     report.quarantine = sorted({f.doc_id for f in report.findings
                                 if f.severity == QUARANTINE and f.doc_id})
     if llm_config is None:
-        llm_config = load_llm_config(roots)
+        try:
+            llm_config = load_llm_config(roots)
+        except RuntimeError as exc:
+            # A config file that exists but cannot be read is reported as a broken
+            # tier, not as an unconfigured one. "not configured" would let a stray
+            # tab in audit.yaml look like a deliberate choice, and the whole value
+            # of this tier is that its absence is always visible.
+            report.llm_tier = f"BROKEN — {exc}"
+            report.findings.append(Finding(
+                "*", "", "semantic-tier-broken",
+                str(exc), REVIEW))
+            return report
     report.llm_tier = (
         f"configured ({llm_config['model']}, sampling "
         f"{llm_config['sample_fraction']:.0%})" if llm_config

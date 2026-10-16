@@ -474,3 +474,41 @@ def test_a_quarantined_contradiction_names_what_was_held_out():
     findings = [f for f in audit.audit_statements(rows) if f.check == "contradiction"]
     assert len(findings) == 2
     assert all("held out" in f.detail for f in findings)
+
+
+# --- configuration that is broken, not merely absent ----------------------------------
+
+
+def _write_audit_config(roots, text):
+    roots.config.mkdir(parents=True, exist_ok=True)
+    (roots.config / "audit.yaml").write_text(text, encoding="utf-8")
+
+
+def test_a_malformed_audit_config_is_broken_not_absent(roots):
+    """"not configured" and "the configuration file cannot be read" are different
+    facts, and collapsing them lets a stray tab disable the semantic tier while the
+    run still prints something that reads like a deliberate choice."""
+    _write_audit_config(roots, "version: 1\nllm: [broken\n")
+    with pytest.raises(RuntimeError, match="unreadable"):
+        audit.load_llm_config(roots)
+
+
+def test_a_typo_in_the_llm_key_is_reported_as_broken(roots):
+    """`lm:` instead of `llm:` parses fine and means nothing. Silence here would
+    mean a tier went missing and nobody could tell."""
+    _write_audit_config(roots, "version: 1\nlm:\n  model: x\n")
+    with pytest.raises(RuntimeError, match="no `llm:` section"):
+        audit.load_llm_config(roots)
+
+
+def test_an_absent_audit_config_is_simply_not_configured(roots):
+    assert audit.load_llm_config(roots) is None
+
+
+def test_audit_reports_a_broken_tier_as_a_finding(roots):
+    """The breakage has to reach the findings list, not just a status string, or it
+    is invisible in `review-queue.json` — the artifact a person actually reads."""
+    _write_audit_config(roots, "version: 1\nllm: [broken\n")
+    report = audit.audit(roots, [])
+    assert report.llm_tier.startswith("BROKEN")
+    assert any(f.check == "semantic-tier-broken" for f in report.findings)
