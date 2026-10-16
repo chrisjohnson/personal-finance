@@ -14,6 +14,7 @@ import os
 import pytest
 
 from personal_finance.atomicio import atomic_write_text
+from personal_finance.bootstrap import run as bootstrap_run
 
 
 def test_content_is_written(tmp_path):
@@ -89,3 +90,46 @@ def test_repeated_writes_do_not_accumulate_files(tmp_path):
         atomic_write_text(path, f"i: {i}\n")
     assert list(tmp_path.iterdir()) == [path]
     assert path.read_text() == "i: 19\n"
+
+
+def test_a_run_killed_mid_generation_leaves_no_partial_file(tmp_path, monkeypatch):
+    """The property the atomic writes exist for.
+
+    Generation writes several files in sequence. A kill partway through must leave
+    every file either at its previous complete content or at its new complete
+    content — never a truncated include that makes the whole ledger unparseable
+    until the next run happens to rewrite the same path.
+    """
+    from personal_finance import atomicio
+
+    target = tmp_path / "generated"
+    names = [f"balances/{i}.beancount" for i in range(6)]
+    for name in names:
+        atomic_write_text(target / name, f"OLD {name}\n" + ("x" * 2000) + "\n")
+    before = {target / n: (target / n).read_text() for n in names}
+
+    calls = {"n": 0}
+    real = atomicio.os.replace
+
+    def flaky(src, dst, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] > 2:          # die on the third file
+            raise KeyboardInterrupt("killed mid-run")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(atomicio.os, "replace", flaky)
+    with pytest.raises(KeyboardInterrupt):
+        for name in names:
+            atomic_write_text(target / name, f"NEW {name}\n")
+
+    after = {target / n: (target / n).read_text() for n in names}
+    assert set(after) == set(before)
+    for path, content in after.items():
+        # Each file is exactly one complete version — the old one, or the new one.
+        assert content in (before[path], f"NEW {path.relative_to(target)}\n"), \
+            f"{path.name} holds a partial mixture"
+    # Two renames completed, the third was attempted and died — so the batch is
+    # genuinely half-done, which is the state under test.
+    assert calls["n"] == 3, calls["n"]
+    assert not list(target.rglob("*.tmp")) and not [p for p in target.rglob(".*")
+                                                    if p.name.endswith(".tmp")]

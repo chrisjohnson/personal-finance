@@ -32,6 +32,11 @@ def atomic_write_text(path: Path, text: str) -> None:
         handle.flush()
         os.fsync(handle.fileno())
         handle.close()
+        # Inside the try on purpose. A failure here — a full filesystem, an EACCES,
+        # a signal landing on this instruction — leaves the temp file behind if the
+        # rename is outside the guard, and a leftover per failed run is a slow leak
+        # in a directory that is itself scanned for registry records and includes.
+        os.replace(handle.name, path)
     except BaseException:
         handle.close()
         try:
@@ -39,4 +44,3 @@ def atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
-    os.replace(handle.name, path)
