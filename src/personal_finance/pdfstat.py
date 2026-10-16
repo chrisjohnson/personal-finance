@@ -94,6 +94,11 @@ class StatementSummary:
     #: total is only detectable against the *next* statement.
     opening_total: Decimal | None = None
     opening_as_of: str | None = None
+    #: Whether this document's own arithmetic was checkable, and the outcome.
+    #: "absent" means the layout carries no activity block — a property of the
+    #: document, not a failure, and recorded so a drift monitor can see the
+    #: proportion of corpus that is actually self-verifying.
+    arithmetic: str = "absent"
 
     def as_record(self, doc_id: str, account_slug: str | None) -> dict:
         """A T1 `statement-summary` record (§8).
@@ -180,7 +185,31 @@ class VanguardWorkplacePlan(StatementFormat):
 
     #: A row that states the balance at the start of the period. Present in the
     #: layout used from mid-2023; absent from the earlier one.
-    OPENING = re.compile(r"Value on ([A-Z][a-z]+ \d{1,2},? \d{4})\s+\$([\d,]+\.\d{2})")
+    OPENING = re.compile(r"Value on ([A-Z][a-z]+ \d{1,2},? \d{4})\s+\$?(-?[\d,]+\.\d{2})")
+
+    #: The activity block's line items, grouped by what they *mean* rather than
+    #: by how they are spelled. Measured across the corpus, not inferred: three
+    #: categories, each supplied by exactly one label per document, and the
+    #: labels changed between 2020 and 2021 — `Purchases and withdrawals` and
+    #: `Market appreciation/depreciation` became `Deposits and withdrawals` and
+    #: `Change in value`. `Dividends, interest, and capital gains` never changed.
+    #:
+    #: Keying on category rather than spelling is what lets one gate cover both
+    #: eras. A document that supplies only some categories reports `partial`
+    #: rather than failing: an unrecognized label means *cannot check*, which is
+    #: a different statement from *check failed*, and conflating the two is how a
+    #: verification step ends up lying.
+    FLOW_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("deposits", ("Deposits and withdrawals", "Purchases and withdrawals")),
+        ("change", ("Change in value", "Market appreciation/depreciation")),
+        ("income", ("Dividends, interest, and capital gains",)),
+    )
+    FLOW = re.compile(
+        r"^(" + "|".join(re.escape(a) for _, al in FLOW_CATEGORIES for a in al)
+        + r")\*{0,2}\s+\(?\$?(-?[\d,]+\.\d{2})\)?"
+    )
+    #: label -> category, for the matcher below
+    _LABEL_TO_CATEGORY = {a: c for c, al in FLOW_CATEGORIES for a in al}
 
     def parse(self, rows_by_page) -> StatementSummary:
         # Count every anchor in the document before committing to one. In the
@@ -243,14 +272,46 @@ class VanguardWorkplacePlan(StatementFormat):
             total = candidates[0][1]
 
             opening = opening_as_of = None
-            for j in range(anchor_index, min(len(rows), anchor_index + 12)):
+            flows: dict[str, Decimal] = {}
+            for j in range(anchor_index, min(len(rows), anchor_index + 14)):
                 m = self.OPENING.search(rows[j].text)
-                if m:
+                if m and opening is None:
                     opening = _parse_money(m.group(2))
                     opening_as_of = _parse_date(m.group(1))
-                    break
+                f = self.FLOW.match(rows[j].text.strip())
+                if f:
+                    category = self._LABEL_TO_CATEGORY[f.group(1)]
+                    # First value wins per category: a second row claiming the
+                    # same category is a layout surprise, and silently summing
+                    # it would invent a figure the document never stated.
+                    flows.setdefault(category, _parse_money(f.group(2)))
 
             warnings: list[str] = []
+            arithmetic = "absent"
+
+            # Intra-document arithmetic: the statement prints its own opening
+            # balance, its activity, and its closing total, so those must agree
+            # without reference to any other document. Stronger than the
+            # cross-document chain in one respect — it works on the very first
+            # statement of a new account, where there is no neighbour to compare
+            # against — and weaker in another: it only exists on layouts that
+            # carry the block, so its absence is recorded, never assumed clean.
+            if opening is not None and len(flows) == len(self.FLOW_CATEGORIES):
+                implied = opening + sum(flows.values(), Decimal("0"))
+                if implied != total:
+                    raise StatementUnparsable(
+                        f"page {page_no + 1}: the document does not add up — stated "
+                        f"opening {opening} plus activity "
+                        f"({', '.join(str(v) for v in flows.values())}) gives {implied}, "
+                        f"but the printed total is {total}. A layout change that "
+                        "moved a column produces exactly this failure."
+                    )
+                arithmetic = "verified"
+            elif opening is not None:
+                arithmetic = f"partial ({len(flows)}/{len(self.FLOW_CATEGORIES)} categories)"
+            else:
+                arithmetic = "absent"
+
             if total < 0:
                 raise StatementUnparsable(
                     f"page {page_no + 1}: account total is negative ({total}); "
@@ -270,6 +331,7 @@ class VanguardWorkplacePlan(StatementFormat):
             return StatementSummary(
                 account_total=total, as_of=as_of, format_name=self.name,
                 warnings=warnings, opening_total=opening, opening_as_of=opening_as_of,
+                arithmetic=arithmetic,
             )
         raise StatementUnparsable("no 'Total' value found beneath the account-value anchor")
 

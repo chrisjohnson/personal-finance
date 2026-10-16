@@ -215,6 +215,105 @@ def test_repeated_anchor_is_warned_not_silently_resolved(tmp_path):
     assert any("anchor appears on 2 pages" in w for w in summary.warnings), summary.warnings
 
 
+# --- layer 2: the document's own arithmetic ----------------------------------------
+
+
+def activity_page(opening="50,000.00", deposits="10,000.00", change="500.00",
+                  dividends="250.00", closing="60,750.00"):
+    """A page carrying the activity block. Defaults satisfy
+    opening + deposits + change + dividends == closing exactly."""
+    return build_pdf([
+        (40, 170, "Account overview"),
+        (40, 190, f"Total ${closing}"),
+        (40, 200, "Total account value as of March 31, 2024"),
+        (40, 220, "Activity summary for statement period Retirement summary"),
+        (40, 235, f"Value on January 1, 2024 ${opening} 2024 contributions $0.00"),
+        (40, 250, f"Deposits and withdrawals* {deposits} 2024 distributions 0.00"),
+        (40, 265, f"Change in value** {change}"),
+        (40, 280, f"Dividends, interest, and capital gains {dividends}"),
+        (40, 295, f"Value on March 31, 2024 ${closing}"),
+    ])
+
+
+def test_a_statement_that_adds_up_is_marked_verified(tmp_path):
+    path = tmp_path / "ok.pdf"
+    path.write_bytes(activity_page())
+    summary = extract(path)
+    assert summary.arithmetic == "verified"
+    assert summary.account_total == Decimal("60750.00")
+    assert summary.opening_total == Decimal("50000.00")
+
+
+def test_a_column_shift_is_caught_by_the_documents_own_arithmetic(tmp_path):
+    """The point of the gate: if a layout change moves a column, the extracted
+    figures stop adding up, and that is caught *within one document* — no
+    neighbouring statement required, so it works on a brand-new account."""
+    path = tmp_path / "shifted.pdf"
+    # closing printed as 99,999.99 while the activity still sums to 60,750.00
+    path.write_bytes(activity_page(closing="99,999.99"))
+    with pytest.raises(StatementUnparsable, match="does not add up"):
+        extract(path)
+
+
+def test_the_historical_label_spellings_verify_too(tmp_path):
+    """The corpus contains two eras: 2020-2021 statements say `Purchases and
+    withdrawals` and `Market appreciation/depreciation`; 2021 onward say
+    `Deposits and withdrawals` and `Change in value`. Keying on category rather
+    than spelling lets one gate cover both — and a gate that only covered the
+    current spelling would silently stop checking the older half of history."""
+    path = tmp_path / "era2020.pdf"
+    path.write_bytes(build_pdf([
+        (40, 170, "Account overview"),
+        (40, 190, "Total $45,979.89"),
+        (40, 200, "Total account value as of January 31, 2020"),
+        (40, 220, "Activity summary Retirement summary"),
+        (40, 235, "Value on December 31, 2019 $46,336.53 2020 contributions $0.00"),
+        (40, 250, "Purchases and withdrawals 0.00 2020 distributions 0.00"),
+        (40, 265, "Market appreciation/depreciation -366.56"),
+        (40, 280, "Dividends, interest, and capital gains 9.92"),
+    ]))
+    summary = extract(path)
+    assert summary.arithmetic == "verified"
+    assert summary.account_total == Decimal("45979.89")
+
+
+def test_a_second_row_for_one_category_is_not_summed(tmp_path):
+    """If a layout ever prints two rows claiming the same category, adding them
+    would invent a figure the document never stated. First wins, and the count
+    of categories still reaches three, so this must still verify against the
+    first value rather than a sum."""
+    path = tmp_path / "dupe.pdf"
+    path.write_bytes(build_pdf([
+        (40, 170, "Account overview"),
+        (40, 190, "Total $60,750.00"),
+        (40, 200, "Total account value as of March 31, 2024"),
+        (40, 220, "Activity summary for statement period"),
+        (40, 235, "Value on January 1, 2024 $50,000.00"),
+        (40, 250, "Deposits and withdrawals* 10,000.00"),
+        (40, 258, "Deposits and withdrawals* 99,999.00"),
+        (40, 265, "Change in value** 500.00"),
+        (40, 280, "Dividends, interest, and capital gains 250.00"),
+    ]))
+    assert extract(path).arithmetic == "verified"
+
+
+def test_a_statement_without_the_block_is_absent_not_failed(tmp_path):
+    """The older layout carries no activity block. That is a property of the
+    document, not a verification failure, and must be recorded distinctly — a
+    gate that reports 'clean' for documents it could not check is worse than one
+    that says it could not check."""
+    summary = extract(write(tmp_path))
+    assert summary.arithmetic == "absent"
+
+
+def test_footnote_markers_differ_between_labels(tmp_path):
+    """Two of the three flow labels carry footnote asterisks and one does not.
+    A pattern written from one example gets this wrong silently."""
+    path = tmp_path / "markers.pdf"
+    path.write_bytes(activity_page())
+    assert extract(path).arithmetic == "verified"
+
+
 # --- batch behaviour ---------------------------------------------------------------
 
 
