@@ -471,7 +471,7 @@ def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> Ext
     # fails as a reconciliation mystery rather than as a clear error.
     slug = accounts[0] if len(accounts) == 1 else None
     try:
-        summary = pdfstat.extract(raw)
+        summaries = pdfstat.extract_summaries(raw)
     except (pdfstat.StatementFormatUnknown, pdfstat.StatementUnparsable) as exc:
         kind = ("unrecognized layout" if isinstance(exc, pdfstat.StatementFormatUnknown)
                 else "unreadable value")
@@ -486,15 +486,30 @@ def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> Ext
         # gap visible.
         return _pdf_fallback(raw, doc_id, f"unreadable document ({type(exc).__name__})",
                              str(exc), accounts)
-    if slug is None and accounts:
-        summary.warnings.append(
+    records = []
+    warnings: list[str] = []
+    for index, summary in enumerate(summaries):
+        # A single-account document can attribute its balance to the registry's
+        # account. A consolidated one cannot: the registry lists several and
+        # there is no defensible way to pair them, so the account reference the
+        # document itself prints is recorded instead and the mapping is left to
+        # configuration. Guessing here would assert a balance against the wrong
+        # account, which surfaces later as an unexplainable reconciliation.
+        account_slug = slug if len(summaries) == 1 else None
+        record = summary.as_record(doc_id, account_slug)
+        if account_slug is None and len(summaries) > 1:
+            record["record-id"] = f"{doc_id}:summary:{index}"
+            warnings.extend(summary.warnings)
+        records.append(record)
+    if slug is None and accounts and len(summaries) == 1:
+        warnings.append(
             f"statement spans {len(accounts)} accounts; no account-slug recorded"
         )
     return ExtractionResult(
-        source_format=f"pdf/{summary.format_name}",
-        records=[summary.as_record(doc_id, slug)],
+        source_format=f"pdf/{summaries[0].format_name}",
+        records=records,
         checks=[],
-        warnings=list(summary.warnings),
+        warnings=warnings + list(summaries[0].warnings if len(summaries) == 1 else []),
         accounts=sorted(set(accounts)),
     )
 

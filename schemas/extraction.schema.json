@@ -402,6 +402,10 @@
               "note": {
                 "type": "string",
                 "description": "Reviewer-facing caveat, e.g. a zero balance that needs confirming."
+              },
+              "account-ref": {
+                "type": "string",
+                "description": "Last four of the institution's account reference, printed by the document itself. Present when a consolidated statement names one account per section and configuration has not yet mapped it to a slug. Never a full number (Rule 1)."
               }
             }
           }

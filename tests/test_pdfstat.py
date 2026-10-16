@@ -15,52 +15,14 @@ from decimal import Decimal
 
 import pytest
 
+from pdfbuild import build_pdf
+
 from personal_finance import pdfstat
 from personal_finance.pdfstat import (
     StatementFormatUnknown,
     StatementUnparsable,
     extract,
 )
-
-
-def build_pdf(cells, page_size=(612, 792)):
-    """Minimal single-page PDF with text at explicit coordinates.
-
-    `cells` is a list of (x, y_from_top, text). y is converted to PDF's
-    bottom-up origin so that a larger y_from_top means a lower row.
-    """
-    width, height = page_size
-    content = ["BT /F1 9 Tf"]
-    # Escape per PDF string rules; our own text has no exotic characters.
-    for x, y, text in cells:
-        safe = text.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
-        content.append(f"1 0 0 1 {x:.1f} {height - y:.1f} Tm ({safe}) Tj")
-    content.append("ET")
-    stream = "\n".join(content).encode()
-
-    objs = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        f"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".encode(),
-        (
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] "
-            f"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-        ).encode(),
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ]
-    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, body in enumerate(objs, start=1):
-        offsets.append(len(out))
-        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
-    xref_at = len(out)
-    n = len(objs) + 1
-    free_entry = ("0" * 10) + " 65535 f \n"  # PDF xref free-object slot
-    out += f"xref\n0 {n}\n".encode() + free_entry.encode()
-    for off in offsets:
-        out += f"{off:010d} 000000 n \n".encode()
-    out += f"trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n".encode()
-    return bytes(out)
 
 
 def overview_page(total="12,345.67", as_of="March 31, 2024", extra=None):
@@ -344,3 +306,93 @@ def test_hit_rate_is_computable_for_the_drift_monitor(tmp_path):
     hit = sum(1 for v in results.values() if isinstance(v, pdfstat.StatementSummary))
     assert hit == 5
     assert hit / len(results) == pytest.approx(5 / 6)
+
+
+# --- Fidelity consolidated investment report ---------------------------------------
+
+
+def fidelity_account_page(ref="Z04-123456", begin="1,000.00", add="250.00",
+                          sub="-100.00", change="14.23", end="1,164.23", dash=False):
+    """One 'Account Summary' page. Defaults satisfy
+    begin + add + sub + change == end."""
+    # A dash means the account holds nothing, so every figure on the page is a
+    # dash — a page mixing a zero opening with non-zero activity would fail its
+    # own arithmetic and be refused, which is correct but not what is under test.
+    dash_all = dash
+    b = "-" if dash_all else f"${begin}"
+    e = "-" if dash_all else f"${end}"
+    a = "-" if dash_all else add
+    s = "-" if dash_all else sub
+    c = "-" if dash_all else change
+    return [
+        (40, 100, "INVESTMENT REPORT"),
+        (40, 110, "November 1, 2023 - November 30, 2023"),
+        (40, 130, "Account Summary"),
+        (300, 122, f"Account # {ref}"),
+        (40, 160, "This Period Year-to-Date"),
+        (40, 170, f"Beginning Account Value {b} {b}"),
+        (40, 180, f"Additions {a} {a}"),
+        (40, 190, f"Subtractions {s} {s}"),
+        # The footnote marker sits after a space here and attached on other
+        # labels; both spellings must parse.
+        (40, 200, f"Change in Investment Value * {c} {c}"),
+        (40, 210, f"Ending Account Value ** {e} {e}"),
+    ]
+
+
+def fidelity_pdf(pages):
+    """One page per account, as a consolidated statement actually lays out."""
+    return build_pdf(pages)
+
+
+def test_a_consolidated_statement_yields_one_summary_per_account(tmp_path):
+    path = tmp_path / "consolidated.pdf"
+    path.write_bytes(fidelity_pdf([
+        fidelity_account_page(ref="Z04-123456"),
+        fidelity_account_page(ref="233-987654", begin="3,571.71", add="718.68",
+                              sub="-1,389.69", change="14.23", end="2,914.93"),
+    ]))
+    summaries = pdfstat.extract_summaries(path)
+    assert len(summaries) == 2
+    assert [s.account_total for s in summaries] == [Decimal("1164.23"), Decimal("2914.93")]
+    assert all(s.arithmetic == "verified" for s in summaries)
+
+
+def test_account_reference_is_last_four_only(tmp_path):
+    """Rule 1: a full account number never leaves `raw/`. The document prints
+    `Z04-123456`; the extraction must carry `3456` and nothing longer."""
+    path = tmp_path / "ref.pdf"
+    path.write_bytes(fidelity_pdf([fidelity_account_page(ref="Z04-123456")]))
+    summary = pdfstat.extract_summaries(path)[0]
+    assert summary.account_ref == "3456"
+    assert "123456" not in str(summary.as_record("d-1", None))
+    assert "Z04" not in str(summary.as_record("d-1", None))
+
+
+def test_a_fidelity_page_that_does_not_add_up_is_refused(tmp_path):
+    path = tmp_path / "bad.pdf"
+    path.write_bytes(fidelity_pdf([fidelity_account_page(end="9,999.99")]))
+    with pytest.raises(StatementUnparsable, match="does not add up"):
+        pdfstat.extract_summaries(path)
+
+
+def test_dash_is_read_as_zero_and_says_so(tmp_path):
+    """An empty account prints a dash. Reading it as unreadable would refuse
+    every statement of a zeroed account — the case where a wrong balance hurts
+    most — so it becomes zero, with the interpretation recorded."""
+    path = tmp_path / "dash.pdf"
+    path.write_bytes(fidelity_pdf([fidelity_account_page(dash=True)]))
+    summary = pdfstat.extract_summaries(path)[0]
+    assert summary.account_total == Decimal("0.00")
+    assert summary.opening_total == Decimal("0.00")
+    assert any("dash" in w for w in summary.warnings)
+
+
+def test_fidelity_and_vanguard_formats_do_not_claim_the_same_document(tmp_path):
+    """Two formats matching one document is an error by design, so the
+    identification tests are load-bearing: each must claim only its own shape."""
+    v = write(tmp_path, name="v.pdf")
+    f = tmp_path / "f.pdf"
+    f.write_bytes(fidelity_pdf([fidelity_account_page()]))
+    assert pdfstat.extract(v).format_name == "vanguard-workplace-plan"
+    assert pdfstat.extract_summaries(f)[0].format_name == "fidelity-investment-report"

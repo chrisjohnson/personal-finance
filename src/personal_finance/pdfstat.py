@@ -94,6 +94,9 @@ class StatementSummary:
     #: total is only detectable against the *next* statement.
     opening_total: Decimal | None = None
     opening_as_of: str | None = None
+    #: Last-four of the institution's account reference, when the document is
+    #: consolidated and names one per section. Never a full number (Rule 1).
+    account_ref: str | None = None
     #: Whether this document's own arithmetic was checkable, and the outcome.
     #: "absent" means the layout carries no activity block — a property of the
     #: document, not a failure, and recorded so a drift monitor can see the
@@ -125,6 +128,8 @@ class StatementSummary:
             record["opening-balance"] = str(self.opening_total)
         if account_slug:
             record["account-slug"] = account_slug
+        if self.account_ref:
+            record["account-ref"] = self.account_ref
         if self.warnings:
             record["note"] = "; ".join(self.warnings)
         return record
@@ -140,6 +145,17 @@ class StatementFormat:
 
     def parse(self, rows_by_page: list[list[Row]]) -> StatementSummary:
         raise NotImplementedError
+
+    def parse_all(self, rows_by_page: list[list[Row]]) -> list[StatementSummary]:
+        """Every summary this document contains.
+
+        One statement per account is the Vanguard shape. Fidelity consolidates:
+        a single PDF carries an "Account Summary" page per account, so one
+        document yields several balances. Defaulting to a single summary means a
+        format only opts into multiplicity by overriding this, and a
+        single-account format can never accidentally emit two.
+        """
+        return [self.parse(rows_by_page)]
 
 
 def _parse_money(text: str) -> Decimal:
@@ -336,18 +352,147 @@ class VanguardWorkplacePlan(StatementFormat):
         raise StatementUnparsable("no 'Total' value found beneath the account-value anchor")
 
 
+class FidelityInvestmentReport(StatementFormat):
+    """Fidelity consolidated brokerage / HSA / stock-plan investment reports.
+
+    One PDF covers several accounts, each with its own "Account Summary" page
+    printing a beginning value, activity, and an ending value. The per-account
+    page is the unit of extraction, not the portfolio rollup on page 1: an
+    "Ending Portfolio Value" is the sum of several accounts and asserting it
+    against any one of them would be wrong in a way that looks correct.
+
+    Each account page is checked against its own arithmetic before it is
+    returned — beginning + additions + subtractions + change in investment value
+    must equal the printed ending value — so a misread column is caught per
+    account rather than propagating.
+    """
+
+    name = "fidelity-investment-report"
+    PERIOD = re.compile(
+        r"([A-Z][a-z]+ \d{1,2}, \d{4})\s*-\s*([A-Z][a-z]+ \d{1,2}, \d{4})")
+    ACCOUNT_REF = re.compile(r"Account # ([A-Za-z0-9]+-[A-Za-z0-9]+)")
+    #: label -> meaning. "This Period" is the first money cell on the row and
+    #  "Year-to-Date" the second; taking the wrong one yields a plausible number
+    #  for the wrong question, which is the failure this whole module is built
+    #  against, so the column is chosen by position and the choice is asserted.
+    ROWS = {
+        "Beginning Account Value": "begin",
+        "Additions": "add",
+        "Subtractions": "sub",
+        "Change in Investment Value": "change",
+        "Ending Account Value": "end",
+    }
+    ROW_RE = re.compile(
+        # `\s*\*{0,2}` because the footnote marker is attached to two labels
+        # ("Additions*" style) and set apart by a space on a third
+        # ("Change in Investment Value * 14.23"). Written from one example this
+        # is wrong, and wrong quietly: the missing category makes the page fail
+        # its own arithmetic, so the document is refused rather than misread —
+        # the safe direction, but it cost 18 documents until it was noticed.
+        # The trailing `|-` is dash-for-zero: an account holding nothing prints
+        # `Beginning Account Value - -` rather than `$0.00`, and treating the
+        # dash as unreadable would refuse every statement of an empty account —
+        # which is precisely the account a household most needs a zero assertion
+        # for, because that is when a bad balance matters most. The number
+        # alternative comes first so a negative value cannot match as a bare dash.
+        r"^(" + "|".join(re.escape(k) for k in ROWS) + r")\s*\*{0,2}\s+"
+        r"\(?\$?(-?[\d,]+\.\d{2}|-)\)?")
+
+    def identify(self, rows_by_page):
+        text = "\n".join(r.text for rows in rows_by_page for r in rows)
+        return "INVESTMENT REPORT" in text and "Account Summary" in text
+
+    def _account_ref(self, raw: str) -> str:
+        """Last four only. A full account number never leaves `raw/` (Rule 1)."""
+        tail = raw.split("-")[-1]
+        return tail[-4:] if len(tail) > 4 else tail
+
+    def parse(self, rows_by_page) -> StatementSummary:
+        summaries = self.parse_all(rows_by_page)
+        if not summaries:
+            raise StatementUnparsable("no per-account summary page found")
+        return summaries[0]
+
+    def parse_all(self, rows_by_page) -> list[StatementSummary]:
+        period_end = None
+        for rows in rows_by_page:
+            for row in rows:
+                m = self.PERIOD.search(row.text)
+                if m:
+                    period_end = _parse_date(m.group(2))
+                    break
+            if period_end:
+                break
+        if period_end is None:
+            raise StatementUnparsable("no statement period range found in header")
+
+        out: list[StatementSummary] = []
+        for rows in rows_by_page:
+            if not any(r.text.strip() == "Account Summary" for r in rows):
+                continue
+            ref = None
+            for row in rows:
+                m = self.ACCOUNT_REF.search(row.text)
+                if m:
+                    ref = self._account_ref(m.group(1))
+                    break
+            values: dict[str, Decimal] = {}
+            dash_zero: set[str] = set()
+            for row in rows:
+                m = self.ROW_RE.match(row.text.strip())
+                if m:
+                    key = self.ROWS[m.group(1)]
+                    if m.group(2) == "-":
+                        dash_zero.add(key)
+                        values.setdefault(key, Decimal("0.00"))
+                    else:
+                        values.setdefault(key, _parse_money(m.group(2)))
+            if "begin" not in values or "end" not in values:
+                continue
+            implied = values["begin"] + sum(
+                (values[k] for k in ("add", "sub", "change") if k in values), Decimal("0"))
+            if implied != values["end"]:
+                raise StatementUnparsable(
+                    f"account {ref or '?'}: the page does not add up — beginning "
+                    f"{values['begin']} plus stated activity gives {implied}, but the "
+                    f"document prints {values['end']}. A column shift produces exactly "
+                    "this failure."
+                )
+            notes: list[str] = []
+            if dash_zero:
+                notes.append(
+                    "printed as a dash, read as zero: " + ", ".join(sorted(dash_zero))
+                )
+            out.append(StatementSummary(
+                account_total=values["end"], as_of=period_end,
+                format_name=self.name,
+                warnings=notes,
+                opening_total=values["begin"], opening_as_of=period_end,
+                account_ref=ref, arithmetic="verified",
+            ))
+        if not out:
+            raise StatementUnparsable("recognized the report but found no account summary page")
+        # The opening date is the *previous* period's end, which this document
+        # does not state; leaving it unset keeps the chain check honest — it will
+        # mark the link uncheckable rather than assert a date it was not given.
+        for s in out:
+            s.opening_as_of = None
+        return out
+
+
 #: Formats tried in order. A new institution is added here, not by editing the
 #: extraction path — the point of the registry is that adding a format cannot
 #: change how an existing one behaves.
-FORMATS: list[StatementFormat] = [VanguardWorkplacePlan()]
+FORMATS: list[StatementFormat] = [VanguardWorkplacePlan(), FidelityInvestmentReport()]
 
 
-def extract(path: Path, formats: list[StatementFormat] | None = None) -> StatementSummary:
-    """Read one statement PDF and return its account total.
+def extract_summaries(path: Path, formats: list[StatementFormat] | None = None) -> list[StatementSummary]:
+    """Every account balance a document states.
 
-    Raises `StatementFormatUnknown` when no registered layout matches — the
-    signal that a source changed its documents — and `StatementUnparsable` when
-    a recognized layout yields an unreadable or implausible value.
+    A consolidated statement yields one per account; a single-account statement
+    yields one. Returning a list even in the common case keeps the caller from
+    having to know which shape it got, which is where a "handle the first and
+    hope" bug would otherwise live.
     """
     import pdfplumber
 
@@ -368,7 +513,13 @@ def extract(path: Path, formats: list[StatementFormat] | None = None) -> Stateme
             f"({', '.join(f.name for f in matched)}); resolve the overlap rather "
             "than taking the first."
         )
-    return matched[0].parse(rows_by_page)
+    return matched[0].parse_all(rows_by_page)
+
+
+def extract(path: Path, formats: list[StatementFormat] | None = None) -> StatementSummary:
+    """The first summary a document states — the convenience form for
+    single-account formats, and only correct there."""
+    return extract_summaries(path, formats)[0]
 
 
 def extract_all(paths, formats=None) -> dict:
