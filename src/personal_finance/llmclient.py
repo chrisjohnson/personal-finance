@@ -61,6 +61,7 @@ class LLMClient:
     """
 
     def __init__(self, config: dict, timeout: float = 90.0):
+        self.last_error: str | None = None
         self.model = config.get("model", "")
         self.base_url = (config.get("base_url") or "http://127.0.0.1:4000/v1").rstrip("/")
         self.timeout = float(config.get("timeout", timeout))
@@ -197,7 +198,13 @@ class LLMClient:
         except (KeyError, IndexError, TypeError):
             self.last_error = "malformed response"
             return None
-        parsed = self._extract_json(text) or {}
+        parsed = self._extract_json(text)
+        if parsed is None:
+            # Distinguished from an empty object: "the reply was not parseable"
+            # and "the model declined to guess" need different follow-ups, and
+            # collapsing them makes a broken endpoint look like a cautious model.
+            self.last_error = "no JSON in reply"
+            return None
         return {k: v for k, v in parsed.items() if k in set(missing_fields)}
 
     def verify_balance(self, path, expected: str, as_of: str) -> LLMOutcome:
