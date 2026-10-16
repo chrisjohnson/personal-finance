@@ -194,6 +194,7 @@ def _statements(extractions) -> list[dict]:
                 "opening": Decimal(str(rec["opening-balance"])) if rec.get("opening-balance") else None,
                 "opening_as_of": rec.get("period-start"),
                 "verification": str(rec.get("self-verification", "absent")),
+                "retrieved": str(record.get("retrieved") or ""),
                 "note": str(rec.get("note") or ""),
             })
     return out
@@ -249,11 +250,19 @@ def audit_statements(statements: list[dict], today: date | None = None,
         for period_end, group in sorted(by_date.items()):
             values = {g["closing"] for g in group if g["closing"] is not None}
             if len(group) > 1 and len(values) > 1:
-                findings.append(Finding(
-                    account, group[0]["doc_id"], "contradiction",
-                    f"{len(group)} documents state different balances for {period_end} "
-                    f"({', '.join(str(v) for v in sorted(values))}); the ledger cannot "
-                    "hold both", QUARANTINE))
+                losers = _contradiction_losers(group)
+                survivors = sorted({r["doc_id"] for r in group} - set(losers))
+                detail = (f"{len(group)} documents state different balances for "
+                          f"{period_end} ({', '.join(str(v) for v in sorted(values))}); "
+                          "the ledger cannot hold both")
+                if not survivors:
+                    detail += (" — no document for this date is better evidenced "
+                               "than another, so all are held out")
+                else:
+                    detail += f" — held out: {', '.join(losers)}"
+                for doc_id in losers or sorted({r['doc_id'] for r in group}):
+                    findings.append(Finding(account, doc_id, "contradiction",
+                                            detail, QUARANTINE))
 
         # --- movement between consecutive periods --------------------------
         ordered = [g[0] for _, g in sorted(by_date.items())]
@@ -325,6 +334,36 @@ def load_llm_config(roots: Roots) -> dict | None:
         "min_samples_per_layout": int(llm.get("min-samples-per-layout", 2)),
         "max_samples": int(llm.get("max-samples", 12)),
     }
+
+
+def _contradiction_losers(group: list[dict]) -> list[str]:
+    """Which of several disagreeing documents for one date get held out.
+
+    Choosing arbitrarily would mean the ledger's value for that date depends on
+    filename sort order, and a wrong choice survives every future run because the
+    loser is already quarantined. So the choice is made on evidence:
+
+    1. a document that verified its own figures beats one that could not — the one
+       that proved its arithmetic is likelier to have read the right column;
+    2. failing that, a later retrieval beats an earlier one, which is how an
+       institution's reissued correction should displace what it replaced (§6.4);
+    3. if neither separates them, hold out **every** candidate rather than guess.
+       An unresolved contradiction is then a visible finding on that account,
+       instead of a coin flip that quietly becomes permanent history.
+
+    Returns the doc-ids to quarantine; empty means nothing was distinguishable and
+    all of them are held out, which the caller reports as such.
+    """
+    def rank(row: dict) -> tuple[int, str]:
+        return (1 if row["verification"] != "absent" else 0, row.get("retrieved") or "")
+
+    ranked = sorted(group, key=rank, reverse=True)
+    best = ranked[0]
+    tied = [r for r in ranked[1:] if rank(r) == rank(best)]
+    if tied:
+        # No evidence separates the leaders, so none of them can be trusted.
+        return sorted({r["doc_id"] for r in group})
+    return sorted({r["doc_id"] for r in group} - {best["doc_id"]})
 
 
 def audit(roots: Roots, extractions, today: date | None = None,

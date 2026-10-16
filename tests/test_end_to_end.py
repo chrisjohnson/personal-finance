@@ -511,14 +511,15 @@ def test_audit_quarantines_a_bad_document_and_it_leaves_the_ledger(roots, capsys
     )
     (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
 
-    def register(name: str, pdf_bytes: bytes, doc_id: str) -> dict:
+    def register(name: str, pdf_bytes: bytes, doc_id: str,
+                 retrieved: str = "2024-02-01") -> dict:
         record = {
             "doc-id": doc_id, "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
             "size": len(pdf_bytes), "path": f"2024/statements/{doc_id}.pdf",
             "original-filename": name, "doc-type": "statement",
             "institution": "example-custodian", "accounts": ["example-checking"],
             "owner": "self", "period-start": "2024-01-01", "period-end": "2024-01-31",
-            "retrieved": "2024-02-01", "registered": "2024-02-01T00:00:00+00:00",
+            "retrieved": retrieved, "registered": "2024-02-01T00:00:00+00:00",
             "retrieval": "portal", "description": name, "status": "active", "history": [],
         }
         (roots.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
@@ -528,12 +529,16 @@ def test_audit_quarantines_a_bad_document_and_it_leaves_the_ledger(roots, capsys
 
     good = register("jan.pdf", activity_page(closing="1,000.00", opening="900.00",
                                              deposits="100.00", change="0.00",
-                                             dividends="0.00"), "d-" + "1" * 16)
+                                             dividends="0.00"), "d-" + "1" * 16,
+                    retrieved="2024-02-15")
     # Same period end, different stated total: at least one is wrong.
+    # The bad document is the earlier download; the good one is a reissued
+    # correction, which is the realistic shape of a same-date disagreement and the
+    # evidence the audit is allowed to rank on (§6.4).
     bad = register("jan-contradiction.pdf",
                    activity_page(closing="2,500.00", opening="900.00",
                                  deposits="1,600.00", change="0.00", dividends="0.00"),
-                   "d-" + "2" * 16)
+                   "d-" + "2" * 16, retrieved="2024-02-01")
 
     from personal_finance import extraction as ex
     from personal_finance import generate as gen
@@ -653,7 +658,9 @@ def test_the_cron_sequence_converges_to_green(roots, capsys):
     (inbox / "feb.pdf").write_bytes(activity_page(
         closing="1,100.00", opening="1,000.00", deposits="100.00", change="0.00",
         dividends="0.00", as_of="February 29, 2024", opening_as_of="January 31, 2024"))
-    (inbox / "jan-contradiction.pdf").write_bytes(activity_page(
+    # Registered first, so it is the earlier retrieval; the correct statement is
+    # re-downloaded later and the audit ranks on that (§6.4).
+    (inbox / "00-jan-contradiction.pdf").write_bytes(activity_page(
         closing="9,999.00", opening="900.00", deposits="9,099.00", change="0.00",
         dividends="0.00", as_of="January 31, 2024", opening_as_of="January 1, 2024"))
 
@@ -666,13 +673,16 @@ def test_the_cron_sequence_converges_to_green(roots, capsys):
     assert "quarantined" in statuses.values(), statuses
     assert main(["generate", *base]) == 0
 
-    # The ledger holds exactly the two trustworthy balances.
+    # Neither January document is better evidenced than the other — both verify
+    # their own arithmetic and both were retrieved the same day — so the audit holds
+    # out *both* rather than coin-flipping on which number becomes history. Losing a
+    # period is a visible gap; keeping a guessed one is a silent error (§7.1).
     body = (roots.ledger / "generated/balances/2024.beancount").read_text(encoding="utf-8")
     diag = {r["doc-id"]: (r["status"], r.get("period-end"))
             for r in registry.load_registry(roots).values()}
-    assert "1000.00" in body and "1100.00" in body and "9999.00" not in body, \
-        f"records={diag}\n--- generated ---\n{body}"
+    assert "9999.00" not in body and "1000.00" not in body, f"records={diag}\n{body}"
+    assert "1100.00" in body, f"the uncontested February balance must survive\n{body}"
+    assert sum(1 for _s, e in diag.values() if e == "2024-01-31") == 2
 
-    # Second pass: nothing left to quarantine, so the run converges.
     assert main(["audit", *base]) == 0, "quarantine must resolve, not leave a permanent red"
     assert main(["check", *base, "--invariants"]) == 0

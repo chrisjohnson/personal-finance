@@ -422,3 +422,55 @@ def test_recorded_gaps_are_read_back_and_suppress(roots):
 
 def test_absent_gaps_file_is_not_an_error(roots):
     assert audit.recorded_gaps(roots) == set()
+
+
+# --- contradiction tie-break ---------------------------------------------------------
+
+
+def _cand(doc_id, verification="verified", retrieved="2024-02-01", closing="100.00"):
+    return {"doc_id": doc_id, "verification": verification,
+            "retrieved": retrieved, "closing": Decimal(closing)}
+
+
+def test_a_self_verified_document_beats_one_that_could_not_check_itself():
+    """The document that proved its own arithmetic is likelier to have read the
+    right column, which is evidence — unlike filename order."""
+    losers = audit._contradiction_losers(
+        [_cand("good"), _cand("bad", verification="absent")])
+    assert losers == ["bad"]
+
+
+def test_a_later_retrieval_displaces_an_earlier_one():
+    """How an institution's reissued correction should replace what it
+    superseded (§6.4)."""
+    losers = audit._contradiction_losers(
+        [_cand("old", retrieved="2024-02-01"), _cand("new", retrieved="2024-03-01")])
+    assert losers == ["old"]
+
+
+def test_an_undecidable_contradiction_holds_out_every_document():
+    """The property that makes this safe to automate. When nothing separates the
+    candidates, picking one would make the ledger's value depend on sort order,
+    and the wrong pick would be permanent because the loser is already quarantined.
+    Holding out both turns it into a visible gap instead of a silent guess."""
+    losers = audit._contradiction_losers(
+        [_cand("a"), _cand("b")])
+    assert losers == ["a", "b"]
+
+
+def test_the_tie_break_scales_past_two_documents():
+    losers = audit._contradiction_losers([
+        _cand("a", verification="absent"),
+        _cand("b", retrieved="2024-02-01"),
+        _cand("c", retrieved="2024-04-01")])
+    assert losers == ["a", "b"]
+
+
+def test_a_quarantined_contradiction_names_what_was_held_out():
+    """The finding has to say which document it condemned, or a reviewer reading
+    `review-queue.json` cannot check the decision."""
+    rows = [stmt(as_of="2024-01-31", closing="100.00", doc_id="d-a"),
+            stmt(as_of="2024-01-31", closing="200.00", doc_id="d-b")]
+    findings = [f for f in audit.audit_statements(rows) if f.check == "contradiction"]
+    assert len(findings) == 2
+    assert all("held out" in f.detail for f in findings)
