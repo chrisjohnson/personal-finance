@@ -128,3 +128,27 @@ def test_one_unreadable_file_does_not_abort_the_survey(tmp_path):
     plans = migration.plan_directory(tmp_path / "x")
     assert len(plans) == 2
     assert any(p.error and "unreadable" in p.error for p in plans)
+
+
+def test_the_cli_surveys_a_directory(corpus, capsys):
+    """`pf survey` is the only way this work reaches a human before a migration,
+    so the wiring is tested rather than assumed."""
+    from personal_finance.__main__ import main
+
+    assert main(["survey", str(corpus)]) == 0
+    out = capsys.readouterr().out
+    assert "planned" in out and "owner" in out
+
+
+def test_the_cli_lists_refusals_on_demand(corpus, capsys):
+    from personal_finance.__main__ import main
+
+    assert main(["survey", str(corpus), "--refusals"]) == 0
+    assert "refused" in capsys.readouterr().out
+
+
+def test_the_cli_rejects_a_path_that_is_not_a_directory(tmp_path):
+    from personal_finance.__main__ import main
+
+    missing = tmp_path / "nope"
+    assert main(["survey", str(missing)]) == 2

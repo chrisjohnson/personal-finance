@@ -309,6 +309,27 @@ def build_parser() -> argparse.ArgumentParser:
             "and records the move in history. Nothing is ever overwritten or deleted."
         ),
     )
+    survey = sub.add_parser(
+        "survey",
+        help="report what a directory of documents would need before registration",
+        description=(
+            "Read-only planning for a bulk import (§6.2). For each document, report "
+            "what the file itself states — its type, its period end, its content hash — "
+            "and what only a human can decide: owner, account attribution, description, "
+            "retrieval. Nothing is written and nothing is registered. Use this before "
+            "migrating a large corpus so the judgment work is visible up front rather "
+            "than discovered one rejected record at a time."
+        ),
+    )
+    survey.add_argument("path", help="directory of documents to plan against")
+    survey.add_argument(
+        "--details", action="store_true",
+        help="list each document's outstanding fields and notes, not just totals",
+    )
+    survey.add_argument(
+        "--refusals", action="store_true",
+        help="list every document that no registered format matched",
+    )
     _add_root_options(reg)
     reg.add_argument("paths", nargs="*", help="specific files in inbox/ (default: all)")
     reg.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
@@ -375,6 +396,56 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+def _cmd_survey(args) -> int:
+    """`pf survey` — plan a bulk import without touching anything."""
+    from pathlib import Path
+
+    from . import migration
+
+    root = Path(args.path).expanduser().resolve()
+    if not root.is_dir():
+        print(f"survey: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    plans = migration.plan_directory(root)
+    if not plans:
+        print(f"survey: no documents found under {root}")
+        return 0
+
+    summary = migration.summarize(plans)
+    print(f"survey of {root}")
+    for key in ("documents", "planned", "refused", "consolidated", "zero_balance"):
+        print(f"  {key:14s} {summary[key]}")
+    if summary["date_range"]:
+        print(f"  {'coverage':14s} {summary['date_range'][0]} .. {summary['date_range'][1]}")
+    for inst, count in sorted(summary["by_institution"].items()):
+        print(f"  {'by ' + inst:14s} {count}")
+
+    ready = [pl for pl in plans if pl.ready]
+    if ready:
+        print("\n  every planned document still needs a human to decide:")
+        for field in ready[0].outstanding:
+            print(f"    - {field}")
+        print("  (these are judgment fields, not gaps in the parser — §6.2)")
+
+    if args.refusals:
+        refused = [pl for pl in plans if not pl.ready]
+        if refused:
+            print(f"\n  refused ({len(refused)}):")
+            for pl in refused:
+                print(f"    {pl.source.name[:60]:62s} {pl.error}")
+
+    if args.details:
+        print("\n  per document:")
+        for pl in plans:
+            if not pl.ready:
+                continue
+            note = f"  [{'; '.join(pl.notes)}]" if pl.notes else ""
+            print(f"    {pl.source.name[:52]:54s} {pl.period_end} {pl.institution_hint or '-'}{note}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     bootstrap, check, status_module = _command_modules()
@@ -397,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
         print(("dry run — " if args.dry_run else "") + "bootstrap:")
         print(report.render())
         return 1 if report.aborted else 0
+
+    if args.command == "survey":
+        return _cmd_survey(args)
 
     if args.command == "register":
         return _cmd_register(args, roots)
