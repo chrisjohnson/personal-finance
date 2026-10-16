@@ -91,6 +91,24 @@ if ! ( set -o noclobber; echo "$$" > "$LOCK_FILE" ) 2>/dev/null; then
 fi
 trap 'rm -f "$LOCK_FILE"' EXIT
 
+# Secrets. Sourced rather than parsed because this file is shell by convention and
+# the pipeline needs the variables exported for the child `pf` processes. The
+# alternative — requiring them in the crontab — fails silently on every machine
+# where someone edits the schedule and forgets.
+SECRETS_FILE="$DATA_ROOT/secrets/env"
+if [ -f "$SECRETS_FILE" ]; then
+  # shellcheck disable=SC1090
+  set -a; . "$SECRETS_FILE"; set +a
+  log "secrets: loaded $SECRETS_FILE"
+else
+  log "secrets: no $SECRETS_FILE; any stage needing a key will report it"
+fi
+if [ -n "${PF_AUDIT_API_KEY:-}" ]; then
+  log "semantic tier: key present"
+else
+  log "semantic tier: no key; the audit will report that the tier did not run"
+fi
+
 log "pipeline start (repo=$REPO_ROOT data=$DATA_ROOT dry_run=$DRY_RUN)"
 
 STAGE_STATUS=()

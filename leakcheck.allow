@@ -47,3 +47,8 @@ client_secret = superdupersecretvalue
 # The header alone contains no key material; it is here because the scanner
 # matches on shape and the test has to plant the shape.
 -----BEGIN RSA PRIVATE KEY-----
+
+# Synthetic inference-endpoint key used in tests/test_secrets.py to prove that
+# `pf secrets list` reports a value's length without printing it. Not a real
+# credential; it exists only in this repository and in a temp file the test writes.
+sk-proj-syntheticnotarealkey0123456789

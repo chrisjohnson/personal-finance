@@ -100,6 +100,22 @@ CONTENT_RULES = [
             re.I,
         ),
     ),
+    # Inference-host keys. The `sk-` prefix is the stable part of the shape for
+    # OpenAI-compatible providers and litellm master keys, and it is the credential
+    # this pipeline is most likely to be handed first. Caught only as a value, never
+    # as a bare mention, so documentation naming the scheme stays clean.
+    ("inference-key", re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b")),
+    # Shell-style secret assignment. The generic `secret-assignment` rule above
+    # requires a lowercase word boundary, so the form this project actually uses —
+    # `PF_AUDIT_API_KEY=...`, `PLAID_SECRET=...` in an env file — slipped straight
+    # through it. Uppercase-with-underscores names ending in a secret-ish suffix,
+    # assigned a value of eight characters or more.
+    (
+        "env-secret-assignment",
+        re.compile(
+            r"\b[A-Z][A-Z0-9]*_(?:API_KEY|API_SECRET|SECRET|TOKEN|PASSWORD|"
+            r"ACCESS_TOKEN|MASTER_KEY)\b\s*=\s*[\"']?\S{8,}"),
+    ),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 ]
 

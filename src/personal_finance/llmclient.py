@@ -66,13 +66,17 @@ class LLMClient:
         self.base_url = (config.get("base_url") or "http://127.0.0.1:4000/v1").rstrip("/")
         self.timeout = float(config.get("timeout", timeout))
         self._key_env = config.get("api_key_env") or "PF_AUDIT_API_KEY"
+        # A key resolved from `data/secrets/env` by the caller. Preferred over the
+        # environment because cron's environment is minimal and a secret that works
+        # in a shell and vanishes under cron is the classic unattended failure.
+        self._explicit_key = config.get("api_key")
         self.max_tokens = int(config.get("max-tokens", 400))
 
     # -- transport ---------------------------------------------------------------
 
     @property
     def api_key(self) -> str | None:
-        return os.environ.get(self._key_env)
+        return self._explicit_key or os.environ.get(self._key_env)
 
     def _post(self, body: dict) -> tuple[dict | None, str | None]:
         key = self.api_key

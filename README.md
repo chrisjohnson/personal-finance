@@ -223,6 +223,30 @@ produces `semantic-audit-unavailable` saying plainly that the document was not
 verified, because the dangerous failure of an auditing component is that it stops
 auditing and looks clean.
 
+### Secrets
+
+Credentials live in one file, `data/secrets/env`, mode `0600`, ignored by the
+private repository:
+
+```bash
+scripts/pf secrets create   # write the template
+scripts/pf secrets list     # names and lengths — never values
+scripts/pf secrets check    # exit non-zero if something needed is missing
+```
+
+Configuration names the variable (`api-key-env: PF_AUDIT_API_KEY`) and never holds
+the value, so config files remain safe to commit to the private repo. The file is
+parsed rather than executed, takes precedence over the environment — cron's
+environment is not your shell's — and `pf secrets check` asks git whether anything
+under `secrets/` is *actually tracked*, because an ignore rule is not proof that
+nothing was committed before it existed.
+
+The key file is not encrypted, deliberately: the private repository already holds
+every raw statement with account numbers and SSNs in plaintext on the same disk,
+and an unattended cron job can only open an encrypted file with a key stored beside
+it. The threat worth engineering against is a secret reaching the public repo or a
+stage silently running without one, and both are checked. See §5.7.
+
 ### Verifying accuracy
 
 ```bash

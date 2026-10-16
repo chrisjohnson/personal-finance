@@ -315,6 +315,21 @@ def build_parser() -> argparse.ArgumentParser:
             "and records the move in history. Nothing is ever overwritten or deleted."
         ),
     )
+    sec = sub.add_parser(
+        "secrets",
+        help="report which secrets the pipeline expects and which are present",
+        description=(
+            "Secrets live in `data/secrets/env`, mode 0600, never committed. This "
+            "reports which variables the configured stages need and whether each "
+            "is available — by name and length only, never by value. `check` exits "
+            "non-zero when a needed secret is missing, so a cron run cannot silently "
+            "skip the tier that depends on it."
+        ),
+    )
+    _add_root_options(sec)
+    sec.add_argument("action", choices=["list", "check", "create"], nargs="?",
+                     default="list", help="list (default), check, or create a template")
+
     tri = sub.add_parser(
         "triage",
         help="fill derivable registry fields and finalize what becomes complete",
@@ -462,6 +477,57 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+
+def _cmd_secrets(args, roots) -> int:
+    """`pf secrets` — names and presence, never values."""
+    from . import secrets as secrets_module
+
+    if args.action == "create":
+        path, written = secrets_module.create_file(roots)
+        print(f"secrets: {'created' if written else 'already exists'} {roots.relative(path)}")
+        if not written:
+            print("  (not overwritten; edit it directly, or pass nothing else)")
+        print("  set mode 0600 is enforced at creation; fill in the values, then "
+              "run `pf secrets check`")
+        return 0
+
+    statuses = secrets_module.survey(roots)
+    problems = []
+    bad_mode = secrets_module.permissions_problem(roots)
+    if bad_mode:
+        problems.append(bad_mode)
+    tracked = secrets_module.tracked_anyway(roots)
+    if tracked:
+        problems.append(
+            f"git is TRACKING files under secrets/: {', '.join(tracked)} — "
+            "they are in the private repository's history; remove them with "
+            "`git rm --cached` and rotate the values")
+
+    if args.action == "check":
+        missing = [s for s in statuses if not s.present]
+        for problem in problems:
+            print(f"secrets: {problem}", file=sys.stderr)
+        if missing:
+            for status in missing:
+                print(f"secrets: MISSING {status.name} — needed by {status.used_by}",
+                      file=sys.stderr)
+            return 1
+        if problems:
+            return 1
+        print(f"secrets: all {len(statuses)} expected variable(s) available")
+        return 0
+
+    path = secrets_module.secrets_path(roots)
+    print(f"secrets: {path}{' (exists)' if path.exists() else ' (not created)'}")
+    if not statuses:
+        print("  nothing configured needs a secret")
+    for status in statuses:
+        print(f"  {status.display}")
+    for problem in problems:
+        print(f"  PROBLEM: {problem}")
+    return 1 if problems else 0
+
+
 def _cmd_triage(args, roots) -> int:
     """`pf triage` — derive what can be derived, report the rest."""
     from . import triage as triage_module
@@ -512,6 +578,9 @@ def _audit_llm_client(roots):
         return None
     if config is None:
         return None
+    from . import secrets as secrets_module
+
+    config["api_key"] = secrets_module.resolve(roots, config["api_key_env"])
     return LLMClient(config)
 
 
@@ -688,6 +757,9 @@ def main(argv: list[str] | None = None) -> int:
         print(("dry run — " if args.dry_run else "") + "bootstrap:")
         print(report.render())
         return 1 if report.aborted else 0
+
+    if args.command == "secrets":
+        return _cmd_secrets(args, roots)
 
     if args.command == "triage":
         return _cmd_triage(args, roots)

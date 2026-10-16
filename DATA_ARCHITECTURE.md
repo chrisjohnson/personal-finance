@@ -171,6 +171,25 @@ Because the document registry is in git and records each raw file's hash, the sy
 
 Full account numbers and Social Security numbers exist only in raw files. They are never transcribed into extractions, the registry, configuration, the ledger, the tax record, or derived data. Other tiers identify accounts by slug and last four digits, and people as `self` or `spouse`.
 
+### 5.7 Secrets
+
+Credentials the pipeline uses — an inference-endpoint key today, aggregator tokens such as Plaid's client secret and access token tomorrow — live in **one file**: `data/secrets/env`, mode `0600`, in the private repository's working tree and ignored by it.
+
+The design goal is not cryptographic protection of the key. It is two things that actually fail in practice: a secret must never reach the public repository, and a stage must never silently run without a secret it needs.
+
+Encrypting the key file would serve the first goal and defeat the second. The private repository already holds every raw statement, including account numbers and social security numbers, in plaintext on the same disk; a ciphertext key beside plaintext SSNs protects nothing that the SSNs have not already given up. And an unattended cron job can only open an encrypted file with a passphrase supplied interactively — which cron cannot do — or with a decryption key stored beside it, which is the same security level as the plaintext file with more ways to misconfigure it.
+
+The rules:
+
+- **Configuration names the variable, never the value.** `config/audit.yaml` carries `api-key-env: PF_AUDIT_API_KEY`. That file is committed to the private repository precisely because it contains no secret.
+- **The file is parsed, not sourced, by the tooling.** A malformed or edited line cannot execute anything. The pipeline's shell entrypoint does source it, since it needs the variables exported for its children.
+- **The file takes precedence over the process environment**, because cron's environment is minimal and is not an interactive shell's. A secret that works when a person runs the script by hand and vanishes under cron is the classic unattended failure.
+- **A missing secret is a loud, specific state.** `pf secrets check` exits non-zero naming what is absent, and any stage whose tier depends on it reports that the tier did not run rather than reporting success.
+- **Ignoring is not proof of being ignored.** `pf secrets check` asks git whether anything under `secrets/` is actually tracked, which catches a file added before the ignore rule existed or force-added afterwards. Such a file is in history; the check says so and says to rotate the value.
+- **Nothing ever prints a value.** `pf secrets list` shows names, presence, and character count — enough to distinguish an empty string from a truncated copy, which are the mistakes that happen, and not enough to reconstruct anything.
+
+Adding a secret later means appending one line to that file and naming the variable in whichever configuration needs it. No code change is required for the check to cover it when the need is expressed in configuration.
+
 ---
 
 ## 6. The document registry
@@ -812,3 +831,13 @@ not hold from a claim that was never made.
 Also states the limit explicitly: pairing two documents to invent a period-end
 balance the institution never published is estimation, and the printed statement
 is the source if that number is wanted.
+
+### 2026-10-16 — the unattended pipeline: triage, audit, and secrets
+
+Building the cron entrypoint surfaced three things the specification described but did not connect.
+
+- **§6.2 — registration's two phases needed an automatic middle.** The specification requires judgment fields be filled before a document is usable, and forbids guessing them. It did not say how a document whose answers are *derivable* — type from the format that parsed it, period end from what is printed, account from its own reference mapped through configured last-four — gets those answers without a person. Added `pf triage`: it fills what the document or configuration already answers, finalizes what becomes complete, and leaves genuinely undecided fields marked and reported. Deriving a period start from a *different* document remains forbidden; §8.1's rule applies, and the registry schema no longer requires `period-start` on statements.
+- **§7.1 — quarantine became the acknowledgement mechanism.** §13 permits a violated invariant when the violation is explicitly recorded, and quarantine is that record. Three consequences were not stated and now are: a quarantined document is excluded from the balance chain as well as from generation, because a check that can never go green is a check that gets ignored; a document no format can classify is quarantined rather than left failing every run; and a record's *well-formedness* is independent of its data's trustworthiness, so triage repairs quarantined records' fields.
+- **§9.11 — a recorded coverage gap stops being a finding.** The section asked for gaps to be written down rather than worked around, without saying what writing one down should accomplish. Added `config/gaps.yaml`: `pf audit --record-gaps` writes detected holes with `reason: unexplained`, and an explained gap is not re-reported. Suppression is per gap, never per account.
+- **§5.7 — secrets.** Added the section. Credentials live in `data/secrets/env`, mode `0600`, ignored by the private repository; configuration names the variable and never holds the value; a missing secret is a loud state, not a skipped tier. The file is not encrypted, and §5.7 states why: the repository already holds plaintext SSNs on the same disk, and an unattended job can only open encrypted material with the key stored beside it.
+- **§13 — contradiction resolution needs evidence, not order.** Two documents disagreeing about one date must quarantine at least one, and choosing by sort order makes the surviving number arbitrary and permanent. The rule is now: prefer the document that verified its own figures, then the later retrieval (§6.4), and if neither separates them hold out **all** of them — a visible gap beats a silent guess.
