@@ -355,6 +355,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="report findings without quarantining")
     audit_p.add_argument("--json", action="store_true", help="machine-readable output")
     audit_p.add_argument(
+        "--record-gaps", action="store_true",
+        help="write detected coverage gaps to config/gaps.yaml with "
+             "reason: unexplained, so they become a list to annotate instead of "
+             "a finding to re-read every run")
+    audit_p.add_argument(
         "--llm", action="store_true",
         help="also run the sampled semantic tier: a model reads printed totals "
              "back from page images and disagreements mark the whole layout suspect. "
@@ -550,6 +555,9 @@ def _cmd_audit(args, roots) -> int:
             applied.append(doc_id)
 
     queue_path = audit_module.write_review_queue(roots, report)
+    gaps_path = None
+    if args.record_gaps:
+        gaps_path = audit_module.write_gap_record(roots, report.findings)
 
     if args.json:
         print(_json.dumps({
@@ -558,6 +566,7 @@ def _cmd_audit(args, roots) -> int:
             "quarantined_now": applied,
             "already_quarantined": sorted(set(report.quarantine) - set(applied)),
             "review_queue": str(queue_path) if queue_path else None,
+            "gaps_recorded": str(gaps_path) if gaps_path else None,
             "findings": [f.as_dict() for f in report.findings],
         }, indent=2))
     else:
@@ -579,6 +588,10 @@ def _cmd_audit(args, roots) -> int:
             print("\n  quarantine findings already recorded (nothing changed)")
         if not report.findings:
             print("  nothing flagged")
+        if gaps_path:
+            print(f"\n  wrote detected gaps to {roots.relative(gaps_path)} "
+                  "with reason: unexplained — annotate them and they stop "
+                  "being re-reported")
         if "not configured" in report.llm_tier:
             print("\n  NOTE: the semantic (LLM) tier did not run. A figure that is "
                   "well-formed, chains correctly, and means something else would "

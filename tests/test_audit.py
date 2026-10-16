@@ -342,3 +342,83 @@ def test_no_llm_config_is_stated_not_assumed(audited):
     """`pf audit` without an LLM must say the semantic tier did not run."""
     report = audit.audit(audited, None)
     assert "not configured" in report.llm_tier
+
+
+# --- recorded gaps stop being re-reported -------------------------------------------
+
+
+def _gap_rows():
+    """Monthly statements with one missing month."""
+    return [stmt(as_of=f"2024-{m:02d}-28", closing="1000.00") for m in (1, 2, 4, 5)]
+
+
+def test_an_unrecorded_gap_is_reported():
+    findings = audit.audit_statements(_gap_rows(), today=date(2024, 6, 1))
+    assert [f for f in findings if f.check == "coverage-hole"]
+
+
+def test_a_recorded_gap_is_not_reported_again():
+    """§9.11 wants gaps written down rather than worked around. The payoff has to
+    be that a written-down gap stops consuming attention, or the file is decoration
+    and the queue never shrinks."""
+    findings = audit.audit_statements(
+        _gap_rows(), today=date(2024, 6, 1),
+        known_gaps={("acct-a", "2024-02-28", "2024-04-28")})
+    assert not [f for f in findings if f.check == "coverage-hole"]
+
+
+def test_recording_one_gap_does_not_hide_another(roots):
+    """The suppression has to be per-gap, not per-account, or acknowledging one
+    historical hole would blind the audit to a new one in the same account."""
+    rows = [stmt(as_of=f"2024-{m:02d}-28", closing="1000.00") for m in (1, 2, 4, 5, 7, 8)]
+    findings = audit.audit_statements(
+        rows, today=date(2024, 9, 1),
+        known_gaps={("acct-a", "2024-02-28", "2024-04-28")})
+    holes = [f for f in findings if f.check == "coverage-hole"]
+    assert len(holes) == 1 and "2024-05-28" in holes[0].detail
+
+
+def test_write_gap_record_creates_annotatable_config(roots):
+    """Written with `reason: unexplained` rather than a guessed cause: the point is
+    to make the set of open questions a file, so 'answered' is a diff."""
+    import yaml
+
+    findings = audit.audit_statements(_gap_rows(), today=date(2024, 6, 1))
+    path = audit.write_gap_record(roots, findings)
+    assert path is not None
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    entry = data["gaps"][0]
+    assert entry["reason"] == "unexplained"
+    assert entry["account"] == "acct-a"
+    assert entry["from"] == "2024-02-28" and entry["to"] == "2024-04-28"
+
+
+def test_write_gap_record_is_idempotent(roots):
+    """A cron stage that appends on every run turns configuration into a log."""
+    findings = audit.audit_statements(_gap_rows(), today=date(2024, 6, 1))
+    audit.write_gap_record(roots, findings)
+    assert audit.write_gap_record(roots, findings) is None
+    import yaml
+
+    data = yaml.safe_load((roots.config / "gaps.yaml").read_text(encoding="utf-8"))
+    assert len(data["gaps"]) == 1
+
+
+def test_recorded_gaps_are_read_back_and_suppress(roots):
+    """The write and the read have to agree, or the loop does not close."""
+    import yaml
+
+    roots.config.mkdir(parents=True, exist_ok=True)
+    (roots.config / "gaps.yaml").write_text(yaml.safe_dump({
+        "version": 1,
+        "gaps": [{"account": "acct-a", "from": "2024-02-28", "to": "2024-04-28",
+                  "reason": "account did not exist yet"}]}), encoding="utf-8")
+    known = audit.recorded_gaps(roots)
+    assert ("acct-a", "2024-02-28", "2024-04-28") in known
+    report = audit.audit_statements(_gap_rows(), today=date(2024, 6, 1), known_gaps=known)
+    assert not [f for f in report if f.check == "coverage-hole"]
+
+
+def test_absent_gaps_file_is_not_an_error(roots):
+    assert audit.recorded_gaps(roots) == set()

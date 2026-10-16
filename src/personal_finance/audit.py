@@ -54,6 +54,79 @@ REVIEW = "review"
 #: "something structural happened", not "the market moved".
 JUMP_FRACTION = Decimal("0.60")
 
+#: Recorded, explained gaps. §9.11 requires a coverage gap to be written down
+#: rather than worked around; this is where "we know it is missing and why" lives.
+def recorded_gaps(roots: Roots) -> set[tuple[str, str, str]]:
+    """(account, from, to) triples a human has already explained.
+
+    A detected gap that has been recorded stops being a finding. Without this the
+    review queue never shrinks: the same dozen historical gaps are reported on
+    every run forever, and a queue that never empties is a queue nobody reads,
+    which means the genuinely new gap in it goes unnoticed too.
+    """
+    path = roots.config / "gaps.yaml"
+    if not path.exists():
+        return set()
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: set[tuple[str, str, str]] = set()
+    for entry in data.get("gaps") or []:
+        if not isinstance(entry, dict):
+            continue
+        out.add((str(entry.get("account")), str(entry.get("from")), str(entry.get("to"))))
+    return out
+
+
+def write_gap_record(roots: Roots, findings: list[Finding]) -> Path | None:
+    """Persist unexplained coverage gaps so a human can annotate rather than re-derive.
+
+    Written with `reason: unexplained` rather than a guessed cause. The point is to
+    make the set of open questions a file, so "answered" becomes a diff instead of
+    a memory.
+    """
+    holes = [f for f in findings if f.check == "coverage-hole"]
+    if not holes:
+        return None
+    import re
+
+    path = roots.config / "gaps.yaml"
+    existing: list[dict] = []
+    if path.exists():
+        import yaml
+
+        existing = ((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("gaps")
+                    or [])
+        known = {(str(e.get("account")), str(e.get("from")), str(e.get("to")))
+                 for e in existing if isinstance(e, dict)}
+    else:
+        known = set()
+    added = 0
+    for f in holes:
+        m = re.search(r"between (\d{4}-\d{2}-\d{2}) and (\d{4}-\d{2}-\d{2})", f.detail)
+        if not m:
+            continue
+        triple = (f.account, m.group(1), m.group(2))
+        if triple in known:
+            continue
+        existing.append({"account": triple[0], "from": triple[1], "to": triple[2],
+                         "reason": "unexplained"})
+        added += 1
+    if not added:
+        return None
+    import yaml
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "# Coverage gaps detected by `pf audit`, one entry per missing interval.\n"
+        "# Replace `reason: unexplained` with what actually happened — the account\n"
+        "# did not exist yet, the document was never issued, it was lost. An\n"
+        "# explained gap is not re-reported; an unexplained one is (§9.11).\n"
+        + yaml.safe_dump({"version": 1, "gaps": existing}, sort_keys=False),
+        encoding="utf-8")
+    return path
+
+
 #: A gap of more than this multiple of an account's own cadence is a coverage hole.
 CADENCE_SLACK = 1.6
 
@@ -126,9 +199,11 @@ def _statements(extractions) -> list[dict]:
     return out
 
 
-def audit_statements(statements: list[dict], today: date | None = None) -> list[Finding]:
+def audit_statements(statements: list[dict], today: date | None = None,
+                     known_gaps: set[tuple[str, str, str]] | None = None) -> list[Finding]:
     """Every deterministic check over a set of stated balances."""
     today = today or date.today()
+    known_gaps = known_gaps or set()
     findings: list[Finding] = []
     by_account: dict[str, list[dict]] = {}
     for row in statements:
@@ -207,6 +282,8 @@ def audit_statements(statements: list[dict], today: date | None = None) -> list[
                 threshold = cadence * CADENCE_SLACK
                 for a, b in zip(dates, dates[1:]):
                     if (b - a).days > threshold:
+                        if (account, a.isoformat(), b.isoformat()) in known_gaps:
+                            continue
                         findings.append(Finding(
                             account, "", "coverage-hole",
                             f"no statement between {a} and {b} ({(b - a).days} days) "
@@ -257,7 +334,8 @@ def audit(roots: Roots, extractions, today: date | None = None,
 
     statements = _statements(load_extractions(roots) if extractions is None else extractions)
     report = AuditReport(documents_reviewed=len({s["doc_id"] for s in statements}))
-    report.findings = audit_statements(statements, today=today)
+    report.findings = audit_statements(statements, today=today,
+                                       known_gaps=recorded_gaps(roots))
     report.quarantine = sorted({f.doc_id for f in report.findings
                                 if f.severity == QUARANTINE and f.doc_id})
     if llm_config is None:
