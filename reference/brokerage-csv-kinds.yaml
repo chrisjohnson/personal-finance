@@ -1,0 +1,187 @@
+# Brokerage bulk-export CSV transaction classification
+#
+# Maps the `Type` / `Transaction Type` / `Action` strings that institutions put in
+# their own exports to a semantic kind the ledger can act on. This is *format*
+# knowledge, so it lives in the public repository (§5.2): a taxonomy is not a
+# household's data. The mapping from a kind to a ledger account is private
+# configuration (§11) and is not here.
+#
+# ## Provenance
+#
+# Every key below was **observed in a real export**, not invented. The counts are
+# from the predecessor corpus (2,273 Vanguard rows, 165 Fidelity 401k rows, 601
+# hub-activity rows) and were enumerated rather than guessed, because the failure
+# mode of a hand-written taxonomy is that it covers the obvious cases and silently
+# drops the rest.
+#
+# `confidence` means what it says. `high` is a mapping that could not reasonably be
+# otherwise. `medium` is a reasonable reading of an ambiguous label that should be
+# checked against a statement before it is trusted to book a posting.
+#
+# ## The one that would have been a silent accounting error
+#
+# **`Change in Market Value` is not a transaction.** It is a valuation delta the
+# institution prints so the statement can explain where the balance went. Booking
+# it as income or expense would double-count every market move against the balance
+# assertions the statements already provide — and it is *large*, so the error would
+# dominate the ledger rather than hide in it. It is mapped to `ignore` explicitly
+# rather than left unmapped, so the decision is recorded and visible.
+#
+# ## Transfers are deliberately absent
+#
+# Conversions, rollovers, recharacterizations and account-to-account transfers are
+# listed under `deferred` with no kind. A transfer has two sides in two accounts and
+# must route through a clearing account so each side can be imported independently
+# and matched later (§9.6). That mechanism is not built. Booking one side as an
+# expense and the other as income would be worse than booking neither, so these
+# rows are extracted and reported as unbookable rather than guessed at.
+
+version: 1
+
+kinds:
+  # --- income ---------------------------------------------------------------
+  Dividend:
+    kind: income-dividend
+    confidence: high
+  "Reinvestment":
+    kind: income-dividend
+    reinvested: true
+    confidence: high
+  "Reinvestment (LT gain)":
+    kind: income-capital-gain
+    reinvested: true
+    confidence: high
+  "Reinvestment (ST gain)":
+    kind: income-capital-gain
+    reinvested: true
+    confidence: high
+  "DIVIDEND RECEIVED":
+    kind: income-dividend
+    confidence: high
+  "REINVESTMENT":
+    kind: income-dividend
+    reinvested: true
+    confidence: high
+
+  # --- purchases and sales ---------------------------------------------------
+  Buy:
+    kind: purchase
+    confidence: high
+  "Buy (exchange)":
+    kind: purchase
+    confidence: medium
+    note: an exchange's buy leg; the sell leg is a separate row and the pair needs §9.6 matching
+  Sell:
+    kind: sale
+    confidence: high
+  "Sell (exchange)":
+    kind: sale
+    confidence: medium
+  "Capital gain (LT)":
+    kind: income-capital-gain
+    confidence: high
+  "Capital gain (ST)":
+    kind: income-capital-gain
+    confidence: high
+
+  # --- contributions and withdrawals ----------------------------------------
+  Contribution:
+    kind: contribution
+    confidence: high
+  Contributions:
+    kind: contribution
+    confidence: high
+  "PARTIC CONTR CURRENT PARTICIPANT CUR YR":
+    kind: contribution
+    confidence: high
+  "CO CONTR CURRENT YR EMPLOYER CUR YR":
+    kind: contribution
+    confidence: high
+    note: employer match; still a contribution to the account, sourced from the employer
+  Rollover:
+    kind: contribution
+    confidence: medium
+    note: an incoming rollover is a contribution here and a withdrawal from wherever it came from
+  "Funds Received":
+    kind: contribution
+    confidence: medium
+
+  # --- cash movement inside one account --------------------------------------
+  "Sweep in":
+    kind: sweep-in
+    confidence: high
+  "Sweep out":
+    kind: sweep-out
+    confidence: high
+
+  # --- costs -----------------------------------------------------------------
+  Fee:
+    kind: expense
+    confidence: high
+  "RECORDKEEPING FEE":
+    kind: expense
+    confidence: high
+  "Withholding (Federal)":
+    kind: tax
+    confidence: high
+  "DEBIT CARD PURCHASE":
+    kind: expense
+    confidence: high
+    note: HSA debit; the merchant text is the payee
+  "DEBIT CARD PURCH ADJ":
+    kind: expense
+    confidence: medium
+    note: a correction to an earlier HSA debit; nets against the original
+  "BILL PAYMENT":
+    kind: expense
+    confidence: high
+    note: HSA bill payment; the payee is in the action text
+  "CHECK CARD":
+    kind: expense
+    confidence: high
+
+  # --- explicitly not transactions -------------------------------------------
+  "Change in Market Value":
+    kind: ignore
+    confidence: high
+    reason: >-
+      A valuation delta, not an event. The statement already asserts the ending
+      balance; booking the change as income or expense would double-count every
+      market move. Large enough to dominate the ledger if booked in error.
+  Adjustments:
+    kind: ignore
+    confidence: medium
+    reason: >-
+      A correction to a prior figure with no independent economic event. Recorded
+      rather than guessed; review if one ever carries a material amount.
+  "Exchange":
+    kind: ignore
+    confidence: low
+    reason: >-
+      Vanguard's combined exchange row. The buy and sell legs are not separable
+      from this line, and booking the net as either would misstate both. Needs
+      §9.6. The separate `Buy (exchange)` / `Sell (exchange)` rows are bookable.
+  "Net Exchanges":
+    kind: ignore
+    confidence: low
+    reason: >-
+      Fidelity nets an exchange into one row. The buy and sell legs are not
+      separable from this line, and booking the net amount as either would
+      misstate both. Needs the two-sided treatment in §9.6.
+
+# Observed but deliberately unbookable until clearing accounts exist (§9.6).
+# Listed so that an unbookable row is a known category rather than a surprise.
+deferred:
+  - "Conversion"
+  - "Conversion (incoming)"
+  - "Conversion (outgoing)"
+  - "Share Conversion (incoming)"
+  - "Share Conversion (outgoing)"
+  - "Recharacterization (incoming)"
+  - "Recharacterization (outgoing)"
+  - "Rollover (incoming)"
+  - "Rollover (outgoing)"
+  - "Transfer"
+  - "Transfer In/Transfer Out"
+  - "TRANSFER FROM"
+  - "TRANSFER TO"

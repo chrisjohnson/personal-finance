@@ -28,6 +28,7 @@ failure mode worse than a crash is a wrong number that looks plausible.
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import io
 import re
@@ -36,8 +37,9 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-#: Trailing digit run in a Vanguard-style account label, e.g. "… Brokerage Account —
-#: 66523110 (Self-managed)". Only the last four of it are ever emitted.
+#: Trailing digit run in a Vanguard-style account label: the account's full number
+#: followed by an optional parenthesized qualifier and an optional footnote marker.
+#: Only the last four digits of it are ever emitted.
 # Trailing digits, tolerating a footnote marker and/or a parenthesized qualifier:
 # Vanguard appends `*` to some account labels, and the first version returned None
 # for every row of a real export because of it — silently producing records with no
@@ -186,6 +188,58 @@ def normalize_description(text: str) -> str:
     return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
+@functools.lru_cache(maxsize=1)
+def _kind_table() -> dict[str, dict]:
+    """The public taxonomy of what each institution's type string means."""
+    import yaml
+
+    path = Path(__file__).resolve().parents[2] / "reference" / "brokerage-csv-kinds.yaml"
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+
+def classify_kind(type_string: str | None) -> tuple[str | None, str | None]:
+    """(kind, note) for an institution's own type label.
+
+    Exact match first, then longest prefix, because Fidelity's hub export embeds
+    the payee inside the action (`DEBIT CARD PURCHASE KROGER #0264 (Cash)`) and a
+    trailing `(Cash)` also has to be tolerated. Prefix matching is ordered longest
+    first so `Reinvestment (LT gain)` is not swallowed by `Reinvestment`.
+
+    Returns `(None, reason)` when nothing matches. An unknown type is not defaulted
+    to anything: a row booked under a guessed kind is a wrong ledger, and the
+    reference file is the thing to edit.
+    """
+    if not type_string:
+        return None, "no type on the row"
+    table = (_kind_table().get("kinds") or {})
+    text = str(type_string).strip()
+    cleaned = re.sub(r"\s*\(Cash\)\s*$", "", text)
+    for candidate in (text, cleaned):
+        entry = table.get(candidate)
+        if entry:
+            return str(entry.get("kind") or ""), None
+    for key in sorted(table, key=len, reverse=True):
+        if cleaned.startswith(key):
+            entry = table[key]
+            return str(entry.get("kind") or ""), None
+    deferred = _kind_table().get("deferred") or []
+    for key in sorted((str(d) for d in deferred), key=len, reverse=True):
+        if cleaned.startswith(key):
+            return None, ("two-sided transfer: needs clearing accounts (§9.6), "
+                          "not booked by design")
+    # The raw text is deliberately not echoed here. `raw-description` already
+    # carries the source verbatim (§8); repeating it in a second field would give a
+    # full account number two places to leak from, and institution type strings in
+    # this corpus really do contain them, in labels like "TRANSFER FROM <digits>").
+    # The reason
+    # names the remedy, which is the only thing a reader needs that is not already
+    # stored elsewhere.
+    return None, ("unrecognized transaction type; add it to "
+                  "reference/brokerage-csv-kinds.yaml")
+
+
 @dataclass
 class CsvFormat:
     name: str
@@ -259,6 +313,11 @@ class VanguardTransactions(CsvFormat):
             symbol = (row.get(c_symbol or "") or "").strip()
             if symbol:
                 record["security-id"] = symbol
+            kind, why = classify_kind(row.get(c_type or ""))
+            if kind:
+                record["kind"] = kind
+            else:
+                record["unbookable-reason"] = why
             records.append(record)
         return records
 
@@ -377,6 +436,11 @@ class FidelityTransactions(CsvFormat):
             price = parse_money(row.get(c_price or ""))
             if price is not None:
                 record["price"] = str(price)
+            kind, why = classify_kind(row.get(c_action or ""))
+            if kind:
+                record["kind"] = kind
+            else:
+                record["unbookable-reason"] = why
             records.append(record)
         return records
 
@@ -461,6 +525,11 @@ class FidelityHubActivity(CsvFormat):
                     value = parse_money(row.get(column))
                     if value is not None and value != 0:
                         record[key] = str(value)
+            kind, why = classify_kind(row.get(c_action or ""))
+            if kind:
+                record["kind"] = kind
+            else:
+                record["unbookable-reason"] = why
             records.append(record)
         return records
 
