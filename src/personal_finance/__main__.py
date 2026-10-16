@@ -309,6 +309,46 @@ def build_parser() -> argparse.ArgumentParser:
             "and records the move in history. Nothing is ever overwritten or deleted."
         ),
     )
+    tri = sub.add_parser(
+        "triage",
+        help="fill derivable registry fields and finalize what becomes complete",
+        description=(
+            "The stage that lets registration proceed unattended. For each staged "
+            "record it fills what the document or configuration already answers — "
+            "type, period end, institution, account via last-four mapping, owner "
+            "when the household is unambiguous — and finalizes records that become "
+            "complete. Fields that remain genuinely undecided stay marked and are "
+            "reported, rather than guessed. With an LLM configured in the private "
+            "repository, remaining fields are proposed by the model and accepted "
+            "only if they pass the same validation a human answer would."
+        ),
+    )
+    _add_root_options(tri)
+    tri.add_argument("--dry-run", action="store_true", help="report without writing")
+    tri.add_argument("--llm", action="store_true",
+                     help="enable the model tier for fields derivation could not settle")
+    tri.add_argument("doc_ids", nargs="*", help="specific document identifiers")
+
+    audit_p = sub.add_parser(
+        "audit",
+        help="review extracted statements and quarantine what cannot be trusted",
+        description=(
+            "The autonomous review stage. Deterministic checks run on every "
+            "document: contradictions between documents about one date, negative "
+            "or future-dated balances, missing totals, chain breaks, coverage "
+            "holes, implausible moves, and documents that state a figure they "
+            "cannot check. Findings that mean a number is certainly wrong "
+            "quarantine the document, which removes it from the ledger rather "
+            "than publishing it; findings that mean a number is unusual but "
+            "plausible are written to the review queue and do not block. Pass "
+            "--dry-run to report without changing anything."
+        ),
+    )
+    _add_root_options(audit_p)
+    audit_p.add_argument("--dry-run", action="store_true",
+                         help="report findings without quarantining")
+    audit_p.add_argument("--json", action="store_true", help="machine-readable output")
+
     survey = sub.add_parser(
         "survey",
         help="report what a directory of documents would need before registration",
@@ -402,6 +442,119 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+
+
+def _cmd_triage(args, roots) -> int:
+    """`pf triage` — derive what can be derived, report the rest."""
+    from . import triage as triage_module
+
+    client = None
+    if args.llm:
+        client = _audit_llm_client(roots)
+        if client is None:
+            print("triage: --llm requested but no LLM is configured in "
+                  "config/audit.yaml; running derivation only", file=sys.stderr)
+
+    results = triage_module.triage(roots, apply=not args.dry_run,
+                                    llm_client=client, doc_ids=args.doc_ids or None)
+    if not results:
+        print("triage: nothing staged")
+        return 0
+    changed = [r for r in results if r.changed]
+    finalized = [r for r in results if r.finalized]
+    stuck = [r for r in results if r.still_marked]
+    print(f"triage: {len(results)} record(s), {len(changed)} filled fields, "
+          f"{len(finalized)} finalized, {len(stuck)} still needing a human")
+    for r in results:
+        if r.filled:
+            print(f"  {r.doc_id}: +{', '.join(r.filled)}")
+        for note in r.notes:
+            print(f"    · {note}")
+        if r.llm_proposals:
+            print(f"    llm proposed: {r.llm_proposals}")
+        if r.llm_rejected:
+            print(f"    llm rejected (failed validation): {', '.join(r.llm_rejected)}")
+        if r.still_marked:
+            print(f"    STILL NEEDS HUMAN: {', '.join(r.still_marked)}")
+    if args.dry_run:
+        print("  (dry run: nothing written)")
+    return 1 if stuck else 0
+
+
+def _audit_llm_client(roots):
+    """Build the audit/triage LLM client from private configuration, or None."""
+    from . import audit as audit_module
+    from .llmclient import LLMClient
+
+    config = audit_module.load_llm_config(roots)
+    if config is None:
+        return None
+    return LLMClient(config)
+
+
+def _cmd_audit(args, roots) -> int:
+    """`pf audit` — the stage that decides what the ledger may contain."""
+    import json as _json
+
+    from . import audit as audit_module
+    from . import registry
+
+    report = audit_module.audit(roots, None)
+    applied: list[str] = []
+
+    if not args.dry_run and report.quarantine:
+        records = registry.load_registry(roots)
+        by_doc = {r.get("doc-id"): r for r in records.values()}
+        reasons = {}
+        for finding in report.blocking:
+            reasons.setdefault(finding.doc_id, []).append(f"{finding.check}: {finding.detail}")
+        for doc_id in report.quarantine:
+            record = by_doc.get(doc_id)
+            if record is None or record.get("status") == "quarantined":
+                continue
+            registry.set_status(
+                roots, record, "quarantined",
+                "pf audit — " + "; ".join(reasons.get(doc_id, ["unspecified finding"])[:2]),
+            )
+            applied.append(doc_id)
+
+    queue_path = audit_module.write_review_queue(roots, report)
+
+    if args.json:
+        print(_json.dumps({
+            "summary": report.summary(),
+            "documents_reviewed": report.documents_reviewed,
+            "quarantined_now": applied,
+            "already_quarantined": sorted(set(report.quarantine) - set(applied)),
+            "review_queue": str(queue_path) if queue_path else None,
+            "findings": [f.as_dict() for f in report.findings],
+        }, indent=2))
+    else:
+        print(f"audit: {report.summary()}")
+        if report.blocking:
+            print(f"\n  blocking ({len(report.blocking)}):")
+            for f in report.blocking[:20]:
+                print(f"    [{f.check}] {f.account}: {f.detail}")
+        if report.review:
+            print(f"\n  for review ({len(report.review)}):")
+            for f in report.review[:20]:
+                print(f"    [{f.check}] {f.account}: {f.detail}")
+            if len(report.review) > 20:
+                print(f"    ... {len(report.review) - 20} more in the review queue")
+        if applied:
+            print(f"\n  quarantined {len(applied)} document(s); regenerate to drop their "
+                  "postings from the ledger")
+        elif report.quarantine:
+            print("\n  quarantine findings already recorded (nothing changed)")
+        if not report.findings:
+            print("  nothing flagged")
+        if "not configured" in report.llm_tier:
+            print("\n  NOTE: the semantic (LLM) tier did not run. A figure that is "
+                  "well-formed, chains correctly, and means something else would "
+                  "not be caught by this run.")
+    return 1 if report.blocking else 0
+
+
 def _cmd_survey(args) -> int:
     """`pf survey` — plan a bulk import without touching anything."""
     from pathlib import Path
@@ -473,6 +626,12 @@ def main(argv: list[str] | None = None) -> int:
         print(("dry run — " if args.dry_run else "") + "bootstrap:")
         print(report.render())
         return 1 if report.aborted else 0
+
+    if args.command == "triage":
+        return _cmd_triage(args, roots)
+
+    if args.command == "audit":
+        return _cmd_audit(args, roots)
 
     if args.command == "survey":
         return _cmd_survey(args)

@@ -441,6 +441,14 @@ def finalize(roots: Roots, record: dict, *, dry_run: bool = False) -> Path | Non
             "reason": "registration finalized once judgment fields were supplied",
         }
     )
+    # Persist here rather than leaving it to the caller. The file has already
+    # moved by this point: a caller that forgot the save left the registry
+    # pointing at a path that no longer existed and the raw file sitting at a
+    # path no record mentioned — both §13 violations, and neither visible until
+    # extraction failed with "raw file missing". "the file moved" and "the record
+    # knows where" are one fact, so they belong in one function. Callers that also
+    # save are unaffected: save_record is idempotent and removes stale copies.
+    save_record(roots, record)
     return target
 
 
@@ -498,7 +506,19 @@ def set_status(roots: Roots, record: dict, status: str, reason: str) -> Path:
         "change": f"status {prior} -> {status}: {reason.strip()}",
         "reason": reason.strip(),
     })
-    return save_record(roots, record)
+    path = save_record(roots, record)
+    # Status is what generation filters on, so changing it must invalidate the
+    # record cache or the very next in-process generate still sees the old
+    # status. Separate cron stages run in separate processes and never noticed;
+    # a single process doing audit-then-generate published a quarantined
+    # document's postings anyway. Importing lazily avoids a module cycle.
+    try:
+        from . import generate as _generate
+
+        _generate.clear_caches()
+    except Exception:  # noqa: BLE001 - a stale cache is bad, a crash is worse
+        pass
+    return path
 
 
 def quarantined(roots: Roots) -> list[dict]:

@@ -483,3 +483,196 @@ def test_status_withholds_identifiers_unless_asked(roots, capsys):
     assert main(["status", "--verbose", *base]) == 0
     loud = capsys.readouterr().out
     assert "example-hidden-card" in loud and "example-employer-acme" in loud
+
+
+def test_audit_quarantines_a_bad_document_and_it_leaves_the_ledger(roots, capsys):
+    """The autonomy contract, end to end.
+
+    A document whose figures contradict another document for the same date must
+    be detected by `pf audit`, quarantined by it without a human in the loop, and
+    absent from the regenerated ledger. If any link in that chain needs a person,
+    the pipeline is not autonomous however good the individual checks are.
+    """
+    import hashlib
+
+    from personal_finance import registry
+    from personal_finance.__main__ import main
+    from tests.test_pdfstat import activity_page, build_pdf
+
+    base = ["--repo", str(roots.repo), "--data", str(roots.data)]
+    main(["bootstrap", *base])
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-checking\n    institution: example-custodian\n"
+        '    last4: "3456"\n    type: bank\n    owner: self\n'
+        "    tax-treatment: taxable\n    opened: \"2020-01-01\"\n"
+        "    balance-assertions: asserted\n",
+        encoding="utf-8",
+    )
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+
+    def register(name: str, pdf_bytes: bytes, doc_id: str) -> dict:
+        record = {
+            "doc-id": doc_id, "sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+            "size": len(pdf_bytes), "path": f"2024/statements/{doc_id}.pdf",
+            "original-filename": name, "doc-type": "statement",
+            "institution": "example-custodian", "accounts": ["example-checking"],
+            "owner": "self", "period-start": "2024-01-01", "period-end": "2024-01-31",
+            "retrieved": "2024-02-01", "registered": "2024-02-01T00:00:00+00:00",
+            "retrieval": "portal", "description": name, "status": "active", "history": [],
+        }
+        (roots.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
+        (roots.raw / record["path"]).write_bytes(pdf_bytes)
+        registry.save_record(roots, record)
+        return record
+
+    good = register("jan.pdf", activity_page(closing="1,000.00", opening="900.00",
+                                             deposits="100.00", change="0.00",
+                                             dividends="0.00"), "d-" + "1" * 16)
+    # Same period end, different stated total: at least one is wrong.
+    bad = register("jan-contradiction.pdf",
+                   activity_page(closing="2,500.00", opening="900.00",
+                                 deposits="1,600.00", change="0.00", dividends="0.00"),
+                   "d-" + "2" * 16)
+
+    from personal_finance import extraction as ex
+    from personal_finance import generate as gen
+    from personal_finance.extraction import ExtractorRegistry
+    for record in (good, bad):
+        ex.extract_document(roots, record, ExtractorRegistry([]))
+    gen.clear_caches()
+    registry._cache.clear() if hasattr(registry, "_cache") else None
+
+    files, report = gen.generate(roots)
+    gen.write_generated(roots, files)
+    assert report.assertions == 2, dict(report.skipped)
+
+    # --dry-run must not change state, then the real run quarantines.
+    assert main(["audit", *base, "--dry-run"]) == 1
+    assert registry.load_registry(roots)[good["sha256"]]["status"] == "active"
+
+    assert main(["audit", *base]) == 1
+    statuses = {r["doc-id"]: r["status"] for r in registry.load_registry(roots).values()}
+    quarantined = {k for k, v in statuses.items() if v == "quarantined"}
+    assert quarantined, "a contradiction should quarantine without a human deciding"
+    assert "pf audit" in next(
+        h["reason"] for r in registry.load_registry(roots).values()
+        if r["status"] == "quarantined" for h in r["history"] if "reason" in h)
+
+    gen.clear_caches()
+    registry._cache.clear() if hasattr(registry, "_cache") else None
+    files, report = gen.generate(roots)
+    gen.write_generated(roots, files)
+    assert report.assertions == 1, "the quarantined document's assertion must be gone"
+    assert report.quarantined
+
+    # The review queue is written, because cron discards stdout.
+    assert (roots.data / "review-queue.json").exists()
+
+
+def test_finalize_persists_the_new_path_without_the_caller_saving(roots):
+    """The file moving and the record knowing where it went are one fact.
+
+    Before this, `finalize()` moved the file and mutated the dict, and every
+    caller had to remember to save. One caller forgot, and the result was a
+    registry pointing at a path that no longer existed while the raw file sat at
+    a path no record mentioned — two §13 violations that only surfaced later as
+    "raw file missing" during extraction.
+    """
+    from personal_finance import registry
+    from tests.test_pdfstat import overview_page
+
+    from personal_finance.bootstrap import run as bootstrap_run
+    bootstrap_run(roots)
+
+    payload = overview_page()
+    digest = __import__("hashlib").sha256(payload).hexdigest()
+    record = {
+        "doc-id": f"d-{digest[:16]}", "sha256": digest, "size": len(payload),
+        "path": f"_inbox/d-{digest[:16]}.pdf",
+        "original-filename": "2024-03-31_statement.pdf", "doc-type": "statement",
+        "institution": "example-custodian", "accounts": ["example-checking"],
+        "owner": "self", "period-end": "2024-03-31", "retrieved": "2024-04-03",
+        "registered": "2024-04-03T00:00:00+00:00", "retrieval": "portal",
+        "description": "March statement", "status": "active", "history": [],
+    }
+    (roots.raw / "_inbox").mkdir(parents=True, exist_ok=True)
+    (roots.raw / record["path"]).write_bytes(payload)
+    registry.save_record(roots, record)
+
+    target = registry.finalize(roots, record)   # no save_record call
+    assert target is not None and target.exists()
+
+    on_disk = registry.load_registry(roots)[digest]
+    assert on_disk["path"] == str(target.relative_to(roots.raw)), \
+        "the record on disk must know where the file went"
+    assert not (roots.raw / f"_inbox/d-{digest[:16]}.pdf").exists()
+    assert not registry.verify_raw(roots), "raw <-> registry must agree after finalize"
+
+
+def test_the_cron_sequence_converges_to_green(roots, capsys):
+    """The autonomy contract, as one test.
+
+    Documents appear in `inbox/`. Then register, triage, extract, audit, generate
+    and check run in the order `scripts/run-pipeline.sh` uses, with no human
+    between any of them, and the result is a valid ledger plus a clean check.
+    One planted contradiction is caught and quarantined by the audit stage on its
+    own — and, critically, quarantining it does not leave the pipeline red: the
+    second run converges.
+
+    A pipeline that needs a person at every stage is a set of tools, not an
+    automation. This test is the difference.
+    """
+    from personal_finance import registry
+    from personal_finance.__main__ import main
+    from tests.test_pdfstat import activity_page
+
+    base = ["--repo", str(roots.repo), "--data", str(roots.data)]
+    main(["bootstrap", *base])
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-checking\n    institution: example-custodian\n"
+        "    type: bank\n    owner: self\n    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n    balance-assertions: asserted\n',
+        encoding="utf-8",
+    )
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+    (roots.config / "triage.yaml").write_text(
+        'version: 1\nretrieval-defaults:\n  "*": portal\n', encoding="utf-8")
+    (roots.config / "household.yaml").write_text(
+        'version: 1\npeople:\n  - id: self\n    tax-role: primary\n'
+        'currency: USD\ntax-jurisdictions:\n  state: "IL"\n',
+        encoding="utf-8",
+    )
+
+    inbox = roots.inbox
+    inbox.mkdir(parents=True, exist_ok=True)
+    (inbox / "jan.pdf").write_bytes(activity_page(
+        closing="1,000.00", opening="900.00", deposits="100.00", change="0.00",
+        dividends="0.00", as_of="January 31, 2024", opening_as_of="January 1, 2024"))
+    (inbox / "feb.pdf").write_bytes(activity_page(
+        closing="1,100.00", opening="1,000.00", deposits="100.00", change="0.00",
+        dividends="0.00", as_of="February 29, 2024", opening_as_of="January 31, 2024"))
+    (inbox / "jan-contradiction.pdf").write_bytes(activity_page(
+        closing="9,999.00", opening="900.00", deposits="9,099.00", change="0.00",
+        dividends="0.00", as_of="January 31, 2024", opening_as_of="January 1, 2024"))
+
+    assert main(["register", *base]) == 0
+    assert main(["triage", *base]) in (0, 1)
+    assert main(["extract", *base, "--all"]) == 0
+    # audit finds the contradiction and quarantines it without asking anyone
+    assert main(["audit", *base]) == 1
+    statuses = {r["doc-id"]: r["status"] for r in registry.load_registry(roots).values()}
+    assert "quarantined" in statuses.values(), statuses
+    assert main(["generate", *base]) == 0
+
+    # The ledger holds exactly the two trustworthy balances.
+    body = (roots.ledger / "generated/balances/2024.beancount").read_text(encoding="utf-8")
+    diag = {r["doc-id"]: (r["status"], r.get("period-end"))
+            for r in registry.load_registry(roots).values()}
+    assert "1000.00" in body and "1100.00" in body and "9999.00" not in body, \
+        f"records={diag}\n--- generated ---\n{body}"
+
+    # Second pass: nothing left to quarantine, so the run converges.
+    assert main(["audit", *base]) == 0, "quarantine must resolve, not leave a permanent red"
+    assert main(["check", *base, "--invariants"]) == 0

@@ -189,3 +189,31 @@ def test_summary_mentions_corroboration_only_when_it_happened():
     assert "1 corroborated" in build_chain(rows).summary()
     plain = build_chain([stmt("a", "2019-12-31", "100.00")])
     assert "corroborated" not in plain.summary()
+
+
+def test_quarantined_documents_do_not_poison_the_chain():
+    """Quarantine has to *resolve* the failure it is applied to.
+
+    If a quarantined statement still participated in the chain, the invariant
+    would keep failing on that statement's numbers forever, and a check that can
+    never go green is a check that gets ignored. This is the property that makes
+    automatic quarantine safe to run from cron.
+    """
+    good = {"doc-id": "d-1", "status": "active"}
+    bad = {"doc-id": "d-2", "status": "quarantined"}
+    doc = lambda did, end, close, opening=None, start=None: {"header": {"doc-id": did}, "records": [
+        {"type": "statement-summary", "account-slug": "a", "period-end": end,
+         "closing-balance": close,
+         **({"opening-balance": opening} if opening else {}),
+         **({"period-start": start} if start else {})}]}
+
+    # d-2 states an impossible value for 2024-01-31 that breaks the link to Feb.
+    extractions = [
+        (good, doc("d-1", "2024-01-31", "1000.00")),
+        (bad, doc("d-2", "2024-01-31", "9999.00")),
+        (good, doc("d-3", "2024-02-29", "1100.00", "1000.00", "2024-01-31")),
+    ]
+    report = chain_from_extractions(extractions)
+    assert report.contradictions == [], [l.detail for l in report.contradictions]
+    assert report.broken == [], [l.detail for l in report.broken]
+    assert len(report.verified) == 1

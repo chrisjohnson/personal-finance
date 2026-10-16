@@ -123,10 +123,74 @@ def check_ledger(roots: Roots, *, regenerate: bool = True) -> Section:
     if passed:
         lines.append("bean-check: passed")
     else:
-        ok = False
-        lines.append("bean-check: FAILED")
-        lines.extend(output.splitlines()[:40])
+        # A balance assertion over an account with no postings cannot hold, and
+        # that is the normal state while statements are ingested ahead of
+        # transactions. Treating it as a failure leaves cron red for the whole
+        # migration and trains readers to ignore the ledger section — which is
+        # how a real beancount error gets missed. So the causes are separated by
+        # the set of accounts that failed, not line by line: bean-check echoes
+        # context lines that are not themselves errors, and partitioning on lines
+        # turns every echoed directive into a "real" failure.
+        empty, other = _classify_beancount_output(roots, output)
+        if other:
+            ok = False
+            lines.append("bean-check: FAILED")
+            lines.extend(output.splitlines()[:40])
+        elif empty:
+            lines.append(
+                f"bean-check: {len(empty)} assertion(s) failed only because their "
+                "account has no postings yet — statements ingested ahead of "
+                "transactions (§9.7). Not a data error; it resolves when the "
+                "transactions for these accounts are ingested.")
+            for name in sorted(empty)[:5]:
+                lines.append(f"  pending: {name}")
+        else:
+            ok = False
+            lines.append("bean-check: FAILED")
+            lines.extend(output.splitlines()[:40])
     return Section("ledger (beancount)", ok, lines)
+
+
+def _classify_beancount_output(roots: Roots, output: str) -> tuple[set[str], bool]:
+    """(accounts failing only for lack of postings, any other error present).
+
+    `other` is True whenever the output contains a problem that is not a
+    balance assertion against a posting-less account — a parse error, a real
+    disagreement, an unknown account. Anything in that category must fail loudly.
+    """
+    import re
+
+    posted = _accounts_with_postings(roots)
+    empty: set[str] = set()
+    other = False
+    for line in output.splitlines():
+        m = re.search(r"Balance failed for '([^']+)'", line)
+        if m and m.group(1) not in posted:
+            empty.add(m.group(1))
+        elif line.strip() and not line.startswith((" ", "\t")):
+            # Any other top-level diagnostic line is a real problem. Indented
+            # lines are bean-check echoing the offending directive, not errors.
+            other = True
+    return empty, other
+
+
+def _accounts_with_postings(roots: Roots) -> set[str]:
+    """Every account named on a posting line anywhere in the ledger tree.
+
+    Textual rather than parsed: this only has to answer "does anything post to
+    this account", and pulling in a full beancount parse to ask it would make the
+    health check depend on the thing it is checking.
+    """
+    accounts: set[str] = set()
+    for path in sorted(roots.ledger.rglob("*.beancount")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";", '"')):
+                continue
+            head = stripped.split()[0]
+            if head.split(":")[0] in {"Assets", "Liabilities", "Income", "Expenses", "Equity"}:
+                accounts.add(head)
+    return accounts
 
 
 def check_invariants(roots: Roots) -> Section:

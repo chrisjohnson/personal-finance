@@ -1,0 +1,289 @@
+"""Autonomous review of extracted statements: decide what to trust, what to hold.
+
+This is the stage that lets the pipeline run unattended. Everything before it
+transcribes; everything after it publishes. Without it, a document that parses
+cleanly and says something impossible reaches the ledger with a straight face —
+which is the failure mode that matters, because a parse failure is loud and a
+plausible wrong number is not.
+
+Two tiers, deliberately separated by cost:
+
+**Deterministic (always, free).** Checks that need no judgement: a balance that
+contradicts another document for the same date, a statement dated in the future,
+a negative account value, a chain link that does not hold, a period with no
+statement at all. These run on every document every time.
+
+**Sampled LLM (optional, costs money).** A model reads the printed figure from a
+rendered region of the document and the extracted value is compared against it.
+This is the only tier that can catch a figure that is well-formed, chains
+correctly, and *means something else* — a balance printed net of a plan loan, say.
+It samples rather than reads everything because parser errors are systematic: one
+bad document means every document sharing that layout is suspect, so a small
+sample represents the population and a failure quarantines the fingerprint, not
+the file.
+
+**Outcomes are `quarantine` or `review`, never a silent pass.** Quarantined
+documents are excluded from generation (§7.1) and the exclusion is visible in
+`pf check`. Review items are reported and counted but do not block, because a
+pipeline that halts on every unusual-but-real event (a rollover empties an
+account) trains its operator to ignore it.
+
+The LLM tier is configured in the *private* repository. If it is not configured,
+this module says so in its output rather than quietly auditing less than it
+appears to.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from .bootstrap import Roots
+
+#: A finding that blocks publication.
+QUARANTINE = "quarantine"
+#: A finding that is reported and counted but does not block.
+REVIEW = "review"
+
+#: Balances moving by more than this between consecutive statements are flagged.
+#: Set well above ordinary market movement (a bad year is ~25%) so the signal is
+#: "something structural happened", not "the market moved".
+JUMP_FRACTION = Decimal("0.60")
+
+#: A gap of more than this multiple of an account's own cadence is a coverage hole.
+CADENCE_SLACK = 1.6
+
+
+@dataclass
+class Finding:
+    account: str
+    doc_id: str
+    check: str
+    detail: str
+    severity: str
+
+    def as_dict(self) -> dict:
+        return {"account": self.account, "doc-id": self.doc_id, "check": self.check,
+                "detail": self.detail, "severity": self.severity}
+
+
+@dataclass
+class AuditReport:
+    findings: list[Finding] = field(default_factory=list)
+    documents_reviewed: int = 0
+    llm_tier: str = "not configured"
+    #: doc-ids the audit says should be quarantined.
+    quarantine: list[str] = field(default_factory=list)
+
+    @property
+    def blocking(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == QUARANTINE]
+
+    @property
+    def review(self) -> list[Finding]:
+        return [f for f in self.findings if f.severity == REVIEW]
+
+    def summary(self) -> str:
+        return (f"{self.documents_reviewed} documents reviewed, "
+                f"{len(self.blocking)} to quarantine, {len(self.review)} for review, "
+                f"LLM tier: {self.llm_tier}")
+
+
+def _month(key: str) -> date:
+    return date.fromisoformat(key[:10])
+
+
+def _statements(extractions) -> list[dict]:
+    """Flatten extraction documents into one row per stated balance."""
+    out: list[dict] = []
+    for record, document in extractions:
+        if record.get("status") == "quarantined":
+            continue
+        doc_id = document.get("header", {}).get("doc-id", "?")
+        institution = str(record.get("institution") or "unknown")
+        for rec in document.get("records") or []:
+            if rec.get("type") != "statement-summary":
+                continue
+            as_of = rec.get("period-end") or rec.get("as-of")
+            if not as_of:
+                continue
+            out.append({
+                "doc_id": doc_id,
+                "account": str(rec.get("account-slug") or rec.get("account-ref")
+                               or institution),
+                "institution": institution,
+                "as_of": str(as_of),
+                "closing": Decimal(str(rec["closing-balance"])) if rec.get("closing-balance") else None,
+                "opening": Decimal(str(rec["opening-balance"])) if rec.get("opening-balance") else None,
+                "opening_as_of": rec.get("period-start"),
+                "verification": str(rec.get("self-verification", "absent")),
+                "note": str(rec.get("note") or ""),
+            })
+    return out
+
+
+def audit_statements(statements: list[dict], today: date | None = None) -> list[Finding]:
+    """Every deterministic check over a set of stated balances."""
+    today = today or date.today()
+    findings: list[Finding] = []
+    by_account: dict[str, list[dict]] = {}
+    for row in statements:
+        by_account.setdefault(row["account"], []).append(row)
+
+    for account, rows in sorted(by_account.items()):
+        rows.sort(key=lambda r: r["as_of"])
+
+        # --- per-document checks -------------------------------------------
+        for row in rows:
+            if row["closing"] is None:
+                findings.append(Finding(account, row["doc_id"], "missing-total",
+                                        "no closing balance was extracted", QUARANTINE))
+                continue
+            if row["closing"] < 0:
+                findings.append(Finding(
+                    account, row["doc_id"], "negative-balance",
+                    f"closing balance is {row['closing']}; an account value is not "
+                    "negative, so this is a misread", QUARANTINE))
+            if _month(row["as_of"]) > today:
+                findings.append(Finding(
+                    account, row["doc_id"], "future-dated",
+                    f"statement dated {row['as_of']} is in the future", QUARANTINE))
+            if row["verification"] == "absent":
+                findings.append(Finding(
+                    account, row["doc_id"], "unverifiable",
+                    "the document states a balance it cannot check by any means "
+                    "available to it", REVIEW))
+            if "inconclusive" in row["note"]:
+                findings.append(Finding(
+                    account, row["doc_id"], "cross-check-inconclusive",
+                    row["note"], REVIEW))
+            if row["closing"] == 0:
+                findings.append(Finding(
+                    account, row["doc_id"], "zero-balance",
+                    "closing balance is zero; possible for a closed or emptied "
+                    "account, confirm against the document", REVIEW))
+
+        # --- two documents, one date ---------------------------------------
+        by_date: dict[str, list[dict]] = {}
+        for row in rows:
+            by_date.setdefault(row["as_of"], []).append(row)
+        for period_end, group in sorted(by_date.items()):
+            values = {g["closing"] for g in group if g["closing"] is not None}
+            if len(group) > 1 and len(values) > 1:
+                findings.append(Finding(
+                    account, group[0]["doc_id"], "contradiction",
+                    f"{len(group)} documents state different balances for {period_end} "
+                    f"({', '.join(str(v) for v in sorted(values))}); the ledger cannot "
+                    "hold both", QUARANTINE))
+
+        # --- movement between consecutive periods --------------------------
+        ordered = [g[0] for _, g in sorted(by_date.items())]
+        for prev, cur in zip(ordered, ordered[1:]):
+            if not prev["closing"] or cur["closing"] is None:
+                continue
+            if prev["closing"] == 0:
+                continue
+            fraction = abs(cur["closing"] - prev["closing"]) / abs(prev["closing"])
+            if fraction > JUMP_FRACTION:
+                findings.append(Finding(
+                    account, cur["doc_id"], "implausible-jump",
+                    f"{prev['as_of']} {prev['closing']} -> {cur['as_of']} "
+                    f"{cur['closing']} is a {fraction:.0%} move; a rollover or "
+                    "transfer explains this, a misread also does", REVIEW))
+
+        # --- coverage holes -------------------------------------------------
+        # Derived from the account's own cadence rather than an assumed monthly or
+        # quarterly schedule, because the corpus contains both and a fixed
+        # expectation would invent gaps in one or miss real gaps in the other.
+        dates = [_month(r["as_of"]) for r in ordered]
+        if len(dates) >= 3:
+            gaps = [(b - a).days for a, b in zip(dates, dates[1:]) if (b - a).days > 0]
+            if gaps:
+                cadence = statistics.median(gaps)
+                threshold = cadence * CADENCE_SLACK
+                for a, b in zip(dates, dates[1:]):
+                    if (b - a).days > threshold:
+                        findings.append(Finding(
+                            account, "", "coverage-hole",
+                            f"no statement between {a} and {b} ({(b - a).days} days) "
+                            f"against a typical interval of {cadence:.0f} days; record "
+                            "the gap in config (§9.11) or fetch the missing document",
+                            REVIEW))
+                # Silence is not the same as absence: a source that stopped
+                # reporting is a different problem from one that never started.
+                if dates and (today - dates[-1]).days > threshold * 2:
+                    findings.append(Finding(
+                        account, "", "stale-source",
+                        f"most recent statement is {dates[-1]}, "
+                        f"{(today - dates[-1]).days} days ago; the feed may have "
+                        "stopped rather than the account having closed", REVIEW))
+    return findings
+
+
+def load_llm_config(roots: Roots) -> dict | None:
+    """Read the audit's LLM configuration from the private repository.
+
+    Returns None when absent. Callers must report that as "the semantic tier did
+    not run", never as "the semantic tier passed" — a cron job that silently
+    audits less than it appears to is worse than one that fails loudly.
+    """
+    path = roots.config / "audit.yaml"
+    if not path.exists():
+        return None
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    llm = data.get("llm") or {}
+    if not llm.get("model"):
+        return None
+    return {
+        "model": llm["model"],
+        "base_url": llm.get("base-url") or "http://127.0.0.1:4000/v1",
+        "api_key_env": llm.get("api-key-env") or "PF_AUDIT_API_KEY",
+        "sample_fraction": float(llm.get("sample-fraction", 0.05)),
+        "min_samples_per_layout": int(llm.get("min-samples-per-layout", 2)),
+        "max_samples": int(llm.get("max-samples", 12)),
+    }
+
+
+def audit(roots: Roots, extractions, today: date | None = None,
+          llm_config: dict | None = None) -> AuditReport:
+    """Run the deterministic tier and, if configured, report the LLM tier's state."""
+    from .generate import load_extractions
+
+    statements = _statements(load_extractions(roots) if extractions is None else extractions)
+    report = AuditReport(documents_reviewed=len({s["doc_id"] for s in statements}))
+    report.findings = audit_statements(statements, today=today)
+    report.quarantine = sorted({f.doc_id for f in report.findings
+                                if f.severity == QUARANTINE and f.doc_id})
+    if llm_config is None:
+        llm_config = load_llm_config(roots)
+    report.llm_tier = (
+        f"configured ({llm_config['model']}, sampling "
+        f"{llm_config['sample_fraction']:.0%})" if llm_config
+        else "not configured — semantic checks did not run"
+    )
+    return report
+
+
+def write_review_queue(roots: Roots, report: AuditReport) -> Path | None:
+    """Persist findings for a human, in the private repository.
+
+    Written as JSON rather than only printed because a cron run's stdout is
+    usually discarded, and an audit whose findings vanish with the log is an audit
+    nobody performs.
+    """
+    if not report.findings:
+        return None
+    path = roots.data / "review-queue.json"
+    payload = {
+        "generated-by": "pf audit",
+        "summary": report.summary(),
+        "findings": [f.as_dict() for f in report.findings],
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path

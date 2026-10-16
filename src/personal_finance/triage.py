@@ -1,0 +1,369 @@
+"""Turn a staged, marker-filled registry record into a finalized one.
+
+Registration is two-phase because a document must not enter the ledger until
+someone has said what it is. That is correct and also the wall that stops the
+pipeline running unattended: `pf register` stages files with `<UNKNOWN>` markers,
+`--finalize` refuses while any remain, and so a cron job that registers new
+documents makes no further progress on them at all.
+
+This module closes that gap without removing the guard. It fills the fields that
+are *derivable* — from the document itself, or from configuration the household
+already wrote — and leaves the ones that are genuinely undecided still marked, so
+they surface as "needs a human" rather than being guessed at.
+
+What is derivable, and from what:
+
+| field | source |
+|---|---|
+| `doc-type` | which statement format parsed the file |
+| `period-end` / `document-date` | printed on the document |
+| `accounts` | the document's own account references, mapped through `last4` in config |
+| `institution` | the inbox subdirectory, or the single configured institution |
+| `owner` | the single configured owner, when the household has one |
+| `retrieval` | a configured default for that source |
+| `description` | composed from the above |
+
+**The LLM tier proposes; it never writes.** When a model is configured and a field
+is still unresolved, the document is rendered and the model is asked what it is.
+Every proposed value is then checked against the same closed vocabularies a human
+answer would be checked against — an owner outside `{self, spouse, joint}` or an
+account that is not a configured slug is rejected and left marked. A model that
+hallucinates an account name produces no record, not a wrong one. This is the
+whole design: the expensive, fallible component is allowed to suggest and is not
+allowed to decide.
+
+Nothing here finalizes a record that is still incomplete, and nothing here touches
+`raw/` beyond reading it.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .bootstrap import Roots
+from . import pdfstat
+from .registry import has_markers, load_registry, save_record
+
+_MARKER = re.compile(r"<UNKNOWN")
+
+
+def _needs(record: dict, key: str) -> bool:
+    """Does this field still require filling?
+
+    Absent and marker-bearing are treated identically. A first pass over this
+    module only matched the marker, so a record that simply lacked `period-end`
+    was never filled and then failed schema validation with a message pointing at
+    the schema rather than at the missing derivation — the worst kind of error to
+    chase, because the failing component is not the one at fault.
+    """
+    if key not in record or record[key] is None:
+        return True
+    return bool(_MARKER.search(str(record[key])))
+
+
+@dataclass
+class TriageResult:
+    doc_id: str
+    filled: list[str] = field(default_factory=list)
+    still_marked: list[str] = field(default_factory=list)
+    finalized: bool = False
+    notes: list[str] = field(default_factory=list)
+    llm_proposals: dict[str, str] = field(default_factory=dict)
+    llm_rejected: list[str] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.filled)
+
+
+def _read_document(roots: Roots, record: dict):
+    """Parse the raw file, returning summaries or None if no format matches."""
+    path = roots.raw / str(record.get("path", ""))
+    if not path.exists() or path.suffix.lower() != ".pdf":
+        return None
+    try:
+        return pdfstat.extract_summaries(path)
+    except Exception:
+        return None
+
+
+def _slug_for_ref(roots: Roots, ref: str | None, institution: str | None) -> str | None:
+    """Map a document's account reference to a configured slug, unambiguously."""
+    if not ref:
+        return None
+    from .config import load as load_config
+
+    try:
+        config = load_config(roots)
+    except Exception:
+        return None
+    matches = [
+        a.get("slug") for a in config.accounts
+        if str(a.get("last4") or "") == str(ref)
+        and (institution is None or a.get("institution") == institution)
+    ]
+    matches = sorted({m for m in matches if m})
+    return matches[0] if len(matches) == 1 else None
+
+
+def _configured_institutions(roots: Roots) -> list[str]:
+    from .config import load as load_config
+
+    try:
+        return sorted({str(a.get("institution")) for a in load_config(roots).accounts
+                       if a.get("institution")})
+    except Exception:
+        return []
+
+
+def _configured_owners(roots: Roots) -> list[str]:
+    from .config import load as load_config
+
+    try:
+        return sorted({str(a.get("owner")) for a in load_config(roots).accounts if a.get("owner")})
+    except Exception:
+        return []
+
+
+def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
+    """Fill every field that the document or configuration already answers."""
+    doc_id = str(record.get("doc-id", "?"))
+    result = TriageResult(doc_id=doc_id)
+    if summaries is None:
+        summaries = _read_document(roots, record)
+
+    filename = str(record.get("original-filename") or "")
+    stem = Path(filename).stem
+
+    # --- doc-type: which format parsed it ------------------------------------
+    if summaries and _needs(record, "doc-type"):
+        record["doc-type"] = "statement"
+        result.filled.append("doc-type")
+        result.notes.append(f"format: {summaries[0].format_name}")
+
+    # --- period end: printed on the document ---------------------------------
+    if summaries:
+        as_of = summaries[0].as_of
+        if as_of and _needs(record, "period-end"):
+            record["period-end"] = as_of
+            result.filled.append("period-end")
+        if as_of and not record.get("document-date"):
+            record["document-date"] = as_of
+            result.filled.append("document-date")
+        # The period start is only filled when the document prints it. Deriving it
+        # from the previous statement would be cross-document inference in a tier
+        # that describes one document (§8.1), and the schema no longer demands it.
+        start = summaries[0].opening_as_of
+        if start and _needs(record, "period-start"):
+            record["period-start"] = start
+            result.filled.append("period-start")
+
+    # --- institution: from the inbox subdirectory, else the only one ---------
+    if _needs(record, "institution"):
+        institutions = _configured_institutions(roots)
+        # The staging path is `raw/_inbox/<doc-id>.pdf`, so the hint has to come
+        # from the original filename's directory if the caller preserved one.
+        parts = Path(filename).parts
+        hint = parts[0].lower() if len(parts) > 1 else None
+        candidates = [i for i in institutions if hint and hint in i.lower()] or institutions
+        if len(candidates) == 1:
+            record["institution"] = candidates[0]
+            result.filled.append("institution")
+        else:
+            result.still_marked.append("institution")
+            result.notes.append(
+                f"institution ambiguous: {len(candidates)} configured candidates")
+
+    institution = None if _needs(record, "institution") else record.get("institution")
+
+    # --- accounts: the document's own references, mapped through config ------
+    if not record.get("accounts") and summaries:
+        refs = [s.account_ref for s in summaries if s.account_ref]
+        slugs = []
+        for ref in refs or [None]:
+            slug = _slug_for_ref(roots, ref, institution)
+            if slug and slug not in slugs:
+                slugs.append(slug)
+        if len(refs) <= 1 and len(slugs) == 1:
+            record["accounts"] = slugs
+            result.filled.append("accounts")
+        elif slugs:
+            record["accounts"] = slugs
+            result.filled.append("accounts")
+            result.notes.append(f"consolidated: mapped {len(slugs)} of {len(refs)} refs")
+        elif not refs:
+            # No reference printed on the document. Attribution is still safe
+            # when the institution has exactly one configured account — there is
+            # nothing else it can be — and unsafe otherwise, so the rule is
+            # unambiguity rather than convenience.
+            from .config import load as load_config
+
+            try:
+                candidates = [a.get("slug") for a in load_config(roots).accounts
+                              if institution is None or a.get("institution") == institution]
+            except Exception:
+                candidates = []
+            candidates = sorted({c for c in candidates if c})
+            if len(candidates) == 1:
+                record["accounts"] = candidates
+                result.filled.append("accounts")
+                result.notes.append(
+                    f"account attributed by elimination: only {candidates[0]} is "
+                    f"configured for {institution or 'this institution'}")
+            else:
+                result.still_marked.append("accounts")
+                result.notes.append(
+                    f"{len(candidates)} accounts configured for this institution and "
+                    "the document prints no reference; attribution would be a guess")
+        else:
+            result.still_marked.append("accounts")
+
+    # --- owner: only when the household is unambiguous -----------------------
+    if _needs(record, "owner"):
+        owners = _configured_owners(roots)
+        if len(owners) == 1:
+            record["owner"] = owners[0]
+            result.filled.append("owner")
+        else:
+            result.still_marked.append("owner")
+            result.notes.append(f"owner ambiguous: {owners or 'none configured'}")
+
+    # --- retrieval: a configured default, else the source we can see ---------
+    if _needs(record, "retrieval"):
+        default = _retrieval_default(roots, institution)
+        if default:
+            record["retrieval"] = default
+            result.filled.append("retrieval")
+        else:
+            result.still_marked.append("retrieval")
+
+    # --- description: composed, never invented -------------------------------
+    if _needs(record, "description"):
+        pieces = [str(record.get("doc-type") or "document")]
+        if record.get("period-end"):
+            pieces.append(f"period ending {record['period-end']}")
+        if record.get("accounts"):
+            pieces.append("/".join(str(a) for a in record["accounts"]))
+        if len(pieces) > 1 or record.get("doc-type"):
+            record["description"] = " ".join(pieces)
+            result.filled.append("description")
+            result.notes.append("description composed from derived fields")
+
+    result.still_marked = sorted(set(result.still_marked) | set(has_markers(record)))
+    return result
+
+
+def _retrieval_default(roots: Roots, institution: str | None) -> str | None:
+    """How this kind of document is obtained, from configuration."""
+    path = roots.config / "triage.yaml"
+    if not path.exists():
+        return None
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    defaults = data.get("retrieval-defaults") or {}
+    if institution and institution in defaults:
+        return str(defaults[institution])
+    return str(defaults["*"]) if "*" in defaults else None
+
+
+# --- the LLM tier: proposes, never writes -----------------------------------------
+
+#: Closed vocabularies. A proposal outside one of these is discarded, which is
+#: what makes a hallucinated answer harmless rather than merely unlikely.
+VALID_OWNERS = {"self", "spouse", "joint"}
+VALID_DOC_TYPES = {"statement", "tax-form", "pay-stub", "confirmation", "other"}
+
+#: Fields this module can fill from the document or configuration.
+_TRIAGE_FIELDS = ("doc-type", "period-end", "period-start", "institution",
+                  "owner", "retrieval", "description")
+
+
+def propose_with_llm(roots: Roots, record: dict, missing: list[str], client) -> tuple[dict, list[str]]:
+    """Ask a model about the fields derivation could not settle.
+
+    Returns (accepted_proposals, rejected_fields). An accepted value is one that
+    passes the same validation a human answer would; everything else is reported
+    as rejected and stays marked. The model has no path to the registry.
+    """
+    if client is None or not missing:
+        return {}, list(missing)
+    path = roots.raw / str(record.get("path", ""))
+    if not path.exists():
+        return {}, list(missing)
+
+    proposal = client.classify_document(path, missing)
+    accepted: dict[str, str] = {}
+    rejected: list[str] = []
+    for field_name, value in (proposal or {}).items():
+        if field_name not in missing or value is None:
+            continue
+        if field_name == "owner" and str(value) in VALID_OWNERS:
+            accepted[field_name] = str(value)
+        elif field_name == "doc-type" and str(value) in VALID_DOC_TYPES:
+            accepted[field_name] = str(value)
+        elif field_name == "institution":
+            known = _configured_institutions(roots)
+            if str(value) in known:
+                accepted[field_name] = str(value)
+            else:
+                rejected.append(field_name)
+        elif field_name == "retrieval" and re.fullmatch(r"[a-z0-9 ._/-]{3,60}", str(value)):
+            accepted[field_name] = str(value)
+        else:
+            rejected.append(field_name)
+    return accepted, rejected
+
+
+def triage(roots: Roots, *, apply: bool = True, llm_client=None,
+           doc_ids: list[str] | None = None) -> list[TriageResult]:
+    """Triage every staged record, or the named ones."""
+    from .registry import finalize, save_record as _save
+
+    results: list[TriageResult] = []
+    for record in sorted(load_registry(roots).values(), key=lambda r: r.get("doc-id", "")):
+        if doc_ids and record.get("doc-id") not in doc_ids:
+            continue
+        # A quarantined document still has a registry record, and that record
+        # should be well-formed regardless of what is suspected about its data.
+        # Skipping non-active records here meant quarantine froze a record in an
+        # invalid state and `pf check` could never go green while anything was
+        # held out — conflating "this data is suspect" with "this record is
+        # malformed", two facts that need completely different responses.
+        quarantined = record.get("status") == "quarantined"
+        if record.get("status") not in ("active", "quarantined"):
+            continue
+        # "Needs triage" is not the same as "carries a marker". A record can be
+        # missing a field entirely — produced by an older triage pass, or hand
+        # edited — and skipping it because nothing was marked leaves the registry
+        # permanently invalid with no way to repair it short of deleting records,
+        # which §7 forbids. So the test is whether anything derivable is absent
+        # or marked, not whether a marker happens to be present.
+        if not any(_needs(record, key) for key in _TRIAGE_FIELDS)                 and not str(record.get("path", "")).startswith("_inbox"):
+            continue
+
+        result = fill_derivable(roots, record)
+        still = has_markers(record)
+        if still and llm_client is not None:
+            accepted, rejected = propose_with_llm(roots, record, still, llm_client)
+            result.llm_proposals = accepted
+            result.llm_rejected = rejected
+            for key, value in accepted.items():
+                record[key] = value
+                result.filled.append(f"{key} (llm)")
+            still = has_markers(record)
+        result.still_marked = sorted(set(result.still_marked) | set(still))
+
+        if apply and result.changed:
+            save_record(roots, record)
+        if apply and not still and not quarantined \
+                and str(record.get("path", "")).startswith("_inbox"):
+            try:
+                finalize(roots, record)
+                result.finalized = True
+            except Exception as exc:  # a finalize failure is reported, not fatal
+                result.notes.append(f"finalize refused: {exc}")
+        results.append(result)
+    return results

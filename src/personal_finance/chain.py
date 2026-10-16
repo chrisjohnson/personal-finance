@@ -184,7 +184,14 @@ def chain_from_extractions(extractions) -> ChainReport:
     two different accounts together would manufacture a break out of nothing.
     """
     rows: list[tuple[str, str, Decimal, Decimal | None, str | None]] = []
-    for _record, document in extractions:
+    for record, document in extractions:
+        # A quarantined document is excluded from the chain as well as from
+        # generation. If it were not, quarantining a bad statement would leave
+        # the chain failing on that statement's numbers forever — the quarantine
+        # would create a permanent red instead of resolving one, and a check that
+        # can never go green gets ignored.
+        if isinstance(record, dict) and record.get("status") == "quarantined":
+            continue
         for rec in document.get("records") or []:
             if rec.get("type") != "statement-summary":
                 continue

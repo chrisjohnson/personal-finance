@@ -109,7 +109,7 @@
     "period-start": {
       "type": "string",
       "format": "date",
-      "description": "Start of the period covered. Mutually exclusive with document-date in practice; use one or the other.",
+      "description": "Omitted when the document does not state one. Many statements print only a period-end total; inventing a start date from the previous document would be cross-document inference in a tier that transcribes a single document (\u00a78.1).",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
     },
     "period-end": {
@@ -263,7 +263,6 @@
       },
       "then": {
         "required": [
-          "period-start",
           "period-end"
         ]
       }
