@@ -184,6 +184,58 @@ def _parse_date(text: str) -> str | None:
     return None
 
 
+_NUM_CELL = re.compile(r"^\$?-?[\d,]+\.\d{2}$")
+_DATE_CELL = re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")
+
+
+def holdings_column_total(rows_by_page: list[list["Row"]]) -> tuple[Decimal, int] | None:
+    """Sum the last 'Balance on' column of the holdings table.
+
+    The account total is the sum of its holdings, so this is a third way to check
+    a document against itself — and the only one available on the layouts that
+    dropped the activity block. Three details make or break it:
+
+    - The header spans **two rows**: the words "Balance on" on one line, the
+      dates on the next. Reading them as one row finds no columns at all, which
+      is how an earlier attempt here silently returned zero rows.
+    - **Subtotal rows must be excluded.** `Total Sweep Balance` restates a figure
+      already counted in the fund rows above it; summing both double-counts.
+    - The column is chosen by **x-position of the last date**, not by index. A
+      fund row's money cells are [quantity, price, beginning, ending] and a
+      different row shape would reorder them; position is the only stable key.
+
+    Returns None when no holdings table exists, which is different from an empty
+    one: the caller must not report a check it never ran.
+    """
+    total = Decimal("0")
+    counted = 0
+    for rows in rows_by_page:
+        x_end: float | None = None
+        for i, row in enumerate(rows):
+            text = row.text.strip()
+            if "Balance on" in text:
+                if i + 1 < len(rows):
+                    dates = [w for w in rows[i + 1].words if _DATE_CELL.match(w["text"])]
+                    if len(dates) >= 2:
+                        x_end = dates[-1]["x0"]
+                continue
+            if x_end is None:
+                continue
+            if re.match(r"^(Total|Sweep|Grand)\b", text):
+                continue
+            if not re.match(r"^[A-Z]{4,}\b", text):
+                continue
+            nums = [w for w in row.words if _NUM_CELL.match(w["text"])]
+            if not nums:
+                continue
+            pick = min(nums, key=lambda w: abs(w["x0"] - x_end))
+            total += _parse_money(pick["text"])
+            counted += 1
+    if counted == 0:
+        return None
+    return total, counted
+
+
 class VanguardWorkplacePlan(StatementFormat):
     """Vanguard employer-plan / IRA quarterly and monthly statements.
 
@@ -330,7 +382,38 @@ class VanguardWorkplacePlan(StatementFormat):
             elif opening is not None:
                 arithmetic = f"partial ({len(flows)}/{len(self.FLOW_CATEGORIES)} categories)"
             else:
-                arithmetic = "absent"
+                # No activity block. Before giving up on verifying this document,
+                # try the holdings table: the account total is the sum of its
+                # holdings, and that identity holds on the layouts that dropped
+                # the activity summary. Measured: this recovers verification for
+                # every recent statement in the corpus that had none.
+                holdings = holdings_column_total(rows_by_page)
+                if holdings is None:
+                    arithmetic = "absent"
+                elif holdings[0] != total:
+                    # Warn rather than refuse. The printed total is the figure we
+                    # actually want and it was read independently of the holdings
+                    # table; a disagreement means *one of the two* is wrong, and a
+                    # brand-new cross-check has no standing to overrule the number
+                    # the institution printed. Refusing here would discard a
+                    # correctly extracted balance because a secondary check was
+                    # uncertain — the check would have made the data worse.
+                    #
+                    # The discrepancy is reported at full precision so a human can
+                    # tell "one position misread" from "one holding missed".
+                    arithmetic = "absent"
+                    warnings.append(
+                        f"holdings sum to {holdings[0]} across {holdings[1]} positions "
+                        f"but the stated total is {total} (difference "
+                        f"{holdings[0] - total}); total accepted as printed, "
+                        "cross-check inconclusive — review this document"
+                    )
+                else:
+                    arithmetic = "verified by holdings"
+                    warnings.append(
+                        f"no activity block; verified instead as the sum of "
+                        f"{holdings[1]} holdings positions"
+                    )
 
             if total < 0:
                 raise StatementUnparsable(

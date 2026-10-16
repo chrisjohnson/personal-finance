@@ -412,9 +412,10 @@
                 "enum": [
                   "verified",
                   "verified within rounding",
+                  "verified by holdings",
                   "absent"
                 ],
-                "description": "Whether this document could check its own figures. 'absent' means the layout carries no activity block \u2014 extracted successfully but unverifiable, which is a different fact from a failure and must not be conflated with either."
+                "description": "How this document checked its own figures. 'verified by holdings' means the layout carried no activity block and the account total was instead confirmed as the sum of its holdings. 'absent' means no check of any kind was available \u2014 extracted, not verifiable."
               }
             }
           }

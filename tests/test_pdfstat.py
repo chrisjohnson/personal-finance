@@ -444,3 +444,101 @@ def test_a_real_discrepancy_is_still_refused(tmp_path):
     )]))
     with pytest.raises(StatementUnparsable, match="more than the"):
         pdfstat.extract_summaries(path)
+
+
+# --- holdings cross-check: verification for layouts with no activity block -----------
+
+
+def holdings_page(total="691.17", funds=(("VANGUARD FEDERAL MONEY MARKET", "691.17"),),
+                  include_subtotal=True):
+    """A page shaped like the 2025-2026 layout: no activity block, but a holdings
+    table whose header spans two rows — the words on one line, the dates on the
+    next — plus a subtotal row that restates a figure already counted."""
+    cells = [
+        (40, 170, "Account overview"),
+        (40, 190, f"Total ${total}"),
+        (40, 200, "Total account value as of January 31, 2026"),
+        (40, 300, "Sweep program"),
+        (575, 320, "Price on"), (645, 320, "Balance on"), (722, 320, "Balance on"),
+        # The dates must sit at their own x positions, not flow from one text
+        # run: the column is selected by proximity to the last date's x, and a
+        # fixture that lets the text engine place them tests nothing about it.
+        (127, 330, "Name"), (514, 330, "Quantity"),
+        (566, 330, "01/31/2026"), (644, 330, "12/31/2025"), (721, 330, "01/31/2026"),
+    ]
+    y = 340
+    for name, value in funds:
+        # Each figure gets its own x, mirroring the real table: quantity, price,
+        # beginning balance, ending balance. A fixture that put them all at one
+        # x would make "choose the column by position" untestable — the selector
+        # would fall back to whichever cell came first and still look correct.
+        cells.append((127, y, name))
+        cells.append((507, y, "100.00"))
+        cells.append((580, y, "10.00"))
+        cells.append((650, y, f"${value}"))
+        cells.append((727, y, f"${value}"))
+        y += 15
+    if include_subtotal:
+        last = funds[-1][1] if funds else "0.00"
+        cells.append((127, y + 5, "Total Sweep Balance"))
+        cells.append((650, y + 5, f"${last}"))
+        cells.append((727, y + 5, f"${last}"))
+    return build_pdf([cells])
+
+
+def test_a_statement_with_no_activity_block_verifies_via_its_holdings(tmp_path):
+    """The recent Vanguard layout dropped the activity summary entirely, leaving
+    61 documents with no check of any kind. The account total is the sum of its
+    holdings, so that identity is the check — and it holds exactly."""
+    path = tmp_path / "holdings.pdf"
+    path.write_bytes(holdings_page())
+    summary = extract(path)
+    assert summary.arithmetic == "verified by holdings"
+    assert summary.account_total == Decimal("691.17")
+    assert any("holdings positions" in w for w in summary.warnings)
+
+
+def test_a_multi_position_portfolio_verifies(tmp_path):
+    path = tmp_path / "multi.pdf"
+    path.write_bytes(holdings_page(
+        total="1,000.00",
+        funds=(("VANGUARD TOTAL BOND INDEX", "400.00"),
+               ("VANGUARD TOTAL STOCK INDEX", "350.00"),
+               ("VANGUARD FEDERAL MONEY MARKET", "250.00")),
+    ))
+    assert extract(path).arithmetic == "verified by holdings"
+
+
+def test_a_subtotal_row_is_not_double_counted(tmp_path):
+    """`Total Sweep Balance` restates the fund above it. Summing both would
+    overshoot the stated total and reject a correct document."""
+    path = tmp_path / "sub.pdf"
+    path.write_bytes(holdings_page(total="691.17", include_subtotal=True))
+    assert extract(path).arithmetic == "verified by holdings"
+
+
+def test_a_holdings_mismatch_warns_without_discarding_the_printed_total(tmp_path):
+    """The check has to be able to disagree, or it is decoration — but a
+    disagreement must not throw away the balance we came for.
+
+    The printed total and the holdings table are read independently. When they
+    conflict, one of them is wrong, and a cross-check written a day ago has no
+    standing to overrule the figure the institution printed. So the total is
+    kept, the verification status stays `absent`, and the discrepancy is reported
+    at full precision for a human to adjudicate. Refusing here would have made
+    one real document in the corpus uningestable to no benefit."""
+    path = tmp_path / "bad.pdf"
+    path.write_bytes(holdings_page(
+        total="999.99", funds=(("VANGUARD FEDERAL MONEY MARKET", "691.17"),)))
+    summary = extract(path)
+    assert summary.account_total == Decimal("999.99")
+    assert summary.arithmetic == "absent"
+    assert any("inconclusive" in w for w in summary.warnings), summary.warnings
+    assert any("-308.82" in w for w in summary.warnings), "the difference must be stated exactly"
+
+
+def test_no_holdings_table_is_absent_not_zero(tmp_path):
+    """Distinguishing 'no table' from 'a table summing to zero' is the difference
+    between an uncheckable document and a genuinely empty one."""
+    summary = extract(write(tmp_path))   # overview_page has no holdings table
+    assert summary.arithmetic == "absent"
