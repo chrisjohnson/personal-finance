@@ -111,7 +111,7 @@ def violated(report, invariant):
 def test_a_healthy_sandbox_reports_no_violations(world):
     report = invariants.check(world)
     assert not failures(report), "\n".join(f"{f.invariant}: {f.detail}" for f in failures(report))
-    assert len(report.checked) == 9
+    assert len(report.checked) == 10
 
 
 def test_every_invariant_slot_is_accounted_for(world):
@@ -120,7 +120,7 @@ def test_every_invariant_slot_is_accounted_for(world):
     assert set(report.checked) == {
         "raw <-> registry", "extractions", "ledger provenance",
         "T1 -> ledger coverage", "regeneration stability",
-        "identifiers outside raw", "clearing accounts", "quarantine", "balance chain",
+        "identifiers outside raw", "clearing accounts", "quarantine", "balance chain", "format drift",
     }
 
 

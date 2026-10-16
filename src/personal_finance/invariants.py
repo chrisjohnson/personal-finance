@@ -370,6 +370,24 @@ def check_chain(roots: Roots, records: dict[str, dict]) -> list[Finding]:
     return out
 
 
+def check_drift(roots: Roots, records: dict[str, dict]) -> list[Finding]:
+    """Format drift (§7.1 layer 3): did the newest statement fail to parse?
+
+    Pending rather than failing, because a refusal is a *question* — the
+    institution may have changed its layout, or one file may simply be corrupt —
+    and the answer requires a human looking at the document. What matters is that
+    the question is asked on every run rather than discovered when a balance turns
+    out to be wrong three months later.
+    """
+    from .drift import check_drift as _alarms
+
+    try:
+        alarms = _alarms(roots)
+    except Exception as exc:  # noqa: BLE001 - a monitor must not break the check
+        return [Finding("format drift", f"could not be evaluated: {exc.__class__.__name__}: {exc}")]
+    return [Finding("format drift", a, severity="pending") for a in alarms]
+
+
 def check_quarantine(records: dict[str, dict]) -> list[Finding]:
     """Quarantined documents are an acknowledged violation, not a silent one.
 
@@ -418,6 +436,7 @@ def check(roots: Roots) -> InvariantReport:
         ("clearing accounts", check_clearing_accounts),
         ("quarantine", check_quarantine),
         ("balance chain", check_chain),
+        ("format drift", check_drift),
     ]
     for name, stage in stages:
         report.checked.append(name)
