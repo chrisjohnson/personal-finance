@@ -12,17 +12,37 @@ sense, and the tests should still pass.
 
 ## Status
 
-The specification is complete, and the repository now carries the scaffold it
+The specification is complete, and the repository carries the scaffold it
 describes: schemas, controlled vocabularies, the tooling package, tests, and a
 reusable setup skill.
 
-**No data has been ingested.** The ledger is an empty, valid skeleton and the
-document registry is empty. `pf register` is implemented — two-phase
-registration per §6.2 — but has never been run against real documents. The Plaid
-extractors (`pf extract`) and the synthetic fixture corpus are the next body of
-work.
+**No data has been ingested into this repository's `data/`.** The ledger is an
+empty, valid skeleton and the registry is empty. That is deliberate: the pipeline
+was built and validated against synthetic fixtures and against a read-only review
+of a predecessor corpus, not by running production ingestion from a development
+session.
 
-See [Setting up](#setting-up) to create the data layer for a household, and
+What is implemented and tested:
+
+- two-phase registration (§6.2), auto-triage of derivable fields, and extraction
+- statement-PDF parsing with per-document arithmetic self-verification, plus a
+  cross-document balance chain
+- the audit stage, including the optional sampled semantic tier
+- ledger generation with provenance on every posting, and the §13 invariant set
+- `scripts/run-pipeline.sh`, the unattended entrypoint
+
+What is not:
+
+- **fetching.** Documents must arrive in `inbox/` by some other means. The Plaid
+  link is built and its extractors tested against recorded fixtures, but the
+  credentials are not issued.
+- **tax-form extraction.** Forms are recognized and refused with a clear reason
+  rather than mis-parsed; 1099-B is the only source of tax lots.
+- **transaction-level ingestion.** Statements carry balances; the ledger needs
+  postings underneath them, which is the migration's next phase.
+
+See [Setting up](#setting-up) to create the data layer for a household and
+[Running it](#running-it) for the pipeline, or
 [Status](#status-1) below for the exact inventory.
 
 ## The privacy model
@@ -141,6 +161,78 @@ Tests run with the venv:
 ```bash
 .venv/bin/python -m pytest -q
 ```
+
+## Running it
+
+One command does the whole pipeline and is safe to put in cron:
+
+```bash
+scripts/run-pipeline.sh              # register → triage → extract → audit → generate → check → commit
+```
+
+Exit codes are the alerting path: **0** clean, **1** it ran and found something
+needing attention, **2** the run itself failed. A cron mail on non-zero is the
+intended notification; findings are also written to `data/review-queue.json`,
+because cron discards stdout and an audit whose results vanish with the log is an
+audit nobody performs. The run takes a lock file so overlapping invocations cannot
+both write, rotates its own logs, and commits whatever it produced to the private
+repository — including nothing, when there is nothing, so the history stays
+readable.
+
+It is idempotent: running it twice in a row changes nothing the second time, so a
+retry after a crash is not a special case.
+
+### The stages, and why each exists
+
+| verb | what it decides |
+|---|---|
+| `pf register` | moves files from `inbox/` into `raw/` with a record. Deliberately **two-phase**: judgment fields are staged as `<UNKNOWN>` and extraction refuses marked records, so nothing enters the ledger nobody described. |
+| `pf triage` | fills the fields the document or configuration already answers — type, period end, institution, account via last-four, owner when the household is unambiguous — and finalizes what becomes complete. Genuinely undecided fields stay marked and are **reported, not guessed**. |
+| `pf extract` | transcribes each document into T1, in the document's own terms. One unreadable file degrades to a `raw-payload` record rather than aborting a batch. |
+| `pf audit` | the decision stage. Contradictions between two documents about one date, negative or future-dated balances, missing totals → **quarantine**. Unverifiable figures, implausible moves, coverage holes, stale feeds → **review**. |
+| `pf generate` | rebuilds the ledger from T1 and configuration. Quarantined documents are excluded here, at one gate. |
+| `pf check` | the §13 invariants, beancount validation, schemas, config completeness, and the leak check. |
+
+Quarantine is a status, not a deletion: the raw file is never touched, the record
+keeps its history with a reason, and the decision is reversible. A document no
+format can read is quarantined as *unclassifiable* rather than left to fail every
+run — an alert that always fires is an alert nobody reads.
+
+### Optional: the semantic tier
+
+`config/audit.yaml` in the **private** repository enables a second opinion:
+
+```yaml
+llm:
+  model: some-model
+  base-url: http://127.0.0.1:4000/v1
+  api-key-env: PF_AUDIT_API_KEY     # the variable holding the key, never the key
+  sample-fraction: 0.05
+  max-samples: 12
+```
+
+When present, `pf audit` samples extracted balances and asks a model to transcribe
+the printed total from a rendered page image. This is the only tier that can catch
+a figure that is well-formed, chains correctly, and *means something else*.
+
+Two properties are deliberate. **The model proposes and code decides**: every
+answer is checked against a closed vocabulary, so a hallucinated owner or
+institution is rejected and the field stays marked — a model has no path to the
+registry. **A failed call is a finding, not a pass**: an unreachable endpoint
+produces `semantic-audit-unavailable` saying plainly that the document was not
+verified, because the dangerous failure of an auditing component is that it stops
+auditing and looks clean.
+
+### Verifying accuracy
+
+```bash
+scripts/verify-accuracy.py DATA/raw/...          # read-only, amounts hidden by default
+```
+
+Re-derives printed totals by a naive text scan — no coordinates, no format classes
+— so it is a different code path over the same bytes. Self-consistency is not
+correctness: every other check asks a document to agree with itself, which a parser
+reading the wrong column passes, because the wrong column often does add up.
 
 ## Layout
 
