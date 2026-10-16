@@ -362,3 +362,91 @@ def test_every_fixture_document_reaches_the_ledger_or_is_accounted_for(pipeline)
     )
     assert booked + skipped > 0
     assert booked < total_rows, "every row booked means holdings and securities leaked in"
+
+
+def test_a_statement_pdf_travels_the_whole_pipeline(roots, capsys):
+    """inbox -> register -> finalize -> extract -> generate -> bean-check.
+
+    Registration had never been exercised on a PDF: the two-phase flow asks a
+    human to resolve `<UNKNOWN>` markers before a file leaves the inbox, and a
+    statement's filing year is derived from the document date that finalization
+    supplies — the one ordering that previously produced a stale-record bug.
+    """
+    import hashlib
+    import subprocess
+
+    from personal_finance import __main__ as cli
+    from personal_finance import extraction as ex
+    from personal_finance import generate as gen
+    from personal_finance import registry
+    from personal_finance.extraction import ExtractorRegistry
+    from tests.test_pdfstat import fidelity_account_page, fidelity_pdf
+
+    # --- 0. a data root must exist before anything can be filed into it --------
+    from personal_finance.bootstrap import run as bootstrap_run
+    bootstrap_run(roots)
+
+    # --- 1. a document appears in the inbox -----------------------------------
+    payload = fidelity_pdf([fidelity_account_page(ref="Z04-773456")])
+    roots.inbox.mkdir(parents=True, exist_ok=True)
+    (roots.inbox / "consolidated-report.pdf").write_bytes(payload)
+
+    base = ["--repo", str(roots.repo), "--data", str(roots.data)]
+    assert cli.main(["register", *base]) == 0  # no paths means every inbox file
+    # Registration *moves* the file out of inbox/ into raw/_inbox/, so the record
+    # is read back from the registry rather than from a second scan — scanning
+    # again here would find nothing and prove nothing.
+    staged = list(registry.load_registry(roots).values())
+    assert len(staged) == 1
+    record = staged[0]
+    doc_id = record["doc-id"]
+    assert record["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert registry.has_markers(record), "a fresh record must be incomplete"
+
+    # --- 2. a human resolves what only a human can ----------------------------
+    record["doc-type"] = "statement"
+    record["institution"] = "example-custodian"
+    record["owner"] = "self"
+    record["description"] = "Consolidated investment report, November 2023"
+    record["retrieval"] = "institution portal, statements section"
+    record["period-end"] = "2023-11-30"
+    record["accounts"] = []  # consolidated: the document names its own accounts
+    # The edits live on a dict; nothing is known to the registry until they are
+    # written back. Forgetting this is the kind of bug where the test passes for
+    # the wrong reason — finalize would fail on markers that were "filled" only
+    # in memory.
+    registry.save_record(roots, record)
+
+    assert cli.main(["register", *base, "--finalize", doc_id]) == 0
+    moved = [r for r in registry.load_registry(roots).values() if r["doc-id"] == doc_id]
+    assert moved and not registry.has_markers(moved[0])
+    assert not registry.verify_raw(roots), "the raw file must hash-match after filing"
+
+    # --- 3. extract: the PDF becomes a statement-summary record ----------------
+    out = ex.extract_document(roots, moved[0], ExtractorRegistry([]))
+    document = json.loads(out.read_text(encoding="utf-8"))
+    summary = document["records"][0]
+    assert summary["type"] == "statement-summary"
+    assert summary["account-ref"] == "3456"
+    assert "account-slug" not in summary, "consolidated: the slug is a config decision"
+
+    # --- 4. generate: config turns the reference into an assertion -------------
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-brokerage\n    institution: example-custodian\n"
+        '    last4: "3456"\n    type: brokerage\n    owner: self\n'
+        "    tax-treatment: taxable\n    opened: \"2020-01-01\"\n"
+        "    balance-assertions: asserted\n"
+        "    booking-method: FIFO\n"
+        "    commodities:\n      - ticker: TMIX\n        name: Total Market Index Fund\n",
+        encoding="utf-8",
+    )
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+    gen.clear_caches()
+    registry._cache.clear() if hasattr(registry, "_cache") else None
+
+    files, report = gen.generate(roots)
+    gen.write_generated(roots, files)
+    assert report.assertions == 1, dict(report.skipped)
+    body = (roots.ledger / "generated/balances/2023.beancount").read_text(encoding="utf-8")
+    assert "1164.23" in body and doc_id in body
