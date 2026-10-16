@@ -686,3 +686,102 @@ def test_assertion_passes_once_the_postings_exist(world):
     write_ledger(world, load_config(world).accounts)
     ok, output = bean_check(world)
     assert ok, output
+
+
+# --- consolidated statements resolve their account from config ------------------------
+
+
+def _consolidated(world, ref: str, closing: str = "1,164.23", hexchar: str = "d"):
+    """Register and extract a statement whose summary names the account by the
+    institution's reference rather than a household slug."""
+    from personal_finance import registry
+    from tests.test_pdfstat import fidelity_pdf, fidelity_account_page
+
+    doc_id = f"d-{hexchar * 16}"
+    record = {
+        "doc-id": doc_id, "sha256": "e" * 64, "size": 10,
+        "path": f"2024/statements/{doc_id}.pdf",
+        "original-filename": "consolidated.pdf", "doc-type": "statement",
+        "institution": "example-custodian", "accounts": [], "owner": "self",
+        "period-end": "2024-03-31", "retrieved": "2024-04-03",
+        "registered": "2024-04-03T00:00:00+00:00", "retrieval": "portal",
+        "description": "Consolidated report", "status": "active", "history": [],
+    }
+    (world.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
+    (world.raw / record["path"]).write_bytes(
+        fidelity_pdf([fidelity_account_page(ref=f"Z04-{ref}", end=closing)]))
+    import hashlib
+    record["sha256"] = hashlib.sha256(
+        (world.raw / record["path"]).read_bytes()).hexdigest()
+    registry.save_record(world, record)
+    gen.clear_caches()
+    ex.extract_document(world, record, ExtractorRegistry([]))
+    return record
+
+
+def _set_last4(world, slug: str, last4: str):
+    text = (world.config / "accounts.yaml").read_text(encoding="utf-8")
+    if "last4:" not in text:
+        text = text.replace(f"  - slug: {slug}\n", f"  - slug: {slug}\n    last4: \"{last4}\"\n")
+        (world.config / "accounts.yaml").write_text(text, encoding="utf-8")
+    gen.clear_caches()
+
+
+def test_a_consolidated_statement_asserts_once_config_names_the_account(world):
+    """The loop for a multi-account document: the statement says 'account 3456',
+    configuration says which ledger account that is, and the assertion lands."""
+    # example-brokerage, not example-checking: the resolver matches on
+    # institution as well as last4, and the statement's institution is
+    # example-custodian. Matching on the digits alone would let two institutions
+    # that happen to share a last-four collide.
+    _set_last4(world, "example-brokerage", "3456")
+    _consolidated(world, "113456")
+    files, report = gen.generate(world)
+    gen.write_generated(world, files)
+    assert report.assertions == 1, dict(report.skipped)
+    # 2023, not the registry record's 2024: the assertion date comes from the
+    # period the document itself prints, which is the correct precedence — a
+    # registry field must not override what the institution wrote.
+    bal = world.ledger / "generated/balances/2023.beancount"
+    assert bal.exists(), f"generate returned {sorted(files)}"
+    body = bal.read_text(encoding="utf-8")
+    assert "1164.23" in body
+
+
+def test_an_unmatched_account_reference_is_skipped_with_a_reason(world):
+    """Not guessing is the point. An assertion booked against the wrong account
+    is a reconciliation mystery; a skipped one is a line in the report naming
+    the file and the fix."""
+    _set_last4(world, "example-brokerage", "9999")
+    _consolidated(world, "113456", hexchar="f")
+    files, report = gen.generate(world)
+    assert report.assertions == 0
+    reasons = " ".join(str(v) for v in report.skipped.values())
+    assert "matches no configured account" in reasons
+
+
+def test_an_ambiguous_reference_is_refused_not_arbitrarily_chosen(world):
+    """Two configured accounts sharing a last-four and an institution is a real
+    possibility, and picking one would be a coin flip presented as a reading."""
+    _set_last4(world, "example-brokerage", "3456")
+    text = (world.config / "accounts.yaml").read_text(encoding="utf-8")
+    # A second custodian account with the same last four. Appending a whole new
+    # entry is clearer than mutating example-visa, whose institution line would
+    # otherwise appear twice and be resolved by YAML's last-wins rule.
+    text += (
+        "  - slug: example-second\n"
+        "    institution: example-custodian\n"
+        '    last4: "3456"\n'
+        "    type: brokerage\n"
+        "    owner: self\n"
+        "    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n'
+        "    balance-assertions: asserted\n"
+    )
+    (world.config / "accounts.yaml").write_text(text, encoding="utf-8")
+    gen.clear_caches()
+    _consolidated(world, "113456", hexchar="a")
+    files, report = gen.generate(world)
+    assert report.assertions == 0, dict(report.skipped)
+    reasons = " ".join(str(v) for v in report.skipped.values())
+    assert "matches 2 configured accounts" in reasons, reasons

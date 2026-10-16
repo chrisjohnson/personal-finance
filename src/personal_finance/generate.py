@@ -488,6 +488,39 @@ def generate_balance_assertions(
             slug = record.get("account-slug")
             as_of = record.get("as-of") or record.get("period-end")
             balance = record.get("closing-balance")
+
+            # A consolidated statement names each account by the institution's
+            # own reference rather than by this household's slug, because the
+            # document carries several and pairing them is a decision, not a
+            # reading. The decision already lives in configuration as `last4`, so
+            # resolve it here rather than guessing at extraction time. An
+            # ambiguous or missing match is skipped with a reason: an assertion
+            # booked against the wrong account is far more expensive to find than
+            # an assertion that was never written.
+            if slug is None and record.get("account-ref"):
+                ref = str(record["account-ref"])
+                institution = registry_record.get("institution")
+                matches = [
+                    a.get("slug") for a in config.accounts
+                    if str(a.get("last4") or "") == ref
+                    and (institution is None or a.get("institution") == institution)
+                ]
+                matches = sorted({m for m in matches if m})
+                if len(matches) == 1:
+                    slug = matches[0]
+                elif len(matches) > 1:
+                    report.skipped[f"{doc_id}:assertion"] = (
+                        f"account reference {ref} matches {len(matches)} configured "
+                        "accounts; disambiguate with institution or last4"
+                    )
+                    continue
+                else:
+                    report.skipped[f"{doc_id}:assertion"] = (
+                        f"account reference {ref} matches no configured account's "
+                        "last4; add it to config/accounts.yaml"
+                    )
+                    continue
+
             if not (slug and as_of):
                 report.skipped[f"{doc_id}:assertion"] = "statement summary missing account or date"
                 continue
