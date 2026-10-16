@@ -121,6 +121,10 @@ class StatementSummary:
             "balance-kind": "period-end",
             "currency": self.currency,
             "statement-format": self.format_name,
+            # Persisted because it is the fact a drift monitor needs: a document
+            # can parse perfectly and still be unverifiable. Recording only
+            # success-or-failure hides exactly the change that matters.
+            "self-verification": self.arithmetic,
         }
         if self.opening_as_of:
             record["period-start"] = self.opening_as_of

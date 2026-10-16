@@ -38,7 +38,8 @@ def _write_extraction(roots, doc_id, institution, date, *, parsed=True, fmt="pdf
     registry.save_record(roots, record)
     if parsed:
         records = [{"record-id": f"{doc_id}:summary", "type": "statement-summary",
-                    "source-doc": doc_id, "period-end": date, "closing-balance": "1.00"}]
+                    "source-doc": doc_id, "period-end": date, "closing-balance": "1.00",
+                    "self-verification": "verified", "opening-balance": "1.00"}]
         source_format = fmt
     else:
         records = [{"record-id": f"{doc_id}:raw", "type": "raw-payload",
@@ -136,6 +137,72 @@ def test_quarantined_documents_are_excluded(sandbox):
     assert drift.check_drift(sandbox) == []
 
 
+def test_parsing_everything_and_verifying_nothing_is_an_alarm(sandbox):
+    """The failure this exists for: a layout loses its activity block, every
+    document still yields a balance, and a parse-success monitor reports perfect
+    health while verifiability goes to zero. Measured in this household's real
+    history — 48 of the 61 unverifiable statements are from 2025-2026."""
+    for i, date in enumerate(("2026-01-31", "2026-02-28", "2026-03-31")):
+        _write_extraction(sandbox, f"d-{i}" + "0" * 15, "example-custodian", date)
+    # strip the verification markers back out to imitate the block-less layout
+    import json as _json
+    for path in (sandbox.extracted / "test").glob("*.json"):
+        doc = _json.loads(path.read_text(encoding="utf-8"))
+        for rec in doc["records"]:
+            rec.pop("self-verification", None)
+            rec.pop("opening-balance", None)
+        path.write_text(_json.dumps(doc), encoding="utf-8")
+    from personal_finance import generate as gen
+    gen.clear_caches()
+    alarms = drift.check_drift(sandbox)
+    assert any("NONE could check their own figures" in a for a in alarms), alarms
+
+
+def test_partial_coverage_below_half_is_flagged(sandbox):
+    for i, date in enumerate(("2026-01-31", "2026-02-28", "2026-03-31",
+                              "2026-04-30", "2026-05-31")):
+        _write_extraction(sandbox, f"d-{i}" + "0" * 15, "example-custodian", date)
+    import json as _json
+    for n, path in enumerate(sorted((sandbox.extracted / "test").glob("*.json"))):
+        if n < 4:
+            doc = _json.loads(path.read_text(encoding="utf-8"))
+            for rec in doc["records"]:
+                rec.pop("self-verification", None)
+                rec.pop("opening-balance", None)
+            path.write_text(_json.dumps(doc), encoding="utf-8")
+    from personal_finance import generate as gen
+    gen.clear_caches()
+    alarms = drift.check_drift(sandbox)
+    assert any("could verify themselves" in a for a in alarms), alarms
+
+
 def test_empty_corpus_produces_no_alarms(sandbox):
     assert drift.survey(sandbox) == []
     assert drift.check_drift(sandbox) == []
+
+
+def test_a_source_healthy_in_aggregate_but_recently_blind_is_flagged(sandbox):
+    """The aggregate number cannot see this: 3 of 15 verified is 20%, but the
+    real signal is that verification stopped entirely at some point. This is the
+    shape of Vanguard removing its activity block — 70% coverage across the whole
+    history, 0% for the most recent statements."""
+    import json as _json
+
+    from personal_finance import generate as gen
+
+    dates = [f"2025-{m:02d}-28" for m in range(1, 13)] + ["2026-01-31", "2026-02-28", "2026-03-31"]
+    for i, date in enumerate(dates):
+        _write_extraction(sandbox, f"d-{i:02d}" + "0" * 14, "example-custodian", date)
+    # Strip verification from everything except the three oldest.
+    for path in sorted((sandbox.extracted / "test").glob("*.json")):
+        doc = _json.loads(path.read_text(encoding="utf-8"))
+        if doc["header"]["doc-id"].startswith("d-00") or doc["header"]["doc-id"].startswith("d-01"):
+            continue
+        for rec in doc["records"]:
+            rec.pop("self-verification", None)
+            rec.pop("opening-balance", None)
+        path.write_text(_json.dumps(doc), encoding="utf-8")
+    gen.clear_caches()
+
+    alarms = drift.check_drift(sandbox)
+    assert any("verify themselves none of the time" in a for a in alarms), alarms
