@@ -360,10 +360,12 @@ def build_parser() -> argparse.ArgumentParser:
              "reason: unexplained, so they become a list to annotate instead of "
              "a finding to re-read every run")
     audit_p.add_argument(
-        "--llm", action="store_true",
-        help="also run the sampled semantic tier: a model reads printed totals "
-             "back from page images and disagreements mark the whole layout suspect. "
-             "Needs an llm section in config/audit.yaml.")
+        "--llm", dest="llm", action="store_true", default=None,
+        help="force the sampled semantic tier on (it runs by default whenever "
+             "config/audit.yaml configures a model)")
+    audit_p.add_argument(
+        "--no-llm", dest="llm", action="store_false",
+        help="skip the semantic tier even when it is configured")
 
     survey = sub.add_parser(
         "survey",
@@ -465,6 +467,7 @@ def _cmd_triage(args, roots) -> int:
     from . import triage as triage_module
 
     client = None
+    client = None
     if args.llm:
         client = _audit_llm_client(roots)
         if client is None:
@@ -517,12 +520,20 @@ def _cmd_audit(args, roots) -> int:
 
     report = audit_module.audit(roots, None)
 
-    if args.llm:
+    # The tier runs whenever it is configured. A cron entrypoint that had to pass
+    # a flag to enable it would silently skip the semantic checks on any machine
+    # where the flag was forgotten, and an audit that quietly does less than it
+    # appears to is worse than one that fails.
+    if args.llm is not False:
         client = _audit_llm_client(roots)
         if client is None:
-            print("audit: --llm requested but no LLM is configured in "
-                  "config/audit.yaml; the semantic tier did not run", file=sys.stderr)
-            report.llm_tier = "requested but not configured — semantic checks did not run"
+            if args.llm is True:
+                print("audit: no LLM is configured in config/audit.yaml; the "
+                      "semantic tier did not run", file=sys.stderr)
+            report.llm_tier = (
+                "requested but not configured — semantic checks did not run"
+                if args.llm is True
+                else "not configured — semantic checks did not run")
         else:
             config = audit_module.load_llm_config(roots) or {}
             extra = audit_module.sampled_verification(

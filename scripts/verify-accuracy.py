@@ -14,6 +14,15 @@ disagree, one of them is wrong, and the disagreement is worth a look. When they
 agree across a large sample, the parser is doing something real rather than
 merely something self-consistent.
 
+**What this can and cannot catch.** It checks that a figure the parser claims is
+actually printed near a total-shaped label on the page. That rules out a value
+invented from arithmetic, a decimal shifted by a misread, or a total taken from a
+different document — but it does *not* rule out reading the wrong column, because
+the wrong column's number is also printed on the page. The check that catches a
+wrong column is the arithmetic and holdings cross-check inside the parser, and the
+sampled vision tier in `pf audit --llm`, which reads the figure from a rendered
+image at its coordinates rather than from the text stream.
+
 Read-only. Nothing is written anywhere. Amounts are printed only with
 `--amounts`, and this file lives in the public repo, so run it against a corpus
 and read the terminal rather than logging the values.
@@ -37,41 +46,52 @@ import pdfplumber  # noqa: E402
 
 from personal_finance import pdfstat  # noqa: E402
 
-#: Independent of pdfstat's anchors on purpose: these look for a total-shaped
-#: label followed by a currency figure anywhere in the text, which is a weaker
-#: method that happens to be right far more often than it has any reason to be.
+#: Labels that introduce a total, each scanned as *label then nearby money* rather
+#: than "label and money on one line". Two independent reasons, both found by
+#: running the first version against the real corpus: Vanguard prints the figure
+#: on the following line, and Fidelity's label is `Account Value:` with a colon
+#: that no whole-word pattern matches. A checker that misses the layout it is
+#: checking produces confident nonsense — the first run reported 72 disagreements
+#: and the parser was right in every one.
+MONEY = r"-?\$[\d,]+\.\d{2}"
 LABELS = [
-    r"Total account value as of [A-Z][a-z]+ \d{1,2},? \d{4}\s*\*{0,2}\s+(-?\$[\d,]+\.\d{2})",
-    r"Account total\b[^\d$-]{0,40}(-?\$[\d,]+\.\d{2})",
-    r"Total value\b[^\d$-]{0,40}(-?\$[\d,]+\.\d{2})",
-    r"Ending balance\b[^\d$-]{0,40}(-?\$[\d,]+\.\d{2})",
-    r"Net contribution value\b[^\d$-]{0,40}(-?\$[\d,]+\.\d{2})",
-    r"Portfolio value as of [^\d$-]{0,40}(-?\$[\d,]+\.\d{2})",
+    r"Total account value as of\s+[A-Z][a-z]+ \d{1,2},? \d{4}",
+    r"Account Value\s*:",
+    r"Total account value\s*:",
+    r"Net contribution value\s*:",
+    r"Portfolio value as of",
+    r"Ending balance\s*:",
 ]
-PATTERNS = [re.compile(p, re.I) for p in LABELS]
+ANCHORS = [re.compile(p, re.I) for p in LABELS]
+#: Characters after a label to accept as "nearby". 90 covered Fidelity's inline
+#: `Account Value: $X` but missed Vanguard entirely: there the printed total sits
+#: 523 characters after its label in the text stream, because the two are columns
+#: side by side and linearization puts intervening text between them. Measured,
+#: not guessed — see the coverage note below.
+WINDOW = 600
 
 
 def independent_candidates(text: str) -> set[Decimal]:
-    """Every total-shaped figure a naive scan finds anywhere in the text.
+    """Every figure printed near a total-shaped label, by naive text scan.
 
-    A set, not a first match. A consolidated statement prints one total per
-    account plus several sub-table figures that share the same label shape, and a
-    first-match oracle picks whichever appears earliest — which is sometimes an
-    "Ending balance" from a transaction table rather than any account total. The
-    first version of this script reported six false disagreements that way, on
-    exactly the multi-account documents, while the parser was right each time.
+    Deliberately coordinate-free: no row clustering, no column positions, no
+    format classes — a completely different code path from the parser, so that
+    agreement between them means something. A set, not a first match, because a
+    consolidated statement prints one total per account plus sub-table figures
+    sharing the same label shape.
 
     The honest question for a multi-account document is membership: is the figure
     the parser claims actually printed on the page? Not "does the page's first
     printed figure equal it".
     """
     found: set[Decimal] = set()
-    for pattern in PATTERNS:
-        for m in pattern.finditer(text):
-            try:
-                found.add(Decimal(m.group(1).replace("$", "").replace(",", "")))
-            except InvalidOperation:
-                continue
+    for anchor in ANCHORS:
+        for match in anchor.finditer(text):
+            for token in re.finditer(MONEY, text[match.end(): match.end() + WINDOW]):
+                try:
+                    found.add(Decimal(token.group(0).replace("$", "").replace(",", "")))
+                except InvalidOperation:
+                    continue
     return found
 
 
@@ -123,7 +143,9 @@ def main() -> int:
             fmt = summaries[0].format_name
             candidates = independent_candidates(raw_text)
             if not candidates:
-                verdicts["independent-method-found-nothing"] += 1
+                # Not a failure and not a pass: this method simply has nothing to
+                # say about the document. Reporting it as either would be a lie.
+                verdicts["no-total-shaped-label-found"] += 1
                 continue
             for summary in summaries:
                 stated = summary.account_total
