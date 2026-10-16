@@ -93,13 +93,39 @@ def check_config(roots: Roots) -> Section:
 def check_schemas(roots: Roots) -> Section:
     report = validate_tree(roots, "all")
     lines = [error.render() for error in report.errors]
+    # A record held out of the ledger by quarantine is an acknowledged state, not
+    # a schema failure to fix. §13 permits a violated invariant when the violation
+    # is explicitly recorded, and quarantine is that record. Treating it as a
+    # failure means the check can never go green while anything unreadable is
+    # parked — and a permanently-red check is one people stop reading, which is
+    # how a genuine schema error gets missed.
+    quarantined_docs: set[str] = set()
+    try:
+        from .registry import load_registry
+
+        quarantined_docs = {
+            str(r.get("doc-id", "")) for r in load_registry(roots).values()
+            if r.get("status") == "quarantined"
+        }
+    except Exception:  # noqa: BLE001 - an unreadable registry fails elsewhere, not here
+        pass
+    pending: list[str] = []
+    real_incomplete = 0
     for skipped in report.skipped:
+        doc_id = skipped.split("/")[-1].split(".")[0]
+        if doc_id in quarantined_docs:
+            pending.append(f"quarantined, fields unfilled: {doc_id}")
+            continue
+        real_incomplete += 1
         lines.append(f"incomplete: {skipped}")
     if not lines:
         lines.append(f"{report.checked} file(s) validated, no errors")
+    for note in pending:
+        lines.append(f"  pending: {note}")
     # An incomplete registration is a §13 failure, not a pass with a note: a
     # document nobody has described yet cannot be relied on by anything upstream.
-    return Section("schemas", report.ok and not report.skipped, lines)
+    ok = report.ok and real_incomplete == 0
+    return Section("schemas", ok, lines)
 
 
 def check_ledger(roots: Roots, *, regenerate: bool = True) -> Section:

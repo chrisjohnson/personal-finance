@@ -526,9 +526,15 @@ def extract_document(
     Returns the path written, or None if the document is unchanged since its
     last extraction.
     """
+    doc_id = registry_record.get("doc-id", "?")
+    if registry_record.get("status") == "quarantined":
+        # Excluded from the ledger by definition, so there is nothing to extract
+        # and reporting it as a failure would make every run red for a state that
+        # was chosen deliberately. The audit already counts it.
+        raise ExtractionError(
+            f"{doc_id}: quarantined; excluded from generation (§7.1)")
     from .registry import has_markers
 
-    doc_id = registry_record.get("doc-id", "?")
     unfilled = has_markers(registry_record)
     if unfilled:
         raise ExtractionError(

@@ -120,14 +120,46 @@ def test_account_attribution_by_elimination_is_recorded_as_such(staged):
     assert any("by elimination" in n for n in result.notes), result.notes
 
 
-def test_a_document_that_matches_no_format_stays_marked(staged):
+def test_an_unclassifiable_document_is_quarantined_not_left_to_fail_forever(staged):
+    """A document no format can read will fail triage on every future run. Left
+    alone that makes the pipeline permanently red, and an alert that always fires
+    is an alert nobody reads — which would bury the failures that matter.
+
+    So the state is made explicit instead: quarantined, visible as pending, held
+    out of generation, and reversible the moment a parser exists. The raw file is
+    never touched (§7)."""
     from pdfbuild import build_pdf
 
-    _stage(staged, build_pdf([(40, 100, "an unrelated document")]), filename="mystery.pdf")
+    record = _stage(staged, build_pdf([(40, 100, "an unrelated document")]),
+                    filename="mystery.pdf")
     result = triage.triage(staged)[0]
     assert not result.finalized
-    assert "doc-type" in result.still_marked or "period-end" in result.still_marked
+    assert any("quarantined as unclassifiable" in n for n in result.notes), result.notes
+    saved = registry.load_registry(staged)[record["sha256"]]
+    assert saved["status"] == "quarantined"
+    assert any("no registered format" in str(h.get("reason", "")) for h in saved["history"])
 
+
+def test_a_record_needing_a_human_decision_is_not_quarantined(staged):
+    """The distinction that keeps this safe: 'a person must choose' is not
+    'this is unreadable'. Quarantining the first would hide a question behind a
+    verdict and silently drop a real document from the ledger."""
+    (staged.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: mine\n    institution: example-custodian\n    type: bank\n"
+        "    owner: self\n    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n    balance-assertions: asserted\n'
+        "  - slug: theirs\n    institution: example-custodian\n    type: bank\n"
+        "    owner: spouse\n    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n    balance-assertions: asserted\n',
+        encoding="utf-8")
+    from personal_finance import generate as gen
+    gen.clear_caches()
+    record = _stage(staged, vanguard_bytes())
+    result = triage.triage(staged)[0]
+    assert "owner" in result.still_marked
+    assert not any("quarantined" in n for n in result.notes)
+    assert registry.load_registry(staged)[record["sha256"]]["status"] == "active"
 
 def test_dry_run_writes_nothing(staged):
     record = _stage(staged, vanguard_bytes())

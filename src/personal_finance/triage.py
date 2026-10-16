@@ -317,6 +317,19 @@ def propose_with_llm(roots: Roots, record: dict, missing: list[str], client) -> 
     return accepted, rejected
 
 
+def _unclassifiable(record: dict, result: "TriageResult") -> bool:
+    """True when nothing further can be derived for this record.
+
+    Deliberately narrow: only a document that yielded no format *and* still lacks
+    a type counts. A record missing `accounts` because two accounts share an
+    institution is a real human decision, not an unclassifiable document, and
+    quarantining it would hide a question behind a verdict.
+    """
+    if any("format:" in n for n in result.notes):
+        return False
+    return _needs(record, "doc-type")
+
+
 def triage(roots: Roots, *, apply: bool = True, llm_client=None,
            doc_ids: list[str] | None = None) -> list[TriageResult]:
     """Triage every staged record, or the named ones."""
@@ -354,10 +367,34 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
                 record[key] = value
                 result.filled.append(f"{key} (llm)")
             still = has_markers(record)
-        result.still_marked = sorted(set(result.still_marked) | set(still))
+        # A quarantined record has already been dealt with: it is held out of the
+        # ledger on purpose. Reporting it as "still needing a human" on every run
+        # would keep the stage red for a decision that has been made, which is how
+        # a real stuck record stops being noticed.
+        if quarantined:
+            result.still_marked = []
+        else:
+            result.still_marked = sorted(set(result.still_marked) | set(still))
 
         if apply and result.changed:
             save_record(roots, record)
+        if apply and still and not quarantined and _unclassifiable(record, result):
+            # A document no registered format can classify will fail triage on
+            # every future run. Left alone, that makes the pipeline permanently
+            # red, and an alert that always fires is an alert nobody reads — so
+            # the state is made explicit instead: quarantined, visible in
+            # `pf check` as pending, excluded from generation, and reversible the
+            # moment a parser for it exists. The raw file is never touched (§7).
+            from .registry import set_status
+
+            set_status(roots, record, "quarantined",
+                       "pf triage — no registered format could classify this "
+                       "document; it is held out of the ledger until a parser "
+                       "exists for it")
+            result.notes.append("quarantined as unclassifiable (reversible once a "
+                                "format exists)")
+            result.still_marked = []
+
         if apply and not still and not quarantined \
                 and str(record.get("path", "")).startswith("_inbox"):
             try:

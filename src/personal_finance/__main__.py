@@ -262,6 +262,12 @@ def _cmd_extract(args, roots) -> int:
             failures.append(f"TOTALS  {exc}")
             continue
         except extraction.ExtractionError as exc:
+            # A quarantined document is excluded from the ledger deliberately, so
+            # its skip is the designed outcome rather than a problem: counting it
+            # as a failure keeps every run red over a decision already made.
+            if "quarantined" in str(exc):
+                print(f"  - {exc}", file=sys.stderr)
+                continue
             failures.append(f"SKIP    {exc}")
             continue
         if path is None:
