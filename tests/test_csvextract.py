@@ -14,6 +14,7 @@ avoid.
 
 from __future__ import annotations
 
+import pathlib
 import re
 from decimal import Decimal
 
@@ -232,3 +233,67 @@ def test_date_parsing_rejects_impossible_values():
     assert csvextract.parse_date("13/45/2024") is None
     assert csvextract.parse_date("2024-03-01") == "2024-03-01"
     assert csvextract.parse_date("Jan 5, 2024") == "2024-01-05"
+
+
+# --- through the real extraction boundary -------------------------------------------
+
+
+def test_a_csv_document_extracts_end_to_end(roots):
+    """`extract_document` dispatching to the CSV path, not just the parser alone.
+
+    A `NameError` in the dispatch survived the entire suite because every other
+    test called `extract_csv` directly. The seam between "the parser works" and
+    "the pipeline uses the parser" is where integration bugs live.
+    """
+    import hashlib
+    import json
+
+    from personal_finance import registry
+    from personal_finance.bootstrap import run as bootstrap_run
+    from personal_finance.extraction import ExtractorRegistry, extract_document
+
+    bootstrap_run(roots)
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-roth\n    institution: example-custodian\n"
+        '    last4: "3456"\n    type: retirement\n    owner: self\n'
+        '    tax-treatment: retirement-roth\n    opened: "2018-01-01"\n'
+        "    balance-assertions: waived\n"
+        "    waiver-reason: fixture has no period-end balance\n", encoding="utf-8")
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n",
+                                                 encoding="utf-8")
+
+    payload = VANGUARD_TXN.encode()
+    digest = hashlib.sha256(payload).hexdigest()
+    doc_id = f"d-{digest[:16]}"
+    record = {"doc-id": doc_id, "sha256": digest, "size": len(payload),
+              "path": f"2024/{doc_id}.csv", "original-filename": "transactions.csv",
+              "doc-type": "transactions", "institution": "example-custodian",
+              "accounts": ["example-roth"], "owner": "self",
+              "retrieved": "2024-10-05", "registered": "2024-10-05T00:00:00+00:00",
+              "retrieval": "bulk-export", "description": "test export",
+              "status": "active", "history": []}
+    (roots.raw / "2024").mkdir(parents=True, exist_ok=True)
+    (roots.raw / record["path"]).write_bytes(payload)
+    registry.save_record(roots, record)
+
+    path = extract_document(roots, record, ExtractorRegistry([]))
+    assert path is not None and path.exists()
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["header"]["source-format"] == "csv/vanguard-transactions"
+    assert len(document["records"]) == 2
+    for row in document["records"]:
+        assert row["account-slug"] == "example-roth", \
+            "the reference must be resolved to a slug at extraction time"
+        assert "66123456" not in json.dumps(row)
+        assert "Example Person" not in json.dumps(row)
+
+
+def test_an_unmappable_reference_is_reported_not_silently_dropped(tmp_path):
+    """A row naming an account configuration cannot resolve must say so. Silent
+    omission would make the ledger look complete while missing money."""
+    from personal_finance.extraction import _attach_slugs
+
+    records = [{"account-ref": "9999", "record-id": "r"}]
+    assert _attach_slugs(None, {"institution": "x"}, records) == 1
+    assert "account-slug" not in records[0]

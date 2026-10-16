@@ -81,12 +81,44 @@ class TriageResult:
 def _read_document(roots: Roots, record: dict):
     """Parse the raw file, returning summaries or None if no format matches."""
     path = roots.raw / str(record.get("path", ""))
-    if not path.exists() or path.suffix.lower() != ".pdf":
+    if not path.exists():
+        return None
+    if path.suffix.lower() != ".pdf":
         return None
     try:
         return pdfstat.extract_summaries(path)
     except Exception:
         return None
+
+
+def _read_tabular(roots: Roots, record: dict):
+    """A bulk-export CSV/TSV, or None.
+
+    Without this branch triage could only classify PDFs, so every bulk export was
+    quarantined as unclassifiable — the one outcome this module is supposed to
+    reserve for files nothing can read, applied to the richest source in the
+    hierarchy (§7.1). The doc-type comes from which format matched, so
+    `transactions` and `holdings` stay distinguishable in the registry instead of
+    collapsing into one vague "tabular" bucket.
+    """
+    path = roots.raw / str(record.get("path", ""))
+    if not path.exists() or path.suffix.lower() not in (".csv", ".tsv"):
+        return None
+    from . import csvextract
+
+    try:
+        return csvextract.extract_csv(path)
+    except Exception:
+        return None
+
+
+#: Which registry doc-type each tabular format produces.
+CSV_DOC_TYPES = {
+    "csv/vanguard-transactions": "transactions",
+    "csv/fidelity-transactions": "transactions",
+    "csv/fidelity-hub-activity": "transactions",
+    "csv/vanguard-holdings": "holdings",
+}
 
 
 def _slug_for_ref(roots: Roots, ref: str | None, institution: str | None) -> str | None:
@@ -145,6 +177,10 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
     if summaries is None:
         summaries = _read_document(roots, record)
 
+    tabular = None
+    if not summaries:
+        tabular = _read_tabular(roots, record)
+
     filename = str(record.get("original-filename") or "")
     stem = Path(filename).stem
 
@@ -153,6 +189,13 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
         record["doc-type"] = "statement"
         result.filled.append("doc-type")
         result.notes.append(f"format: {summaries[0].format_name}")
+
+    if tabular and _needs(record, "doc-type"):
+        doc_type = CSV_DOC_TYPES.get(tabular.source_format, "transactions")
+        record["doc-type"] = doc_type
+        result.filled.append("doc-type")
+        result.notes.append(
+            f"tabular format: {tabular.source_format} ({len(tabular.records)} records)")
 
     # --- period end: printed on the document ---------------------------------
     if summaries:
@@ -190,6 +233,21 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
     institution = None if _needs(record, "institution") else record.get("institution")
 
     # --- accounts: the document's own references, mapped through config ------
+    if not record.get("accounts") and tabular and tabular.account_refs:
+        slugs = []
+        for ref in tabular.account_refs:
+            slug = _slug_for_ref(roots, ref, record.get("institution"))
+            if slug and slug not in slugs:
+                slugs.append(slug)
+        if slugs:
+            record["accounts"] = slugs
+            result.filled.append("accounts")
+            result.notes.append(
+                f"multi-account export: mapped {len(slugs)} of "
+                f"{len(tabular.account_refs)} account references")
+        else:
+            result.still_marked.append("accounts")
+
     if not record.get("accounts") and summaries:
         refs = [s.account_ref for s in summaries if s.account_ref]
         slugs = []
@@ -328,6 +386,22 @@ def propose_with_llm(roots: Roots, record: dict, missing: list[str], client) -> 
     return accepted, rejected
 
 
+def _triage_can_lift(record: dict) -> bool:
+    """Was this record quarantined by triage for being unreadable (not for bad data)?"""
+    for entry in reversed(record.get("history") or []):
+        reason = str(entry.get("reason") or "")
+        if reason.startswith("pf triage") and "no registered format" in reason:
+            return True
+    return False
+
+
+def registry_record_of(roots: Roots, record: dict) -> dict | None:
+    """Re-read a record after a status change, so later edits are not lost."""
+    from .registry import load_registry
+
+    return load_registry(roots).get(record.get("sha256", ""))
+
+
 def _unclassifiable(record: dict, result: "TriageResult") -> bool:
     """True when nothing further can be derived for this record.
 
@@ -364,6 +438,23 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
         # held out — conflating "this data is suspect" with "this record is
         # malformed", two facts that need completely different responses.
         quarantined = record.get("status") == "quarantined"
+        lifted = False
+        # A quarantine placed because no format could read the document is a
+        # statement about the parser, not the document. When a parser exists —
+        # this module gained CSV support exactly that way, and the record it had
+        # quarantined stayed buried — the promise in the reason has to be kept, or
+        # the only way to recover a good document is to know to delete a status by
+        # hand. Only triage's own quarantine is reversed; one the audit applied for
+        # a data problem is left alone.
+        if quarantined and _triage_can_lift(record):
+            from .registry import set_status
+
+            set_status(roots, record, "active",
+                       "pf triage — a format now reads this document; lifting the "
+                       "unclassifiable quarantine")
+            record = registry_record_of(roots, record) or record
+            quarantined = False
+            lifted = True
         if record.get("status") not in ("active", "quarantined"):
             continue
         # "Needs triage" is not the same as "carries a marker". A record can be
@@ -376,6 +467,9 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
             continue
 
         result = fill_derivable(roots, record)
+        if lifted:
+            result.notes.insert(0, "quarantine lifted: a registered format now "
+                                   "reads this document")
         still = has_markers(record)
         if still and llm_client is not None:
             accepted, rejected = propose_with_llm(roots, record, still, llm_client)

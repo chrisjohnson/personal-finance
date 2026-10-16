@@ -456,7 +456,41 @@ def _pdf_fallback(raw: Path, doc_id: str, kind: str, detail: str, accounts: list
 
 
 
-def _extract_csv_statement(raw: Path, registry_record: dict, doc_id: str) -> ExtractionResult:
+def _attach_slugs(roots, registry_record: dict, records: list[dict]) -> int:
+    """Set `account-slug` on records whose `account-ref` maps to one account."""
+    from .config import load as load_config
+
+    try:
+        accounts = load_config(roots).accounts
+    except Exception:  # noqa: BLE001 - unreadable config leaves refs unresolved
+        return len(records)
+    institution = registry_record.get("institution")
+    index: dict[str, list[str]] = {}
+    for entry in accounts:
+        last4 = str(entry.get("last4") or "")
+        if last4:
+            index.setdefault(last4, []).append(str(entry.get("slug") or ""))
+    unresolved = 0
+    for record in records:
+        ref = record.get("account-ref")
+        if not ref:
+            continue
+        matches = sorted({s for s in index.get(str(ref), []) if s})
+        if institution:
+            narrowed = [
+                str(e.get("slug")) for e in accounts
+                if str(e.get("last4") or "") == str(ref)
+                and e.get("institution") == institution and e.get("slug")]
+            matches = sorted(set(narrowed)) or matches
+        if len(matches) == 1:
+            record["account-slug"] = matches[0]
+        else:
+            unresolved += 1
+    return unresolved
+
+
+def _extract_csv_statement(roots: Roots, raw: Path, registry_record: dict,
+                           doc_id: str) -> ExtractionResult:
     """Bulk-export CSV: the institution's own structured data (§7.1, above PDFs).
 
     Account attribution is left as a reference, never a slug: which household
@@ -479,10 +513,21 @@ def _extract_csv_statement(raw: Path, registry_record: dict, doc_id: str) -> Ext
                         "the file is registered and its content is not lost",
             }],
         )
+    # Resolve each row's account reference to a slug through private config
+    # (§11): the mapping from a last-four to a household account is configuration,
+    # never something an extractor invents. Doing it here rather than at generation
+    # time means a record that cannot be attributed fails visibly at the boundary
+    # where the ambiguity actually exists.
+    unresolved = _attach_slugs(roots, registry_record, parsed.records)
+    warnings = [f"account-ref {ref}" for ref in parsed.account_refs]
+    if unresolved:
+        warnings.append(
+            f"{unresolved} record(s) name an account reference with no configured "
+            "account; they are extracted but cannot be booked until config maps it")
     return ExtractionResult(
         source_format=parsed.source_format,
         records=parsed.records,
-        warnings=[f"account-ref {ref}" for ref in parsed.account_refs],
+        warnings=warnings,
     )
 
 
@@ -577,7 +622,7 @@ def extract_document(
     if raw.suffix.lower() == ".pdf":
         result = _extract_pdf_statement(raw, registry_record, doc_id)
     elif raw.suffix.lower() in (".csv", ".tsv"):
-        result = _extract_csv_statement(raw, registry_record, doc_id)
+        result = _extract_csv_statement(roots, raw, registry_record, doc_id)
     elif raw.suffix.lower() != ".json":
         # Register-only formats (PDFs, images) have no transcription yet. They
         # are recorded as such rather than skipped silently, so "not extracted"

@@ -284,7 +284,15 @@ def _transaction_entry(record, doc_id, document, rules, accounts, institution, r
     if amount == 0:
         report.skipped[record["record-id"]] = "zero amount"
         return None
-    slug = record["account-slug"]
+    slug = record.get("account-slug")
+    if not slug:
+        # A record with no resolved account is reported, not crashed on. An
+        # invariant that dies with a KeyError reports nothing at all, which is the
+        # worst outcome of all: the run looks clean and the gap is invisible.
+        report.skipped[record.get("record-id", "?")] = (
+            "no account-slug: the source names an account this configuration "
+            "cannot resolve (§11)")
+        return None
     account = accounts.name_for(slug)
     counterparty, how, rule = categorize(
         rules, record, account_slug=slug, institution=institution
@@ -363,7 +371,10 @@ def _trade_entry(record, doc_id, document, accounts, report, tickers, rules=None
         report.skipped[import_id] = f"kind {kind!r} has no booking rule yet"
         return None
 
-    slug = record["account-slug"]
+    slug = record.get("account-slug")
+    if not slug:
+        report.skipped[import_id] = "no account-slug: unresolvable account reference"
+        return None
     account = accounts.name_for(slug)
     amount = Decimal(str(record.get("amount-accounting") or "0"))
     quantity = Decimal(str(record.get("quantity"))) if record.get("quantity") else None

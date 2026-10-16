@@ -188,7 +188,7 @@ retry after a crash is not a special case.
 |---|---|
 | `pf register` | moves files from `inbox/` into `raw/` with a record. Deliberately **two-phase**: judgment fields are staged as `<UNKNOWN>` and extraction refuses marked records, so nothing enters the ledger nobody described. |
 | `pf triage` | fills the fields the document or configuration already answers — type, period end, institution, account via last-four, owner when the household is unambiguous — and finalizes what becomes complete. Genuinely undecided fields stay marked and are **reported, not guessed**. |
-| `pf extract` | transcribes each document into T1, in the document's own terms. One unreadable file degrades to a `raw-payload` record rather than aborting a batch. |
+| `pf extract` | transcribes each document into T1, in the document's own terms. Statement PDFs and native bulk-export CSVs (Vanguard transactions and holdings, Fidelity transactions and hub activity) are parsed; one unreadable file degrades to a `raw-payload` record rather than aborting a batch. |
 | `pf audit` | the decision stage. Contradictions between two documents about one date, negative or future-dated balances, missing totals → **quarantine**. Unverifiable figures, implausible moves, coverage holes, stale feeds → **review**. |
 | `pf generate` | rebuilds the ledger from T1 and configuration. Quarantined documents are excluded here, at one gate. |
 | `pf check` | the §13 invariants, beancount validation, schemas, config completeness, and the leak check. |
@@ -246,6 +246,19 @@ every raw statement with account numbers and SSNs in plaintext on the same disk,
 and an unattended cron job can only open an encrypted file with a key stored beside
 it. The threat worth engineering against is a secret reaching the public repo or a
 stage silently running without one, and both are checked. See §5.7.
+
+### Bulk exports rank above statements
+
+Where an institution offers a native CSV or OFX export, it is the better source
+(§7.1): exact amounts and per-trade detail, no column-position reconstruction. A
+bulk export also usually spans several accounts in one file, so each row carries
+its own account reference, reduced to **last four digits** at parse time — the
+source column contains the owner's full legal name and full account number, and
+neither reaches T1. There is no code path through the reference extractor that
+returns more than four digits.
+
+A reference that configuration cannot map to an account is reported, not dropped:
+the rows are extracted, and generation says which ones it could not book and why.
 
 ### Verifying accuracy
 
