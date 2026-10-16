@@ -393,3 +393,85 @@ def test_unquarantine_is_a_status_change_not_a_deletion(world):
     _, report = gen.generate(world)
     assert report.quarantined == []
     assert report.transactions > 0
+
+
+# --- balance chain as an invariant (§7.1 layer 2) --------------------------------
+
+
+def _statement(world, hexchar: str, period_end: str, closing: str,
+               opening: str | None = None, period_start: str | None = None):
+    """Register a statement PDF whose printed figures are chosen by the caller.
+
+    The arithmetic gate is satisfied by construction (opening + flows == closing)
+    so that a chain failure here can only come from the *sequence*, not from one
+    document failing to add up. That separation is the point of the test.
+    """
+    import hashlib
+    from decimal import Decimal
+
+    from personal_finance import registry
+    from tests.test_pdfstat import activity_page
+
+    opening_val = Decimal(opening) if opening else Decimal("0.00")
+    flows = Decimal(closing) - opening_val
+    doc_id = f"d-{hexchar * 16}"
+    record = {
+        "doc-id": doc_id, "sha256": "", "size": 100,
+        "path": f"2024/statements/{doc_id}.pdf",
+        "original-filename": f"{period_end}_statement.pdf",
+        "doc-type": "statement", "institution": "example-custodian",
+        "accounts": ["example-checking"], "owner": "self",
+        "period-start": period_start or period_end, "period-end": period_end,
+        "retrieved": period_end, "registered": f"{period_end}T00:00:00+00:00",
+        "retrieval": "portal", "description": "test statement",
+        "status": "active", "history": [],
+    }
+    (world.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
+    from datetime import datetime as _dt
+    end_d = _dt.strptime(period_end, "%Y-%m-%d")
+    start_d = _dt.strptime(period_start, "%Y-%m-%d") if period_start else end_d
+    pdf_bytes = activity_page(
+        opening=f"{opening_val:,.2f}", deposits=f"{flows:,.2f}",
+        change="0.00", dividends="0.00", closing=f"{Decimal(closing):,.2f}",
+        as_of=end_d.strftime("%B %-d, %Y"),
+        opening_as_of=start_d.strftime("%B %-d, %Y"),
+    )
+    (world.raw / record["path"]).write_bytes(pdf_bytes)
+    record["sha256"] = hashlib.sha256(pdf_bytes).hexdigest()
+    record["size"] = len(pdf_bytes)
+    registry.save_record(world, record)
+    gen.clear_caches()
+    ex.extract_document(world, record, ex.ExtractorRegistry([]))
+    return record
+
+
+def test_a_broken_chain_fails_the_invariant_check(world):
+    """The integration proof: a stated opening that contradicts the previous
+    closing must make `pf check` fail, not merely note it."""
+    _statement(world, "1", "2024-01-31", "100.00")
+    _statement(world, "2", "2024-02-29", "150.00", opening="999.00",
+               period_start="2024-01-31")
+    report = invariants.check(world)
+    chain_failures = [f for f in report.failures if f.invariant == "balance chain"]
+    assert chain_failures, [f.detail for f in report.findings]
+    assert "does not match" in chain_failures[0].detail
+
+
+def test_a_contiguous_chain_passes(world):
+    _statement(world, "1", "2024-01-31", "100.00")
+    _statement(world, "2", "2024-02-29", "150.00", opening="100.00",
+               period_start="2024-01-31")
+    report = invariants.check(world)
+    assert not [f for f in report.failures if f.invariant == "balance chain"]
+
+
+def test_a_restructured_account_is_pending_not_a_failure(world):
+    """A zero opening after a non-zero closing is a real event. Making it fail
+    would fire on every account opening and drown the signal it shares a name
+    with."""
+    _statement(world, "1", "2024-01-31", "100.00")
+    _statement(world, "2", "2024-02-29", "150.00", opening="0.00",
+               period_start="2024-01-31")
+    report = invariants.check(world)
+    assert not [f for f in report.failures if f.invariant == "balance chain"]
+    assert [f for f in report.pending if f.invariant == "balance chain"]

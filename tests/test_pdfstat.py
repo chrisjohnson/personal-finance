@@ -219,19 +219,25 @@ def test_repeated_anchor_is_warned_not_silently_resolved(tmp_path):
 
 
 def activity_page(opening="50,000.00", deposits="10,000.00", change="500.00",
-                  dividends="250.00", closing="60,750.00"):
+                  dividends="250.00", closing="60,750.00",
+                  as_of="March 31, 2024", opening_as_of="January 1, 2024"):
     """A page carrying the activity block. Defaults satisfy
-    opening + deposits + change + dividends == closing exactly."""
+    opening + deposits + change + dividends == closing exactly.
+
+    Both dates are parameters because the chain check compares a statement's
+    stated opening date against the previous statement's closing date, and a
+    fixture that hardcodes one cannot express a contiguous pair.
+    """
     return build_pdf([
         (40, 170, "Account overview"),
         (40, 190, f"Total ${closing}"),
-        (40, 200, "Total account value as of March 31, 2024"),
+        (40, 200, f"Total account value as of {as_of}"),
         (40, 220, "Activity summary for statement period Retirement summary"),
-        (40, 235, f"Value on January 1, 2024 ${opening} 2024 contributions $0.00"),
+        (40, 235, f"Value on {opening_as_of} ${opening} 2024 contributions $0.00"),
         (40, 250, f"Deposits and withdrawals* {deposits} 2024 distributions 0.00"),
         (40, 265, f"Change in value** {change}"),
         (40, 280, f"Dividends, interest, and capital gains {dividends}"),
-        (40, 295, f"Value on March 31, 2024 ${closing}"),
+        (40, 295, f"Value on {as_of} ${closing}"),
     ])
 
 
