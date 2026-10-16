@@ -56,6 +56,12 @@ from personal_finance import pdfstat  # noqa: E402
 MONEY = r"-?\$[\d,]+\.\d{2}"
 LABELS = [
     r"Total account value as of\s+[A-Z][a-z]+ \d{1,2},? \d{4}",
+    # Where Vanguard actually prints the figure. The anchor above names the date;
+    # the number sits under `Statement overview`, which is how the first full-corpus
+    # run came to report 58 disagreements on quarterly statements while the parser
+    # was right every time — its value was on the page, just not near the label this
+    # script knew about. Adding it turned those into agreements.
+    r"Statement overview",
     r"Account Value\s*:",
     r"Total account value\s*:",
     r"Net contribution value\s*:",
