@@ -209,7 +209,7 @@ class StubClient:
         self.fail = fail
         self.calls = []
 
-    def verify_balance(self, path, expected, as_of):
+    def verify_balance(self, path, expected, as_of, account_hint=None):
         self.calls.append((path.name, expected, as_of))
         if self.fail:
             return _Outcome(ok=False, error="endpoint down")

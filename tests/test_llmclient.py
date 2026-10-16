@@ -112,6 +112,7 @@ def test_the_request_carries_the_key_and_the_model(client, tmp_path):
 
 
 def test_a_vision_capable_request_includes_an_image_part(client, tmp_path):
+    client.vision_mode = "true"
     """The point of rendering is decorrelation from the parser's own view. If the
     image silently fails to attach, the check degrades to re-reading the same
     text and nobody notices."""
@@ -229,7 +230,10 @@ def test_render_page_reports_which_method_it_used(tmp_path):
     weaker check, and a reviewer needs to know which one produced a verdict."""
     import shutil
 
-    client = LLMClient({"model": "m", "base_url": "http://127.0.0.1:1/v1"})
+    # vision forced on: this test is about the render path itself, and the probe
+    # would otherwise disable it against a mock that cannot see.
+    client = LLMClient({"model": "m", "base_url": "http://127.0.0.1:1/v1",
+                        "vision": "true"})
     image, method = client.render_page(a_pdf(tmp_path))
     assert method == ("image" if shutil.which("pdftoppm") else "text")
     if method == "image":

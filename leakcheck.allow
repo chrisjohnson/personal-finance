@@ -52,3 +52,13 @@ client_secret = superdupersecretvalue
 # `pf secrets list` reports a value's length without printing it. Not a real
 # credential; it exists only in this repository and in a temp file the test writes.
 sk-proj-syntheticnotarealkey0123456789
+
+# --- fabricated account identifiers, tests/test_csvextract.py ------------------
+# Invented for this repository, not redacted from anything real. The CSV extractor
+# tests must plant account numbers of realistic length to prove the parser reduces
+# them to four digits before they reach a record; a value too short to be an
+# account number would not test the thing under test.
+987654321
+# A card-authorization token inside a synthetic merchant description, used to
+# prove the normalized form strips it while the raw form keeps it verbatim (§8).
+1006222401134

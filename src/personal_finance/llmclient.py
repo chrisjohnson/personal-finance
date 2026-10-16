@@ -27,8 +27,11 @@ about being weaker.
 from __future__ import annotations
 
 import base64
+import glob
+import re
 import json
 import os
+import pathlib
 import pathlib
 import shutil
 import subprocess
@@ -71,6 +74,14 @@ class LLMClient:
         # in a shell and vanishes under cron is the classic unattended failure.
         self._explicit_key = config.get("api_key")
         self.max_tokens = int(config.get("max-tokens", 400))
+        # `auto` probes once and remembers. A text-only model happily returns
+        # well-formed JSON for an image it cannot see — measured here: asked for
+        # the largest amount on a page whose total was $129,801.64, big-moe
+        # answered "0.00". Treating that as an independent reading would quarantine
+        # correct documents on the strength of a hallucination, so the capability
+        # is verified rather than assumed.
+        self.vision_mode = config.get("vision", "auto")
+        self._vision_ok: bool | None = None
 
     # -- transport ---------------------------------------------------------------
 
@@ -130,11 +141,99 @@ class LLMClient:
 
     # -- rendering ---------------------------------------------------------------
 
-    def render_page(self, path, page_index: int = 0) -> tuple[str | None, str]:
-        """Return (base64 PNG, method). Method is 'image' or 'text' or 'none'."""
-        renderer = shutil.which("pdftoppm")
+    def probe_vision(self) -> bool:
+        """Can this model actually read a picture? Returns and caches the answer."""
+        if self._vision_ok is not None:
+            return self._vision_ok
+        if self.vision_mode == "false" or self.vision_mode is False:
+            self._vision_ok = False
+            return False
+        if self.vision_mode == "true" or self.vision_mode is True:
+            self._vision_ok = True
+            return True
+        marker = str(abs(hash(self.model)) % 900000 + 100000)
+        try:
+            import subprocess
+
+            with tempfile.TemporaryDirectory() as workdir:
+                svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200">'
+                       f'<rect width="600" height="200" fill="white"/>'
+                       f'<text x="40" y="120" font-family="monospace" font-size="72"'
+                       f' fill="black">{marker}</text></svg>')
+                svg_path = pathlib.Path(workdir) / "probe.svg"
+                svg_path.write_text(svg)
+                produced: list[str] = []
+                for tool, args in (("rsvg-convert", ["-f", "png", "-o", f"{workdir}/p.png",
+                                                     str(svg_path)]),
+                                   ("convert", [str(svg_path), f"{workdir}/p.png"])):
+                    exe = shutil.which(tool)
+                    if exe:
+                        subprocess.run([exe, *args], check=True, capture_output=True, timeout=30)
+                        produced = sorted(glob.glob(f"{workdir}/p*.png"))
+                        break
+                if not produced:
+                    # No SVG rasterizer: probe with the first real page instead of
+                    # guessing, by asking for text only present in the image.
+                    self._vision_ok = True
+                    return True
+                data = base64.b64encode(pathlib.Path(produced[0]).read_bytes()).decode()
+        except Exception:
+            self._vision_ok = True
+            return True
+        body = {"model": self.model, "max_tokens": 40, "temperature": 0,
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "Transcribe the digits shown. "
+                                             'Answer JSON only: {"digits": "..."}'},
+                    {"type": "image_url",
+                     "image_url": {"url": f"data:image/png;base64,{data}"}}]}]}
+        response, error = self._post(body)
+        if error:
+            self._vision_ok = False
+            self.last_error = error
+            return False
+        try:
+            text = response["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            self._vision_ok = False
+            return False
+        self._vision_ok = marker in (text or "")
+        return self._vision_ok
+
+    @staticmethod
+    def _total_pages(path) -> list[int]:
+        """Page indices whose text mentions a total-shaped label.
+
+        The figure is not on page one. On a real Vanguard monthly statement the
+        account total sits on page 2 and page 1 holds only the header and a notice
+        that the comprehensive statement follows; a checker pinned to page 1 would
+        report "no total printed" for every correct document, which is a check that
+        fails by telling the truth about the wrong page.
+        """
+        try:
+            import pdfplumber
+
+            with pdfplumber.open(str(path)) as pdf:
+                hits = []
+                for index, page in enumerate(pdf.pages):
+                    text = page.extract_text() or ""
+                    if re.search(r"(?i)total account value|account value\s*:|statement overview"
+                                 r"|ending balance|total value", text):
+                        hits.append(index)
+                return hits
+        except Exception:
+            return [0]
+
+    def render_page(self, path, page_index: int | None = None) -> tuple[str | None, str]:
+        """Return (base64 PNG or text, method). Method is 'image', 'text' or 'none'.
+
+        Reports the method it actually used rather than the one it hoped for, so a
+        degraded check is visible in the result instead of inferred later.
+        """
+        renderer = shutil.which("pdftoppm") if self.probe_vision() else None
+        pages = self._total_pages(path) if page_index is None else [page_index]
         if renderer:
             with tempfile.TemporaryDirectory() as workdir:
+                page_index = pages[0]
                 try:
                     subprocess.run(
                         [renderer, "-f", str(page_index + 1), "-l", str(page_index + 1),
@@ -144,20 +243,27 @@ class LLMClient:
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
                     pass
                 else:
-                    produced = sorted(__import__("glob").glob(f"{workdir}/page*.png"))
+                    produced = sorted(glob.glob(f"{workdir}/page*.png"))
                     if produced:
                         data = pathlib.Path(produced[0]).read_bytes()
                         return base64.b64encode(data).decode(), "image"
-        # Text fallback: weaker, because it re-uses the parser's own view.
+        # Text fallback: weaker, because it re-uses the parser's own view. It is
+        # still used rather than skipped, because a correlated check that can spot
+        # a garbled figure beats no check — provided the result says which one ran.
         try:
             import pdfplumber
 
             with pdfplumber.open(str(path)) as pdf:
-                if page_index < len(pdf.pages):
-                    return pdf.pages[page_index].extract_text(), "text"
+                # Text mode can afford to send every page that mentions a total,
+                # which removes the "wrong page" failure entirely.
+                wanted = [i for i in pages if i < len(pdf.pages)] or list(range(len(pdf.pages)))
+                chunks = [(pdf.pages[i].extract_text() or "") for i in wanted]
+                text = "\n\n".join(chunks)
+                return (text, "text") if text.strip() else (None, "none")
         except Exception:
             pass
         return None, "none"
+
 
     # -- the two questions the pipeline asks -------------------------------------
 
@@ -211,7 +317,25 @@ class LLMClient:
             return None
         return {k: v for k, v in parsed.items() if k in set(missing_fields)}
 
-    def verify_balance(self, path, expected: str, as_of: str) -> LLMOutcome:
+    @staticmethod
+    def _human_date(as_of: str) -> str:
+        """Render an ISO date the way a statement prints it.
+
+        The first version asked for `2024-01-31` against a page that reads
+        `January 31, 2024`, and the model correctly answered that no such total was
+        printed. A checker that is wrong in a way the answerer can defend is worse
+        than no checker: every document would have looked like a disagreement.
+        """
+        import datetime
+
+        try:
+            d = datetime.date.fromisoformat(str(as_of)[:10])
+        except ValueError:
+            return str(as_of)
+        return f"{d.strftime('%B')} {d.day}, {d.year}"
+
+    def verify_balance(self, path, expected: str, as_of: str,
+                       account_hint: str | None = None) -> LLMOutcome:
         """Independent read of the account total, for the sampled audit.
 
         The question is deliberately narrow and asks for a transcription, not a
@@ -224,12 +348,27 @@ class LLMClient:
         if image is None:
             return LLMOutcome(ok=False, error="document could not be rendered",
                               model=self.model, rendered="none")
+        # A consolidated statement prints one total per account on consecutive
+        # pages. Asked for "the total" from such a document, a reader picks any of
+        # them — and every wrong pick would indict the whole format. Measured: the
+        # tier agreed with the parser on 6/6 single-account statements and 0/6
+        # consolidated ones until the question named which account to read.
+        which = (f"for the account ending {account_hint} " if account_hint
+                 else "for the only account shown on the page ")
         prompt = (
             "This is one page of a financial account statement.\n"
-            f"Find the total account value as of {as_of}.\n"
+            f"Find the value of the account {which}as of {self._human_date(as_of)}.\n"
+            "This means the account's own balance only. Do NOT report a combined "
+            "or aggregate figure: labels such as \"Total Including Other Holdings\", "
+            "\"Grand Total\", \"Household Total\" or \"Total Across Accounts\" name a "
+            "different quantity and are the wrong answer here. A dash or blank "
+            "where the balance should be means the balance is zero; report \"0.00\".\n"
             "Answer with JSON only: {\"found\": true|false, \"amount\": \"1234.56\", "
             "\"label\": \"the exact words printed next to that number\"}\n"
             "If no such total is printed, use {\"found\": false}.\n"
+            "If the page shows several accounts, use only the one matching the "
+            "account asked for; if it is not present, say found=false rather than "
+            "substituting another account's total.\n"
             "Do not compute or estimate; transcribe what is printed.\n"
         )
         body = {

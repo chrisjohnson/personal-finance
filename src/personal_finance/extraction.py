@@ -455,6 +455,37 @@ def _pdf_fallback(raw: Path, doc_id: str, kind: str, detail: str, accounts: list
     )
 
 
+
+def _extract_csv_statement(raw: Path, registry_record: dict, doc_id: str) -> ExtractionResult:
+    """Bulk-export CSV: the institution's own structured data (§7.1, above PDFs).
+
+    Account attribution is left as a reference, never a slug: which household
+    account a last-four belongs to is private configuration (§5.6), and one export
+    routinely spans several accounts, so a single record cannot name them all.
+    """
+    from . import csvextract
+
+    try:
+        parsed = csvextract.extract_csv(raw)
+    except Exception as exc:  # noqa: BLE001 - one unreadable file must not abort a batch
+        return ExtractionResult(
+            source_format=f"csv/unrecognized",
+            records=[{
+                "record-id": f"{doc_id}:raw",
+                "type": "raw-payload",
+                "source-doc": doc_id,
+                "reason": f"unrecognized tabular file ({type(exc).__name__})",
+                "note": "no registered CSV format matched these column headers; "
+                        "the file is registered and its content is not lost",
+            }],
+        )
+    return ExtractionResult(
+        source_format=parsed.source_format,
+        records=parsed.records,
+        warnings=[f"account-ref {ref}" for ref in parsed.account_refs],
+    )
+
+
 def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> ExtractionResult:
     """Turn a statement PDF into a `statement-summary` record (§8).
 
@@ -545,6 +576,8 @@ def extract_document(
     raw = raw_path_for(roots, registry_record)
     if raw.suffix.lower() == ".pdf":
         result = _extract_pdf_statement(raw, registry_record, doc_id)
+    elif raw.suffix.lower() in (".csv", ".tsv"):
+        result = _extract_csv_statement(raw, registry_record, doc_id)
     elif raw.suffix.lower() != ".json":
         # Register-only formats (PDFs, images) have no transcription yet. They
         # are recorded as such rather than skipped silently, so "not extracted"

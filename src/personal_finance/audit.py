@@ -346,6 +346,10 @@ def load_llm_config(roots: Roots) -> dict | None:
         "sample_fraction": float(llm.get("sample-fraction", 0.05)),
         "min_samples_per_layout": int(llm.get("min-samples-per-layout", 2)),
         "max_samples": int(llm.get("max-samples", 12)),
+        # Passed through or the config file could not express it, and the default
+        # `auto` probe would then run against whatever endpoint is configured —
+        # correct behavior, but not something a deployment could override.
+        "vision": str(llm.get("vision", "auto")),
     }
 
 
@@ -447,6 +451,8 @@ def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
                 "account": str(rec.get("account-slug") or rec.get("account-ref") or "?"),
                 "as_of": str(rec.get("period-end") or rec.get("as-of")),
                 "closing": str(rec["closing-balance"]),
+                "account_ref": rec.get("account-ref"),
+                "account_slug": rec.get("account-slug"),
             })
 
     findings: list[Finding] = []
@@ -461,7 +467,25 @@ def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
             path = raw_path_for(roots, row["record"])
             if not path.exists():
                 continue
-            outcome = client.verify_balance(path, row["closing"], row["as_of"])
+            hint = row.get("account_ref") or row.get("account_slug")
+            # "Consolidated" means one document stating several balances, which is
+            # what makes the question ambiguous — not merely a format with many
+            # documents in it. Counting rows per format instead skipped ordinary
+            # single-account corpora entirely.
+            summaries_for_doc = sum(1 for r in groups[fmt] if r["doc_id"] == row["doc_id"])
+            if not hint and summaries_for_doc > 1:
+                # Multiple summaries from one document and no account to name: the
+                # question cannot be asked precisely, so it must not be asked at
+                # all. A false mismatch here quarantines every document sharing the
+                # format, which is a far worse outcome than not sampling this one.
+                findings.append(Finding(
+                    row["account"], row["doc_id"], "semantic-audit-skipped",
+                    f"{fmt}: consolidated statement with no account reference, so "
+                    "the model could not be asked which total to read; skipped "
+                    "rather than risk a false indictment of the format", REVIEW))
+                continue
+            outcome = client.verify_balance(path, row["closing"], row["as_of"],
+                                           account_hint=hint)
             if not outcome.ok:
                 findings.append(Finding(
                     row["account"], row["doc_id"], "semantic-audit-unavailable",
@@ -472,10 +496,14 @@ def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
             reported = str(outcome.payload.get("amount") or "").replace(",", "")
             if outcome.payload.get("found") and reported and reported != row["closing"]:
                 disagreed += 1
+                label = str(outcome.payload.get("label") or "").strip()
                 findings.append(Finding(
                     row["account"], row["doc_id"], "semantic-mismatch",
-                    f"{fmt}: the document prints {reported} where the extraction "
-                    f"recorded {row['closing']} for {row['as_of']}", REVIEW))
+                    f"{fmt}: the model read {reported} under the label "
+                    f"{label!r} where the extraction recorded {row['closing']} for "
+                    f"{row['as_of']}. Check which label is the account's own value — "
+                    "a combined figure such as \"Total Including Other Holdings\" is "
+                    "not the account balance", REVIEW))
         if disagreed:
             # Blast radius is the layout, not the document. One disagreement means
             # the parser for this format is wrong in a way the deterministic checks

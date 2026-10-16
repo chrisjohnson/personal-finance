@@ -109,7 +109,7 @@ def configure_llm(roots, base_url):
     (roots.config / "audit.yaml").write_text(
         "version: 1\nllm:\n"
         f"  model: mock-model\n  base-url: {base_url}\n"
-        "  api-key-env: PF_TEST_LLM_KEY\n"
+        "  api-key-env: PF_TEST_LLM_KEY\n  vision: \"true\"\n"
         "  sample-fraction: 1.0\n  min-samples-per-layout: 5\n  max-samples: 5\n",
         encoding="utf-8")
 
@@ -136,10 +136,10 @@ def test_agreement_leaves_the_corpus_alone(corpus, mock_model):
     Without this, a tier that always cries wolf looks identical to one that works.
     """
     configure_llm(corpus, mock_model)
-    # Keyed on the ISO period-end: that is what `sampled_verification` passes as
-    # `as_of`, and the prompt carries it verbatim while the page itself is sent as
-    # an image, so the date string is the only handle available here.
-    by_date = {"2024-01-31": "1000.00", "2024-02-29": "2000.00"}
+    # Keyed on the human-formatted date, because that is what the prompt now
+    # carries: the first version asked for `2024-01-31` against pages that print
+    # `January 31, 2024`, and a correct model answered "not found" every time.
+    by_date = {"January 31, 2024": "1000.00", "February 29, 2024": "2000.00"}
 
     def answer(body):
         text = json.dumps(body)
