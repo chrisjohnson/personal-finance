@@ -59,9 +59,13 @@ inbox/
 raw/
 derived/
 
-# Credentials never belong in either repository (§11). Listed here as a
-# belt-and-braces measure; the real rule is that they live outside data/.
+# Credentials live in `data/secrets/env` and are ignored here (§5.7). They are
+# never committed to either repository: the public one ignores `data/` entirely,
+# and this rule is what keeps the private one from tracking them. `pf secrets
+# check` asks git whether anything under secrets/ is actually tracked, because an
+# ignore rule is not proof that nothing was committed before it existed.
 secrets/
+logs/
 *.pem
 *.key
 *access_token*

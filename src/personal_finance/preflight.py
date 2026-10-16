@@ -207,7 +207,7 @@ def check_dependencies(roots: Roots) -> Check:
 
 
 def check_private_gitignore(roots: Roots) -> Check:
-    """data/.gitignore must exclude raw/, inbox/, and derived/ (§5.1)."""
+    """data/.gitignore must exclude raw/, inbox/, derived/ (§5.1) and secrets/ (§5.7)."""
     path = roots.data / ".gitignore"
     if not path.exists():
         return Check(
@@ -225,7 +225,14 @@ def check_private_gitignore(roots: Roots) -> Check:
             f"data/.gitignore does not ignore {', '.join(missing)} — raw files "
             "would be committed to the private repository",
         )
-    return Check("private-gitignore", True, "inbox/, raw/, derived/ are ignored")
+    if "secrets/" not in text:
+        # A setup that can hold credentials but does not ignore them is one bad
+        # `git add -A` away from putting a key in the repository's permanent
+        # history, where the only fix is a force-push and a rotation.
+        return Check("private-gitignore", False,
+                     "data/.gitignore does not ignore secrets/ (§5.7) — credentials "
+                     "would be committable; add `secrets/` to the file")
+    return Check("private-gitignore", True, "inbox/, raw/, derived/, secrets/ are ignored")
 
 
 def preflight(roots: Roots, allow_existing: bool = False) -> list[Check]:

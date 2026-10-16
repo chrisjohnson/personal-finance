@@ -81,10 +81,18 @@ def test_data_root_becomes_its_own_git_repository(roots):
 def test_private_gitignore_excludes_the_unversioned_tiers(roots):
     bootstrap_run(roots)
     text = (roots.data / ".gitignore").read_text(encoding="utf-8")
-    for entry in ("inbox/", "raw/", "derived/"):
+    for entry in ("inbox/", "raw/", "derived/", "secrets/"):
         assert entry in text
 
     # Prove it functionally, not textually: a file under raw/ must be ignored.
+    # `secrets/` matters as much as the tiers: one `git add -A` would put a key in
+    # permanent history, where the only fix is a force-push and a rotation.
+    (roots.data / "secrets").mkdir(parents=True, exist_ok=True)
+    (roots.data / "secrets" / "env").write_text("PF_AUDIT_API_KEY=x\n", encoding="utf-8")
+    assert subprocess.run(
+        ["git", "-C", str(roots.data), "check-ignore", "-q", "secrets/env"],
+        check=False).returncode == 0, "a credentials file must be ignored on creation"
+
     (roots.raw / "somewhere").mkdir(parents=True, exist_ok=True)
     (roots.raw / "somewhere" / "statement.pdf").write_bytes(b"%PDF-1.4 fake\n")
     check = subprocess.run(
