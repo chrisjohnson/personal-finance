@@ -38,7 +38,7 @@ class Link:
     to_date: str
     previous_closing: Decimal
     stated_opening: Decimal | None
-    kind: str  # verified | uncheckable | account-event | broken
+    kind: str  # verified | uncheckable | account-event | broken | corroborated
     detail: str = ""
 
 
@@ -62,12 +62,27 @@ class ChainReport:
     def uncheckable(self) -> list[Link]:
         return [l for l in self.links if l.kind == "uncheckable"]
 
+    @property
+    def corroborated(self) -> list[Link]:
+        """Two documents independently stating the same balance for one date."""
+        return [l for l in self.links if l.kind == "corroborated"]
+
+    @property
+    def contradictions(self) -> list[Link]:
+        return [l for l in self.links if l.kind == "contradiction"]
+
     def summary(self) -> str:
-        return (
-            f"{len(self.verified)} verified, {len(self.broken)} broken, "
-            f"{len(self.account_events)} account events, "
-            f"{len(self.uncheckable)} uncheckable"
-        )
+        parts = [
+            f"{len(self.verified)} verified",
+            f"{len(self.broken)} broken",
+            f"{len(self.account_events)} account events",
+            f"{len(self.uncheckable)} uncheckable",
+        ]
+        if self.corroborated:
+            parts.append(f"{len(self.corroborated)} corroborated")
+        if self.contradictions:
+            parts.append(f"{len(self.contradictions)} CONTRADICTORY")
+        return ", ".join(parts)
 
 
 def _as_date(value: str) -> date:
@@ -84,6 +99,39 @@ def build_chain(statements: list[tuple[str, str, Decimal, Decimal | None, str | 
     by_account: dict[str, list] = {}
     for row in statements:
         by_account.setdefault(row[0], []).append(row)
+
+    # Two documents can legitimately cover the same period — an annual report and
+    # a December statement, or a re-download that differs in content and so is
+    # kept alongside the first (§7). Chaining straight through them would compare
+    # a balance against its own duplicate and call the trivial match a verified
+    # link. Collapsing each date first turns that collision into what it actually
+    # is: two independent sources agreeing, which is worth more than a link, and
+    # disagreeing, which is worth reporting loudly.
+    deduped: dict[str, list] = {}
+    for account, rows in by_account.items():
+        by_date: dict[str, list] = {}
+        for row in rows:
+            by_date.setdefault(row[1], []).append(row)
+        for period_end, group in sorted(by_date.items()):
+            if len(group) < 2:
+                continue
+            values = {g[2] for g in group}
+            if len(values) == 1:
+                report.links.append(Link(
+                    account, period_end, period_end, group[0][2], group[0][2],
+                    "corroborated",
+                    f"{len(group)} documents independently state this balance",
+                ))
+            else:
+                report.links.append(Link(
+                    account, period_end, period_end, group[0][2], group[1][2],
+                    "contradiction",
+                    f"{len(group)} documents state different balances for the same "
+                    f"period end ({', '.join(str(v) for v in sorted(values))}); the "
+                    "ledger cannot hold both",
+                ))
+        deduped[account] = [g[0] for _, g in sorted(by_date.items())]
+    by_account = deduped
 
     for account, rows in sorted(by_account.items()):
         rows = sorted(rows, key=lambda r: _as_date(r[1]))

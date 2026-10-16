@@ -136,3 +136,56 @@ def test_chain_from_extractions_reads_only_statement_summaries():
 def test_an_empty_corpus_chains_to_nothing():
     assert build_chain([]).links == []
     assert chain_from_extractions([]).links == []
+
+
+# --- two documents covering the same period -----------------------------------------
+
+
+def test_duplicate_period_ends_corroborate_instead_of_chaining():
+    """An annual report and a December statement both end 2019-12-31. Chaining
+    straight through them compares a balance against its own duplicate and calls
+    the trivial match 'verified'. Collapsed first, agreement becomes evidence."""
+    rows = [
+        stmt("a", "2019-12-31", "100.00"),
+        stmt("a", "2019-12-31", "100.00"),   # second document, same period end
+        stmt("a", "2020-12-31", "150.00", "100.00", "2019-12-31"),
+    ]
+    report = build_chain(rows)
+    assert len(report.corroborated) == 1
+    assert report.contradictions == []
+    # The real link is Dec 2019 -> Dec 2020, not Dec 2019 -> Dec 2019.
+    assert len(report.verified) == 1
+    assert report.verified[0].to_date == "2020-12-31"
+
+
+def test_duplicate_period_ends_that_disagree_are_a_contradiction():
+    """Two documents cannot both be right about one date. This is a violation,
+    not a note: the ledger cannot hold both figures."""
+    rows = [
+        stmt("a", "2019-12-31", "100.00"),
+        stmt("a", "2019-12-31", "250.00"),
+    ]
+    report = build_chain(rows)
+    assert len(report.contradictions) == 1
+    assert "cannot hold both" in report.contradictions[0].detail
+
+
+def test_duplicates_are_collapsed_per_account_not_globally():
+    """Two accounts each having a December statement is ordinary, not a
+    duplicate — collapsing across accounts would erase real history."""
+    rows = [
+        stmt("a", "2019-12-31", "100.00"),
+        stmt("b", "2019-12-31", "500.00"),
+        stmt("a", "2020-12-31", "150.00", "100.00", "2019-12-31"),
+        stmt("b", "2020-12-31", "450.00", "500.00", "2019-12-31"),
+    ]
+    report = build_chain(rows)
+    assert report.corroborated == []
+    assert len(report.verified) == 2
+
+
+def test_summary_mentions_corroboration_only_when_it_happened():
+    rows = [stmt("a", "2019-12-31", "100.00"), stmt("a", "2019-12-31", "100.00")]
+    assert "1 corroborated" in build_chain(rows).summary()
+    plain = build_chain([stmt("a", "2019-12-31", "100.00")])
+    assert "corroborated" not in plain.summary()

@@ -348,6 +348,15 @@ def check_chain(roots: Roots, records: dict[str, dict]) -> list[Finding]:
         return [Finding("balance chain", f"could not be evaluated: {exc.__class__.__name__}: {exc}")]
 
     out: list[Finding] = []
+    for link in report.contradictions:
+        # Distinct from `broken`: a broken link means one document disagrees with
+        # its predecessor, which could still be a single bad parse. A
+        # contradiction means two documents disagree about the *same* date, so at
+        # least one is wrong and the ledger has no way to choose.
+        out.append(Finding(
+            "balance chain",
+            f"{link.account}: {link.from_date} — {link.detail}",
+        ))
     for link in report.broken:
         out.append(Finding(
             "balance chain",
