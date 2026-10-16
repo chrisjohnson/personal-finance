@@ -18,12 +18,56 @@ from __future__ import annotations
 
 import argparse
 import collections
+import os
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "src"))
+# Resolve the repository from this script's own location, not the working
+# directory (Rule 6). Then make sure we are running under the project
+# virtualenv: a `#!/usr/bin/env python3` shebang picks up whatever python3 is
+# first on PATH, which is not the interpreter that has the dependencies
+# installed.
+#
+# The check is "can I import what I need", not "is sys.executable the venv
+# binary". On this machine /run/current-system/sw/bin/python3 is a symlink to the
+# same store path as .venv/bin/python, so comparing resolved paths says they are
+# the same interpreter — while sys.prefix, and therefore site-packages, differs
+# completely. A resolved-path comparison looked correct, passed, and did nothing.
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+VENV_PYTHON = REPO_ROOT / ".venv" / "bin" / "python"
 
-from personal_finance import pdfstat  # noqa: E402
+
+def _deps_present() -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("pdfplumber") is not None
+    except Exception:  # noqa: BLE001 - any import failure means "not usable here"
+        return False
+
+
+if not _deps_present() and VENV_PYTHON.exists() and sys.executable != str(VENV_PYTHON):
+    os.execv(
+        str(VENV_PYTHON),
+        [str(VENV_PYTHON), str(pathlib.Path(__file__).resolve()), *sys.argv[1:]],
+    )
+
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+try:
+    from personal_finance import pdfstat  # noqa: E402
+except ModuleNotFoundError as exc:  # a missing dependency is not a stack trace
+    if exc.name and exc.name.split(".")[0] in {"pdfplumber", "personal_finance"}:
+        print(
+            f"missing dependency: {exc.name}\n"
+            "  This script needs the project virtualenv, which has it installed.\n"
+            f"  Run:  {REPO_ROOT / '.venv' / 'bin' / 'python'} "
+            "scripts/demo-statements.py <path>\n"
+            "  Or create it with scripts/setup-env.sh if .venv does not exist yet.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from exc
+    raise
 
 
 def main() -> int:
