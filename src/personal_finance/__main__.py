@@ -348,6 +348,11 @@ def build_parser() -> argparse.ArgumentParser:
     audit_p.add_argument("--dry-run", action="store_true",
                          help="report findings without quarantining")
     audit_p.add_argument("--json", action="store_true", help="machine-readable output")
+    audit_p.add_argument(
+        "--llm", action="store_true",
+        help="also run the sampled semantic tier: a model reads printed totals "
+             "back from page images and disagreements mark the whole layout suspect. "
+             "Needs an llm section in config/audit.yaml.")
 
     survey = sub.add_parser(
         "survey",
@@ -500,6 +505,26 @@ def _cmd_audit(args, roots) -> int:
     from . import registry
 
     report = audit_module.audit(roots, None)
+
+    if args.llm:
+        client = _audit_llm_client(roots)
+        if client is None:
+            print("audit: --llm requested but no LLM is configured in "
+                  "config/audit.yaml; the semantic tier did not run", file=sys.stderr)
+            report.llm_tier = "requested but not configured — semantic checks did not run"
+        else:
+            config = audit_module.load_llm_config(roots) or {}
+            extra = audit_module.sampled_verification(
+                roots, client,
+                sample_fraction=config.get("sample_fraction", 0.05),
+                min_per_layout=config.get("min_samples_per_layout", 2),
+                max_samples=config.get("max_samples", 12))
+            report.findings.extend(extra)
+            report.quarantine = sorted(set(report.quarantine) | {
+                f.doc_id for f in extra
+                if f.severity == audit_module.QUARANTINE and f.doc_id})
+            report.llm_tier = f"ran ({config.get('model', 'configured model')})"
+
     applied: list[str] = []
 
     if not args.dry_run and report.quarantine:

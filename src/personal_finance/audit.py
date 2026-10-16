@@ -270,6 +270,83 @@ def audit(roots: Roots, extractions, today: date | None = None,
     return report
 
 
+def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
+                         min_per_layout: int = 2, max_samples: int = 12) -> list[Finding]:
+    """Ask a model to read a sample of printed totals back from the page image.
+
+    This is the only tier that can catch a figure that is well-formed, chains
+    correctly, and *means something else* — a balance printed net of a plan loan,
+    say, which every deterministic check would pass.
+
+    **Sampling is valid because parser errors are systematic.** A parser that
+    reads the wrong column does not get one document wrong and the rest right; it
+    gets every document of that layout wrong identically. So a small sample
+    represents the population, and a failure quarantines the *fingerprint*, not
+    the file. That is also why the sample is stratified by format rather than
+    drawn uniformly: a uniform draw can miss a layout entirely, and the layout it
+    misses is exactly the one that would ship bad numbers.
+
+    The model is asked to transcribe a specific printed value, not to judge
+    whether a number looks reasonable — asked to opine on plausibility, a model
+    agrees with almost anything.
+    """
+    from .extraction import raw_path_for
+    from .generate import load_extractions
+
+    groups: dict[str, list[dict]] = {}
+    for record, document in load_extractions(roots):
+        if record.get("status") == "quarantined":
+            continue
+        fmt = document.get("header", {}).get("source-format", "unknown")
+        for rec in document.get("records") or []:
+            if rec.get("type") != "statement-summary" or not rec.get("closing-balance"):
+                continue
+            groups.setdefault(fmt, []).append({
+                "record": record, "doc_id": document["header"]["doc-id"],
+                "account": str(rec.get("account-slug") or rec.get("account-ref") or "?"),
+                "as_of": str(rec.get("period-end") or rec.get("as-of")),
+                "closing": str(rec["closing-balance"]),
+            })
+
+    findings: list[Finding] = []
+    for fmt, rows in sorted(groups.items()):
+        take = max(min_per_layout, int(len(rows) * sample_fraction))
+        take = min(take, max_samples, len(rows))
+        # Newest first: a layout change shows up at the recent end, and sampling
+        # the oldest documents would re-confirm a layout that no longer exists.
+        sample = sorted(rows, key=lambda r: r["as_of"], reverse=True)[:take]
+        checked = disagreed = 0
+        for row in sample:
+            path = raw_path_for(roots, row["record"])
+            if not path.exists():
+                continue
+            outcome = client.verify_balance(path, row["closing"], row["as_of"])
+            if not outcome.ok:
+                findings.append(Finding(
+                    row["account"], row["doc_id"], "semantic-audit-unavailable",
+                    f"{fmt}: the model tier could not run ({outcome.error}); this "
+                    "document was NOT semantically verified", REVIEW))
+                continue
+            checked += 1
+            reported = str(outcome.payload.get("amount") or "").replace(",", "")
+            if outcome.payload.get("found") and reported and reported != row["closing"]:
+                disagreed += 1
+                findings.append(Finding(
+                    row["account"], row["doc_id"], "semantic-mismatch",
+                    f"{fmt}: the document prints {reported} where the extraction "
+                    f"recorded {row['closing']} for {row['as_of']}", REVIEW))
+        if disagreed:
+            # Blast radius is the layout, not the document. One disagreement means
+            # the parser for this format is wrong in a way the deterministic checks
+            # could not see, so every document it produced is now suspect.
+            findings.append(Finding(
+                "*", "", "fingerprint-suspect",
+                f"{fmt}: {disagreed} of {checked} sampled documents disagreed with "
+                f"the model. All {len(rows)} documents parsed by this format are "
+                "suspect — review the parser, not just these files.", QUARANTINE))
+    return findings
+
+
 def write_review_queue(roots: Roots, report: AuditReport) -> Path | None:
     """Persist findings for a human, in the private repository.
 

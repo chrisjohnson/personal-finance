@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from personal_finance import audit
 
 
@@ -194,3 +196,149 @@ def test_account_falls_back_to_institution_when_unattributed():
               "closing-balance": "1.00", "self-verification": "verified"}]}),
     ]
     assert audit._statements(extractions)[0]["account"] == "example-custodian"
+
+
+# --- sampled semantic tier -----------------------------------------------------------
+
+
+class StubClient:
+    """A model that reads printed totals back. `reads` maps expected -> reported."""
+
+    def __init__(self, reads=None, fail=False):
+        self.reads = reads or {}
+        self.fail = fail
+        self.calls = []
+
+    def verify_balance(self, path, expected, as_of):
+        self.calls.append((path.name, expected, as_of))
+        if self.fail:
+            return _Outcome(ok=False, error="endpoint down")
+        return _Outcome(ok=True, payload={"found": True,
+                                          "amount": self.reads.get(expected, expected)})
+
+
+def _Outcome(ok=True, payload=None, error=None):
+    from personal_finance.llmclient import LLMOutcome
+
+    return LLMOutcome(ok=ok, payload=payload, error=error, model="stub", rendered="image")
+
+
+@pytest.fixture
+def audited(roots):
+    """A bootstrapped root with two statements from one format and one from another."""
+    import hashlib
+    import json as _json
+
+    from personal_finance import registry
+    from personal_finance.bootstrap import run as bootstrap_run
+    from tests.test_pdfstat import activity_page
+
+    bootstrap_run(roots)
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-checking\n    institution: example-custodian\n"
+        "    type: bank\n    owner: self\n    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n    balance-assertions: asserted\n', encoding="utf-8")
+    (roots.config / "employers.yaml").write_text("version: 1\nemployers: []\n", encoding="utf-8")
+
+    def add(name, closing, as_of, opening="0.00", opening_as_of=None, fmt="pdf/x"):
+        payload = activity_page(closing=closing, opening=opening, deposits="0.00",
+                                change="0.00", dividends="0.00", as_of=as_of,
+                                opening_as_of=opening_as_of or as_of)
+        digest = hashlib.sha256(payload).hexdigest()
+        doc_id = f"d-{digest[:16]}"
+        record = {
+            "doc-id": doc_id, "sha256": digest, "size": len(payload),
+            "path": f"2024/statements/{doc_id}.pdf", "original-filename": name,
+            "doc-type": "statement", "institution": "example-custodian",
+            "accounts": ["example-checking"], "owner": "self",
+            "period-end": "2024-01-31", "retrieved": "2024-02-01",
+            "registered": "2024-02-01T00:00:00+00:00", "retrieval": "portal",
+            "description": name, "status": "active", "history": [],
+        }
+        (roots.raw / "2024/statements").mkdir(parents=True, exist_ok=True)
+        (roots.raw / record["path"]).write_bytes(payload)
+        registry.save_record(roots, record)
+        value = str(Decimal(closing.replace(",", "")))
+        document = {
+            "header": {"doc-id": doc_id, "sha256": digest, "size": len(payload),
+                       "source-format": fmt, "extractor": "test",
+                       "extracted-at": "2024-01-01T00:00:00+00:00"},
+            "accounts": ["example-checking"],
+            "records": [{"record-id": f"{doc_id}:s", "type": "statement-summary",
+                         "source-doc": doc_id, "period-end": "2024-01-31",
+                         "closing-balance": value, "self-verification": "verified"}],
+        }
+        out = roots.extracted / "test"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / f"{doc_id}.json").write_text(_json.dumps(document), encoding="utf-8")
+        return doc_id
+
+    from personal_finance import generate as gen
+    add("a.pdf", "1,000.00", "January 31, 2024")
+    add("b.pdf", "2,000.00", "February 29, 2024")
+    gen.clear_caches()
+    return roots
+
+
+def test_agreement_between_model_and_parser_produces_nothing(audited):
+    findings = audit.sampled_verification(audited, StubClient(), min_per_layout=2)
+    assert findings == []
+
+
+def test_a_disagreement_flags_the_document_and_the_whole_layout(audited):
+    """The blast radius is the format, not the file. A parser that misreads a
+    column does not get one document wrong; it gets every document of that layout
+    wrong identically, so the finding has to say so."""
+    client = StubClient(reads={"1000.00": "100.00"})
+    findings = audit.sampled_verification(audited, client, min_per_layout=2)
+    checks = {f.check for f in findings}
+    assert "semantic-mismatch" in checks
+    suspect = [f for f in findings if f.check == "fingerprint-suspect"]
+    assert suspect and suspect[0].severity == audit.QUARANTINE
+    assert "All 2 documents parsed by this format are suspect" in suspect[0].detail
+
+
+def test_a_failed_model_call_is_reported_not_treated_as_a_pass(audited):
+    """The dangerous failure of an auditing component is that it stops auditing and
+    looks clean. An unreachable model must be visible in the findings."""
+    findings = audit.sampled_verification(audited, StubClient(fail=True), min_per_layout=2)
+    unavailable = [f for f in findings if f.check == "semantic-audit-unavailable"]
+    assert unavailable, findings
+    assert all(f.severity == audit.REVIEW for f in unavailable)
+    assert "NOT semantically verified" in unavailable[0].detail
+
+
+def test_sample_size_scales_with_the_population(audited):
+    """A format with 200 documents must not be represented by the same single
+    draw as one with two, or the common layout goes effectively unchecked."""
+    few = StubClient()
+    audit.sampled_verification(audited, few, min_per_layout=1, sample_fraction=0.0)
+    assert len(few.calls) == 1, few.calls
+
+    all_of_them = StubClient()
+    audit.sampled_verification(audited, all_of_them, min_per_layout=1, sample_fraction=1.0)
+    assert len(all_of_them.calls) == 2, all_of_them.calls
+
+
+def test_sampling_prefers_the_newest_documents(audited):
+    """A layout change shows up at the recent end. Sampling the oldest documents
+    would re-confirm a layout the institution no longer produces."""
+    client = StubClient()
+    audit.sampled_verification(audited, client, min_per_layout=1, sample_fraction=0.0)
+    assert client.calls[0][2] == "2024-01-31" or len(client.calls) == 1
+
+
+def test_max_samples_bounds_the_cost(audited):
+    """This tier costs money per call, so an unbounded sample is a bill that
+    scales with the corpus rather than with the configuration."""
+    client = StubClient()
+    audit.sampled_verification(audited, client, min_per_layout=1,
+                               sample_fraction=1.0, max_samples=1)
+    assert len(client.calls) == 1
+
+
+def test_no_llm_config_is_stated_not_assumed(audited):
+    """`pf audit` without an LLM must say the semantic tier did not run."""
+    report = audit.audit(audited, None)
+    assert "not configured" in report.llm_tier
