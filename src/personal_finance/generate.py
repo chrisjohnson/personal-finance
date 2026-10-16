@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import Config, load as load_config
+from .atomicio import atomic_write_text
 from .paths import Roots
 from .registry import load_registry
 from .rules import Rules, categorize
@@ -686,8 +687,9 @@ def write_generated(roots: Roots, files: dict[str, str]) -> list[str]:
         path = target / name
         if path.exists() and path.read_text(encoding="utf-8") == text:
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        # Atomic: a run killed halfway through generation must not leave a
+        # truncated include file in the ledger tree.
+        atomic_write_text(path, text)
         changed.append(roots.relative(path))
     for path in sorted(target.rglob("*.beancount")):
         if path in wanted or path.name == "_placeholder.beancount":

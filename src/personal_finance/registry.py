@@ -30,6 +30,7 @@ from pathlib import Path
 
 import yaml
 
+from .atomicio import atomic_write_text
 from .paths import Roots
 
 #: Flat staging directory under raw/ for registered-but-unsorted files.
@@ -299,10 +300,9 @@ def execute(roots: Roots, plan: Plan, *, dry_run: bool = False) -> None:
         # Preserve the original `registered` timestamp: rewriting it would make
         # regeneration non-deterministic (§2).
         plan.record["registered"] = existing.get("registered", plan.record["registered"])
-    plan.registry_path.write_text(
-        yaml.safe_dump(plan.record, sort_keys=False, allow_unicode=True, width=100),
-        encoding="utf-8",
-    )
+    atomic_write_text(
+        plan.registry_path,
+        yaml.safe_dump(plan.record, sort_keys=False, allow_unicode=True, width=100))
 
 
 def plan_all(roots: Roots, files: list[InboxFile] | None = None) -> list[Plan]:
@@ -466,10 +466,11 @@ def save_record(roots: Roots, record: dict) -> Path:
     year = registry_year(record)
     path = roots.documents / str(year) / f"{record['doc-id']}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        yaml.safe_dump(record, sort_keys=False, allow_unicode=True, width=100),
-        encoding="utf-8",
-    )
+    # Atomic: this is the registry. A record truncated by a kill mid-write is a
+    # document that has stopped existing, and the raw file it describes is still
+    # there with no record pointing at it — a §13 violation that reads as data loss.
+    atomic_write_text(
+        path, yaml.safe_dump(record, sort_keys=False, allow_unicode=True, width=100))
     for stale in roots.documents.rglob(f"{record['doc-id']}.yaml"):
         if stale.resolve() != path.resolve():
             stale.unlink()
