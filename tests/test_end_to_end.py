@@ -450,3 +450,36 @@ def test_a_statement_pdf_travels_the_whole_pipeline(roots, capsys):
     assert report.assertions == 1, dict(report.skipped)
     body = (roots.ledger / "generated/balances/2023.beancount").read_text(encoding="utf-8")
     assert "1164.23" in body and doc_id in body
+
+
+def test_status_withholds_identifiers_unless_asked(roots, capsys):
+    """Rule 4: this output lands in an agent's context by default. A slug is not
+    an account number, but an employer slug names who employs this household, and
+    'it is only a slug' is the reasoning that puts personal data in a public repo.
+    """
+    from personal_finance.__main__ import main
+
+    base = ["--repo", str(roots.repo), "--data", str(roots.data)]
+    main(["bootstrap", *base])
+    (roots.config / "employers.yaml").write_text(
+        "version: 1\nemployers:\n"
+        "  - slug: example-employer-acme\n    owner: self\n    stubs: []\n",
+        encoding="utf-8",
+    )
+    (roots.config / "accounts.yaml").write_text(
+        "version: 1\naccounts:\n"
+        "  - slug: example-hidden-card\n    institution: example-fcu\n"
+        "    type: credit\n    owner: self\n    tax-treatment: taxable\n"
+        '    opened: "2020-01-01"\n    balance-assertions: waived\n'
+        '    waiver-reason: "aggregator-fed"\n',
+        encoding="utf-8",
+    )
+    assert main(["status", *base]) == 0
+    quiet = capsys.readouterr().out
+    assert "example-hidden-card" not in quiet, "an account slug leaked into default output"
+    assert "example-employer-acme" not in quiet, "an employer slug leaked into default output"
+    assert "withheld" in quiet
+
+    assert main(["status", "--verbose", *base]) == 0
+    loud = capsys.readouterr().out
+    assert "example-hidden-card" in loud and "example-employer-acme" in loud

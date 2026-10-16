@@ -392,6 +392,11 @@ def build_parser() -> argparse.ArgumentParser:
     stat = sub.add_parser("status", help="describe the data root")
     _add_root_options(stat)
     stat.add_argument("--json", action="store_true", help="machine-readable output")
+    stat.add_argument(
+        "--verbose", action="store_true",
+        help="name the accounts and employers, not just how many. Off by default: "
+             "this output lands in agent context, and a slug is a disclosure (Rule 1).",
+    )
 
     return parser
 
@@ -507,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         report = status_module.collect(roots)
+        report.verbose = args.verbose
         if args.json:
             import dataclasses
             import json

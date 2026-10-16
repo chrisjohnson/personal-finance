@@ -32,6 +32,12 @@ class Status:
     accounts_by_owner: dict[str, int] = field(default_factory=dict)
     employers: int = 0
     employers_unstubbed: list[str] = field(default_factory=list)
+    #: Slugs and employer names are withheld unless asked for. `pf status` output
+    #: routinely lands in an agent's context, and an employer slug or an account
+    #: slug is a disclosure about the household even without a number attached
+    #: (Rule 1, Rule 4). Counts answer the operational question — "how many
+    #: accounts lack a balance check?" — which is all the summary is for.
+    verbose: bool = False
     config_missing: list[str] = field(default_factory=list)
     config_unanswered: dict[str, list[str]] = field(default_factory=dict)
     cross_file_problems: list[str] = field(default_factory=list)
@@ -74,10 +80,11 @@ class Status:
                 lines.append(f"  {name}: {', '.join(fields)}")
             lines.append("  (absent key = unanswered; explicit null = answered \"none\")")
         if self.accounts_waived:
+            names = (", ".join(self.accounts_waived) if self.verbose
+                     else "(names withheld; pass --verbose)")
             lines.append(
                 f"no balance check on {len(self.accounts_waived)} account(s): "
-                + ", ".join(self.accounts_waived)
-                + "  (§9.7 waiver — these are NOT reconciled)"
+                + names + "  (§9.7 waiver — these are NOT reconciled)"
             )
         if self.accounts_by_owner:
             breakdown = ", ".join(
@@ -85,8 +92,10 @@ class Status:
             )
             lines.append(f"accounts by owner   : {breakdown}")
         if self.employers_unstubbed:
+            names = (", ".join(self.employers_unstubbed) if self.verbose
+                     else "(names withheld; pass --verbose)")
             lines.append(
-                f"un-stubbed employers: {', '.join(self.employers_unstubbed)} "
+                f"un-stubbed employers: {names} "
                 "(income is net-only until the W-2 true-up, §9.6)"
             )
         for problem in self.cross_file_problems:
