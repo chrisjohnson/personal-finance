@@ -330,6 +330,46 @@ def check_clearing_accounts(roots: Roots) -> list[Finding]:
     return []
 
 
+def check_chain(roots: Roots, records: dict[str, dict]) -> list[Finding]:
+    """Balance continuity across statements (§7.1 layer 2).
+
+    A stated opening that does not match the previous statement's closing is a
+    *failure*, not a pending item: the chain compares one account to itself, so
+    transfers during a period do not break it — only bad data or a restructured
+    account does. Restructures are classified separately and reported as pending,
+    because they are real events the household will recognize rather than errors.
+    """
+    from .chain import chain_from_extractions
+    from .generate import load_extractions
+
+    try:
+        report = chain_from_extractions(load_extractions(roots))
+    except Exception as exc:  # noqa: BLE001 - a check must not abort the others
+        return [Finding("balance chain", f"could not be evaluated: {exc.__class__.__name__}: {exc}")]
+
+    out: list[Finding] = []
+    for link in report.broken:
+        out.append(Finding(
+            "balance chain",
+            f"{link.account}: {link.from_date} closing {link.previous_closing} does not "
+            f"match {link.to_date} opening {link.stated_opening} — {link.detail}",
+        ))
+    for link in report.account_events:
+        out.append(Finding(
+            "balance chain",
+            f"{link.account}: {link.from_date} -> {link.to_date} {link.detail}",
+            severity="pending",
+        ))
+    if report.uncheckable and not (report.verified or report.broken):
+        out.append(Finding(
+            "balance chain",
+            f"{len(report.uncheckable)} statement pairs state no opening balance, so "
+            "continuity could not be checked for any of them",
+            severity="pending",
+        ))
+    return out
+
+
 def check_quarantine(records: dict[str, dict]) -> list[Finding]:
     """Quarantined documents are an acknowledged violation, not a silent one.
 
@@ -377,6 +417,7 @@ def check(roots: Roots) -> InvariantReport:
         ("identifiers outside raw", check_no_identifiers_outside_raw),
         ("clearing accounts", check_clearing_accounts),
         ("quarantine", check_quarantine),
+        ("balance chain", check_chain),
     ]
     for name, stage in stages:
         report.checked.append(name)
