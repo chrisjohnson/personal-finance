@@ -292,6 +292,17 @@ def _transaction_entry(record, doc_id, document, rules, accounts, institution, r
         report.skipped[record["record-id"]] = "pending (§9.4)"
         return None
 
+    # The `ignore` verdict from the kinds table has to stop the booking here, not
+    # only in the transfer branch that already checked it. An ignored row is one the
+    # institution printed as the internal half of an event booked elsewhere — a
+    # reinvestment leg, a sweep between two pockets of the same account — and
+    # letting it through double-counts the account: the ledger came out exactly
+    # twice the statement's printed total because of rows that were marked and then
+    # booked anyway.
+    if record.get("kind") == "ignore":
+        report.skipped[record["record-id"]] = "ignored: internal leg of an event booked elsewhere"
+        return None
+
     amount = Decimal(str(record.get("amount-accounting") or record.get("amount") or "0"))
     if amount == 0:
         report.skipped[record["record-id"]] = "zero amount"
