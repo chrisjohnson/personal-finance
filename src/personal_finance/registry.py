@@ -194,10 +194,16 @@ def guess_period(path: Path) -> str | None:
     something to correct rather than a blank; `--finalize` still requires the
     field to be reviewed. Guessing silently is what §2 forbids.
     """
-    match = re.search(r"(19|20)\d{2}[-_]?(\d{2})[-_]?(\d{2})", path.name)
+    # Capture the three components rather than re-splitting the matched text: a
+    # filename like `txn_2022_2023.csv` — a year *range*, which is how Fidelity
+    # names its per-plan exports — matched as a date, and splitting the normalized
+    # string yielded two parts where three were expected, crashing registration
+    # for every file in the inbox behind it. Reading the groups and letting `date`
+    # reject the nonsense it produces (month 20) fixes both at once.
+    match = re.search(r"((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})", path.name)
     if not match:
         return None
-    year, month, day = match.group(0).replace("_", "-").split("-")
+    year, month, day = match.groups()
     try:
         return date(int(year), int(month), int(day)).isoformat()
     except ValueError:
