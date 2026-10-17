@@ -560,3 +560,17 @@ def test_quarantined_documents_are_excluded_from_transaction_checks():
                         {"type": "transaction-row", "kind": "purchase", "date": "2024-01-01",
                          "amount": "999.00", "quantity": "1", "price": "10.00"}]})]
     assert audit._transactions(extractions) == []
+
+
+def test_model_amount_forms_are_normalized_before_comparison():
+    """A model returns the figure as printed — `$1,234.56`, sometimes `(123.45)`.
+    Comparing that string against a Decimal would call every agreement a mismatch,
+    and a mismatch indicts the whole format: a formatting artifact becomes a mass
+    false quarantine."""
+    assert audit._normalize_amount("$0.07") == "0.07"
+    assert audit._normalize_amount("$1,234.56") == "1234.56"
+    assert audit._normalize_amount("(123.45)") == "-123.45"
+    assert audit._normalize_amount("usd 50.00") == "50.00"
+    assert audit._normalize_amount("") is None
+    assert audit._normalize_amount(None) is None
+    assert audit._normalize_amount("not a number") is None

@@ -36,6 +36,7 @@ appears to.
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -508,6 +509,24 @@ def audit(roots: Roots, extractions, today: date | None = None,
     return report
 
 
+def _normalize_amount(value) -> str | None:
+    """Reduce a model's answer to a plain decimal string, or None."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    negative = text.startswith("(") and text.endswith(")")
+    text = re.sub(r"[^0-9.\-]", "", text)
+    if not text or text in {"-", "."}:
+        return None
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        return None
+    return str(-amount if negative else amount)
+
+
 def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
                          min_per_layout: int = 2, max_samples: int = 12) -> list[Finding]:
     """Ask a model to read a sample of printed totals back from the page image.
@@ -586,8 +605,13 @@ def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
                     "document was NOT semantically verified", REVIEW))
                 continue
             checked += 1
-            reported = str(outcome.payload.get("amount") or "").replace(",", "")
-            if outcome.payload.get("found") and reported and reported != row["closing"]:
+            # Models return the figure as printed: "$1,234.56", "(123.45)", sometimes
+            # with a currency word. Comparing the raw string against a Decimal would
+            # call every agreement a mismatch — and a mismatch indicts the whole
+            # format, so a formatting artifact becomes a mass false quarantine.
+            reported = _normalize_amount(outcome.payload.get("amount"))
+            if outcome.payload.get("found") and reported is not None \
+                    and reported != row["closing"]:
                 disagreed += 1
                 label = str(outcome.payload.get("label") or "").strip()
                 findings.append(Finding(

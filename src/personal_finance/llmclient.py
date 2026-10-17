@@ -74,12 +74,16 @@ class LLMClient:
         # in a shell and vanishes under cron is the classic unattended failure.
         self._explicit_key = config.get("api_key")
         self.max_tokens = int(config.get("max-tokens", 400))
-        # `auto` probes once and remembers. A text-only model happily returns
-        # well-formed JSON for an image it cannot see — measured here: asked for
-        # the largest amount on a page whose total was $129,801.64, big-moe
-        # answered "0.00". Treating that as an independent reading would quarantine
-        # correct documents on the strength of a hallucination, so the capability
-        # is verified rather than assumed.
+        # `auto` probes once and remembers, because a text-only model returns
+        # well-formed JSON for an image it cannot see, and treating that as an
+        # independent reading would quarantine correct documents on the strength of
+        # a guess. The probe is cheap and the alternative is silent.
+        #
+        # Do not hardcode `false` from a single failed observation. That happened
+        # here: page 1 of a statement with no dollar amounts on it produced a
+        # reasonable "0.00", was read as "no vision", and the resulting override
+        # then made every later probe agree with the mistake. A fallback that
+        # suppresses the check which would refute it is not a safety measure.
         self.vision_mode = config.get("vision", "auto")
         self._vision_ok: bool | None = None
 
@@ -200,7 +204,7 @@ class LLMClient:
         return self._vision_ok
 
     @staticmethod
-    def _total_pages(path) -> list[int]:
+    def _total_pages(path, account_hint: str | None = None) -> list[int]:
         """Page indices whose text mentions a total-shaped label.
 
         The figure is not on page one. On a real Vanguard monthly statement the
@@ -219,18 +223,29 @@ class LLMClient:
                     if re.search(r"(?i)total account value|account value\s*:|statement overview"
                                  r"|ending balance|total value", text):
                         hits.append(index)
+                if account_hint:
+                    # A consolidated statement has one total-bearing page per
+                    # account. Returning all of them and rendering the first asks
+                    # the model about the wrong account, which is how two real
+                    # Fidelity documents came back "not found" — the parser was
+                    # fine. Prefer the page that actually names the account.
+                    named = [i for i in hits
+                             if account_hint in (pdf.pages[i].extract_text() or "")]
+                    if named:
+                        return named
                 return hits
         except Exception:
             return [0]
 
-    def render_page(self, path, page_index: int | None = None) -> tuple[str | None, str]:
+    def render_page(self, path, page_index: int | None = None,
+                    account_hint: str | None = None) -> tuple[str | None, str]:
         """Return (base64 PNG or text, method). Method is 'image', 'text' or 'none'.
 
         Reports the method it actually used rather than the one it hoped for, so a
         degraded check is visible in the result instead of inferred later.
         """
         renderer = shutil.which("pdftoppm") if self.probe_vision() else None
-        pages = self._total_pages(path) if page_index is None else [page_index]
+        pages = self._total_pages(path, account_hint) if page_index is None else [page_index]
         if renderer:
             with tempfile.TemporaryDirectory() as workdir:
                 page_index = pages[0]
@@ -344,7 +359,7 @@ class LLMClient:
         anything; asked to read a specific printed value it will often disagree
         with a parser that misread a column.
         """
-        image, method = self.render_page(path)
+        image, method = self.render_page(path, account_hint=account_hint)
         if image is None:
             return LLMOutcome(ok=False, error="document could not be rendered",
                               model=self.model, rendered="none")
@@ -353,7 +368,11 @@ class LLMClient:
         # them — and every wrong pick would indict the whole format. Measured: the
         # tier agreed with the parser on 6/6 single-account statements and 0/6
         # consolidated ones until the question named which account to read.
-        which = (f"for the account ending {account_hint} " if account_hint
+        # Account numbers are usually printed with a prefix ("Z04-436749" for a
+        # hint of 6749), so the instruction has to say that a suffix match counts.
+        which = (f"for the account whose number ends in {account_hint} "
+                 f"(the printed number may have a prefix such as Z04-; a trailing "
+                 f"match is the right account) " if account_hint
                  else "for the only account shown on the page ")
         prompt = (
             "This is one page of a financial account statement.\n"
