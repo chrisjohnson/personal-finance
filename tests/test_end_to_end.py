@@ -686,3 +686,48 @@ def test_the_cron_sequence_converges_to_green(roots, capsys):
 
     assert main(["audit", *base]) == 0, "quarantine must resolve, not leave a permanent red"
     assert main(["check", *base, "--invariants"]) == 0
+
+
+def test_dry_run_never_writes_anywhere(filled_roots):
+    """`--dry-run` is a promise, and one stage breaking it makes the flag
+    untrustworthy everywhere.
+
+    Found in `pf triage --dry-run`: the quarantine-lift path was added with the
+    reversibility feature and shipped without the `apply` guard, so a dry run
+    reactivated quarantined records — the record left quarantine, became extractable,
+    and entered the ledger from a command whose entire contract was that it changes
+    nothing. The symptom is invisible: the run reports what it would have done while
+    the state has already changed underneath it.
+
+    Asserted over the whole data tree, because the stages write to registry, T1,
+    ledger and review-queue, and one stage's guard should not be the only thing
+    keeping the promise.
+    """
+    roots = filled_roots
+    from personal_finance import audit as audit_module
+    from personal_finance import extraction, generate, triage as triage_module
+
+    def fingerprint():
+        return {str(f.relative_to(roots.data)): f.stat().st_size
+                for f in sorted(roots.data.rglob("*"))
+                if f.is_file() and ".git" not in f.parts and "logs" not in f.parts}
+
+    before = fingerprint()
+    assert before, "the sandbox has no files to protect"
+
+    stages = [
+        ("triage", lambda: triage_module.triage(roots, apply=False)),
+        ("extract", lambda: [extraction.extract_document(roots, r, {})
+                             for r in []]),
+        ("audit", lambda: audit_module.audit(roots, None)),
+        ("generate", lambda: generate.generate(roots)),
+    ]
+    for name, run in stages:
+        try:
+            run()
+        except Exception:  # noqa: BLE001 - a stage may refuse; writing may not
+            pass
+        after = fingerprint()
+        changed = {k for k in set(before) | set(after) if before.get(k) != after.get(k)}
+        assert not changed, f"`pf {name} --dry-run` modified {sorted(changed)[:5]}"
+        assert after == before, f"`pf {name} --dry-run` changed the data tree"

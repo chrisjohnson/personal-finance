@@ -571,12 +571,23 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
         # hand. Only triage's own quarantine is reversed; one the audit applied for
         # a data problem is left alone.
         if quarantined and _triage_can_lift(record):
-            from .registry import set_status
+            # The lift is a write, so it obeys `apply` like every other one. This
+            # path was added with the reversibility feature and shipped without the
+            # guard: `pf triage --dry-run` was silently reactivating quarantined
+            # records, which is the one mutation a dry run must never make — the
+            # record leaves quarantine, gets extracted, and enters the ledger from
+            # a command whose entire contract was that it changes nothing.
+            if apply:
+                from .registry import set_status
 
-            set_status(roots, record, "active",
-                       "pf triage — a format now reads this document; lifting the "
-                       "unclassifiable quarantine")
-            record = registry_record_of(roots, record) or record
+                set_status(roots, record, "active",
+                           "pf triage — a format now reads this document; lifting the "
+                           "unclassifiable quarantine")
+                record = registry_record_of(roots, record) or record
+            else:
+                result.notes.append(
+                    "would lift the unclassifiable quarantine — a format now reads "
+                    "this document (not applied: --dry-run)")
             quarantined = False
             lifted = True
         if record.get("status") not in ("active", "quarantined"):
