@@ -16,6 +16,7 @@ failing check can be run in isolation:
 from __future__ import annotations
 
 import subprocess
+from decimal import Decimal
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,6 +175,35 @@ def check_ledger(roots: Roots, *, regenerate: bool = True) -> Section:
             ok = False
             lines.append("bean-check: FAILED")
             lines.extend(output.splitlines()[:40])
+    # §13: clearing accounts net to zero, or the residue is reported as unmatched.
+    # A transfer's two sides arrive from different importers, sometimes months
+    # apart, so a nonzero balance here is expected mid-migration — but it must never
+    # be *silent*. An unmatched transfer is money that left one account and has no
+    # destination, which is exactly the kind of gap that reads as a correct ledger.
+    try:
+        from . import openings as openings_module
+        from .generate import CLEARING_ACCOUNT
+        entries, _errs = openings_module.ledger_state(roots.ledger / "main.beancount")
+        residue = {}
+        for entry in entries:
+            for posting in getattr(entry, "postings", []) or []:
+                if posting.account == CLEARING_ACCOUNT and posting.units is not None:
+                    key = getattr(posting.units, "currency", "")
+                    number = getattr(posting.units, "number", None)
+                    if number is not None:
+                        residue[key] = residue.get(key, Decimal("0")) + Decimal(str(number))
+        unexplained = {c: v for c, v in residue.items() if v != 0}
+        if unexplained:
+            lines.append(
+                f"{CLEARING_ACCOUNT} holds "
+                + ", ".join(f"{v} {c}" for c, v in sorted(unexplained.items()))
+                + " — transfers with one side only (§9.6). Each is money that left "
+                "or arrived with no matching leg; find the document or record the "
+                "gap.")
+        else:
+            lines.append(f"{CLEARING_ACCOUNT}: nets to zero (§9.6 transfers matched)")
+    except Exception as exc:  # noqa: BLE001 - a missing ledger is reported above
+        lines.append(f"clearing-account check skipped: {exc}")
     return Section("ledger (beancount)", ok, lines)
 
 
