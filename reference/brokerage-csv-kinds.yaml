@@ -207,6 +207,17 @@ kinds:
   "Share Conversion (incoming)":
     kind: transfer-in
     confidence: high
+  # A rollover is the largest transfer in this corpus, and the export prints both
+  # directions as a POSITIVE amount — the sign describes the money's direction in
+  # the file's own terms, not the account's. Direction therefore comes from the
+  # wording and the sign is applied from it, because booking `Rollover (outgoing)`
+  # as +55,010.93 inflates the account by twice the amount that left it.
+  "Rollover (outgoing)":
+    kind: transfer-out
+    confidence: high
+  "Rollover (incoming)":
+    kind: transfer-in
+    confidence: high
   "TRANSFER FROM":
     kind: transfer-in
     confidence: high
@@ -221,8 +232,6 @@ deferred:
   - "Share Conversion (outgoing)"
   - "Recharacterization (incoming)"
   - "Recharacterization (outgoing)"
-  - "Rollover (incoming)"
-  - "Rollover (outgoing)"
   - "Transfer"
   - "Transfer In/Transfer Out"
   - "TRANSFER FROM"

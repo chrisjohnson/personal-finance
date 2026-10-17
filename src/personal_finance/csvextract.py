@@ -195,9 +195,10 @@ def normalize_description(text: str) -> str:
 #: the largest class of rows in the corpus. The 49 negative rows are why the rule is
 #: "make the sign correct" rather than "negate the column": either way the result is
 #: right, and the second one breaks the rows that already arrived signed.
-OUTFLOW_KINDS = {"purchase", "expense", "withdrawal", "tax", "sweep-out"}
+OUTFLOW_KINDS = {"purchase", "expense", "withdrawal", "tax", "sweep-out",
+                "transfer-out"}
 INFLOW_KINDS = {"sale", "income-dividend", "income-capital-gain", "contribution",
-                "income-interest", "distribution", "sweep-in"}
+                "income-interest", "distribution", "sweep-in", "transfer-in"}
 
 
 def apply_sign_convention(record: dict, kind: str) -> None:
