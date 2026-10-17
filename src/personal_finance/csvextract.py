@@ -357,6 +357,7 @@ class VanguardTransactions(CsvFormat):
             else:
                 record["unbookable-reason"] = why
             records.append(record)
+        assign_occurrences(records)
         return records
 
     def account_refs(self, path: Path) -> set[str]:
@@ -426,6 +427,7 @@ class VanguardHoldings(CsvFormat):
                 if basis is not None:
                     record["cost-basis"] = str(basis)
             records.append(record)
+        assign_occurrences(records)
         return records
 
 
@@ -492,18 +494,56 @@ class FidelityTransactions(CsvFormat):
             else:
                 record["unbookable-reason"] = why
             records.append(record)
+        assign_occurrences(records)
         return records
 
 
-def _record_id(path: Path, index: int, date: str, amount: Decimal, description: str) -> str:
+def _record_id(path: Path, index: int, date: str, amount: Decimal, description: str,
+               occurrence: int = 0) -> str:
     """Stable identity without an institution-provided id.
 
     These exports carry no FITID or equivalent, so §8's fallback applies: a hash of
-    the fields that make the row distinct. The row index is included because two
-    identical trades on one day are legitimate and must not collapse.
+    the fields that make the row distinct.
+
+    The row's *position* is deliberately not part of the identity. An earlier version
+    hashed the index, which meant inserting one transaction at the top of an export —
+    the normal result of pulling a wider date range — renumbered every row below it
+    and changed every `import-id` in the ledger. Identity that moves when unrelated
+    data arrives is not identity, and the failure is invisible until duplicate-import
+    checks fire across the whole file.
+
+    Two genuinely identical trades on one day are legitimate and must not collapse, so
+    the tiebreak is an **occurrence counter among rows with identical content**, in
+    file order. Inserting a different row changes nobody's identity; inserting an
+    identical one changes only that row's, which is the honest answer — the file
+    genuinely cannot distinguish them.
     """
-    seed = f"{path.name}|{index}|{date}|{amount}|{description}"
-    return f"{path.name}:{index}:txn:{hashlib.sha256(seed.encode()).hexdigest()[:12]}"
+    seed = f"{path.name}|{date}|{amount}|{description}"
+    digest = hashlib.sha256(seed.encode()).hexdigest()[:12]
+    suffix = f"#{occurrence}" if occurrence else ""
+    # The index is an argument so callers can pass their loop variable, but it is
+    # deliberately absent from the result: keeping it there made the identity move
+    # whenever an unrelated row was inserted above this one.
+    del index
+    return f"{path.name}:txn:{digest}{suffix}"
+
+
+def assign_occurrences(records: list[dict]) -> None:
+    """Give each row an occurrence index among rows sharing its content.
+
+    Computed over the whole document at once, because "is this a repeat?" is a
+    question about the set of rows, not about any one of them.
+    """
+    seen: dict[tuple, int] = {}
+    for record in records:
+        key = (str(record.get("date")), str(record.get("amount")),
+               str(record.get("security-id") or ""),
+               str(record.get("raw-description") or record.get("description") or ""))
+        occurrence = seen.get(key, 0)
+        seen[key] = occurrence + 1
+        record["record-id"] = record["record-id"].split("#")[0] + (
+            f"#{occurrence}" if occurrence else "")
+        record["row-index"] = record.get("row-index")
 
 
 class FidelityHubActivity(CsvFormat):
@@ -581,6 +621,7 @@ class FidelityHubActivity(CsvFormat):
             else:
                 record["unbookable-reason"] = why
             records.append(record)
+        assign_occurrences(records)
         return records
 
 

@@ -373,3 +373,49 @@ def test_a_partially_overlapping_export_is_not_redundant():
            _txn_doc("d-slice", [{"date": "2024-06-01", "amount": "-100.00",
                                  "account-slug": "a", "security-id": "X"}])]
     assert csvextract.redundant_documents(exs) == {}
+
+
+# --- row identity ---------------------------------------------------------------------
+
+
+def _ids(lines, name="a.csv"):
+    import tempfile
+    path = pathlib.Path(tempfile.mkdtemp()) / name
+    path.write_text("".join(lines))
+    return [r["record-id"] for r in csvextract.extract_csv(path).records]
+
+
+HEADER = "Date,Symbol,Amount,Account\n"
+
+
+def test_row_identity_survives_an_insertion_above_it():
+    """Pulling a wider date range prepends rows. If identity depends on position,
+    every existing transaction's import-id changes and the ledger looks like the
+    whole file was replaced. Identity that moves when unrelated data arrives is
+    not identity."""
+    before = _ids([HEADER, "2024-01-02,VTSAX,-100.00,Account 1234\n",
+                   "2024-01-03,VTSAX,-200.00,Account 1234\n"])
+    after = _ids([HEADER, "2024-01-01,VTSAX,-50.00,Account 1234\n",
+                  "2024-01-02,VTSAX,-100.00,Account 1234\n",
+                  "2024-01-03,VTSAX,-200.00,Account 1234\n"])
+    assert before == after[1:]
+
+
+def test_identical_rows_stay_distinct():
+    """Two genuinely identical trades on one day are legitimate and must not
+    collapse into one booking — but the tiebreak is an occurrence counter over
+    content, not a row position."""
+    ids = _ids([HEADER, "2024-01-02,VTSAX,-100.00,Account 1234\n",
+                "2024-01-02,VTSAX,-100.00,Account 1234\n"])
+    assert len(set(ids)) == 2
+    assert ids[1].endswith("#1")
+
+
+def test_identity_is_independent_of_file_order_for_a_given_row():
+    """Reordering rows must not change any row's identity, only which occurrence
+    suffix an exact duplicate receives."""
+    forward = _ids([HEADER, "2024-01-02,VTSAX,-100.00,Account 1234\n",
+                    "2024-01-03,VTSAX,-200.00,Account 1234\n"])
+    reversed_ = _ids([HEADER, "2024-01-03,VTSAX,-200.00,Account 1234\n",
+                      "2024-01-02,VTSAX,-100.00,Account 1234\n"])
+    assert sorted(forward) == sorted(reversed_)
