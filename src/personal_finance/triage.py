@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from .bootstrap import Roots
@@ -72,10 +73,15 @@ class TriageResult:
     notes: list[str] = field(default_factory=list)
     llm_proposals: dict[str, str] = field(default_factory=dict)
     llm_rejected: list[str] = field(default_factory=list)
+    #: Set when the record was altered in a way that is not a field fill — claiming
+    #: provenance, or resetting derived fields. Without it a `--claim-derived` pass
+    #: computed the marks and then discarded them, because `changed` only looked at
+    #: fills and nothing else considered the record dirty.
+    dirty: bool = False
 
     @property
     def changed(self) -> bool:
-        return bool(self.filled)
+        return bool(self.filled) or self.dirty
 
 
 def _read_document(roots: Roots, record: dict):
@@ -539,8 +545,72 @@ def _unclassifiable(record: dict, result: "TriageResult") -> bool:
     return _needs(record, "doc-type")
 
 
+#: Fields triage derives, listed explicitly rather than "everything optional" so a
+#: field added to the schema is not silently swept into a reset nobody designed.
+#: Human-owned record fields — `notes`, `history`, `status` — are never listed.
+DERIVED_FIELDS = ("doc-type", "period-start", "period-end", "institution", "owner",
+                  "accounts", "retrieval", "description")
+
+
+def claim_derived(record: dict) -> list[str]:
+    """Mark fields triage can produce as re-derivable, on a deliberate call.
+
+    Records written before field provenance existed cannot say who set a value.
+    Guessing would mean either never refreshing the corpus or silently overwriting a
+    human decision, so this is an explicit act a person runs once and reviews, not
+    something that happens on its own during a normal run.
+    """
+    claimed: list[str] = []
+    set_by = record.setdefault("set-by", {})
+    for field in DERIVED_FIELDS:
+        value = record.get(field)
+        if set_by.get(field) == "human" or value in (None, "", []):
+            continue
+        if str(value).startswith("<UNKNOWN"):
+            continue
+        set_by[field] = "derived"
+        claimed.append(field)
+    return claimed
+
+
+def clear_for_rederivation(record: dict) -> list[str]:
+    """Reset fields marked derived. NOT wired to a CLI flag yet.
+
+    Clearing `institution` also prevents the account from resolving, because the
+    account is narrowed by institution and institution is derived from the account.
+    The fixed-point loop added for this does not break that cycle in a single
+    document's fields — it needs the document re-read to re-derive accounts, which
+    `fill_derivable` only does when it is not already holding values. Left here,
+    unexposed, because the provenance model is right and the reset path needs more
+    work than it is worth shipping half-done and mislabelled.
+    """
+    set_by = record.get("set-by") or {}
+    cleared = []
+    for field in DERIVED_FIELDS:
+        if set_by.get(field) == "derived":
+            record[field] = f"<UNKNOWN: {field}>"
+            cleared.append(field)
+    return cleared
+
+
+def stamp_provenance(record: dict, filled: list[str]) -> None:
+    """Record that triage, not a person, established these values.
+
+    Without this the registry cannot distinguish a fact it worked out from a fact it
+    was told, and fixing a derivation bug has no safe route to records the buggy code
+    already wrote — the exact staleness that made a corrupted `institution` survive a
+    full triage untouched during testing.
+    """
+    set_by = record.setdefault("set-by", {})
+    for field in filled:
+        base = field.split(" ")[0]
+        if base in DERIVED_FIELDS:
+            set_by[base] = "derived"
+
+
 def triage(roots: Roots, *, apply: bool = True, llm_client=None,
-           doc_ids: list[str] | None = None) -> list[TriageResult]:
+           doc_ids: list[str] | None = None,
+           claim: bool = False) -> list[TriageResult]:
     """Triage every staged record, or the named ones."""
     from .registry import finalize, save_record as _save
 
@@ -555,6 +625,9 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
     for record in sorted(load_registry(roots).values(), key=lambda r: r.get("doc-id", "")):
         if doc_ids and record.get("doc-id") not in doc_ids:
             continue
+        _dirty = False
+        if claim and claim_derived(record):
+            _dirty = True
         # A quarantined document still has a registry record, and that record
         # should be well-formed regardless of what is suspected about its data.
         # Skipping non-active records here meant quarantine froze a record in an
@@ -601,7 +674,25 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
         if not any(_needs(record, key) for key in _TRIAGE_FIELDS)                 and not str(record.get("path", "")).startswith("_inbox"):
             continue
 
+        # Derivations run to a fixed point, not once. Several depend on each other
+        # in both directions — institution comes from the resolved account, and the
+        # account is narrowed by the institution — so a single pass resolves whichever
+        # happens to run second and leaves the first marked. That was invisible while
+        # fields were only ever filled once; it becomes a hard requirement the moment
+        # a record can be reset and expected to come back. Bounded so a pathological
+        # pair cannot spin.
         result = fill_derivable(roots, record)
+        for _ in range(3):
+            if not result.filled:
+                break
+            step = fill_derivable(roots, record)
+            if not step.filled:
+                break
+            result.filled.extend(step.filled)
+            result.notes.extend(step.notes)
+            result.still_marked = step.still_marked
+        result.dirty = _dirty
+        result.dirty = _dirty
         if lifted:
             result.notes.insert(0, "quarantine lifted: a registered format now "
                                    "reads this document")
@@ -618,6 +709,7 @@ def triage(roots: Roots, *, apply: bool = True, llm_client=None,
         # ledger on purpose. Reporting it as "still needing a human" on every run
         # would keep the stage red for a decision that has been made, which is how
         # a real stuck record stops being noticed.
+        stamp_provenance(record, result.filled)
         if quarantined:
             result.still_marked = []
         else:

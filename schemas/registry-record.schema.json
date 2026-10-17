@@ -254,6 +254,16 @@
     "source-directory": {
       "type": "string",
       "description": "Directory the file was found under inside inbox/, relative to inbox/, when it was not sitting directly in the inbox root. Households commonly stage downloads as inbox/<institution>/file.pdf, and that directory is the strongest available signal of provenance; discarding it forced every such document to be attributed by hand. Descriptive only: it is a hint for triage, never proof of what a document is."
+    },
+    "set-by": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "derived",
+          "human"
+        ]
+      },
+      "description": "Who established each derived field's value. `derived` means triage wrote it from the document and configuration, so a later run may recompute it when the derivation is fixed; `human` means a person decided it and no run may touch it. Absent means unknown, which is treated as human \u2014 the safe reading, since the cost of silently overwriting a decision is far higher than leaving a derivable field stale until someone claims it. Without this distinction the registry cannot tell a fact it worked out from a fact it was told, so fixing a derivation bug has no safe way to reach records the buggy code already wrote."
     }
   },
   "allOf": [

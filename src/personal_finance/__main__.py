@@ -365,6 +365,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_root_options(tri)
     tri.add_argument("--dry-run", action="store_true", help="report without writing")
+    tri.add_argument(
+        "--claim-derived", action="store_true",
+        help="mark the fields triage can produce as re-derivable, so future "
+             "derivation fixes reach records already written")
     tri.add_argument("--llm", action="store_true",
                      help="enable the model tier for fields derivation could not settle")
     tri.add_argument("doc_ids", nargs="*", help="specific document identifiers")
@@ -624,6 +628,7 @@ def _cmd_triage(args, roots) -> int:
                   "config/audit.yaml; running derivation only", file=sys.stderr)
 
     results = triage_module.triage(roots, apply=not args.dry_run,
+                                   claim=getattr(args, "claim_derived", False),
                                     llm_client=client, doc_ids=args.doc_ids or None)
     if not results:
         print("triage: nothing staged")
