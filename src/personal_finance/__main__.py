@@ -215,6 +215,12 @@ def _cmd_generate(args, roots) -> int:
     for path in changed:
         print(f"  ~ {path}")
 
+    booked, disagreements = generate.apply_openings(roots)
+    if booked:
+        print(f"generate: {booked} opening balance(s) derived from the assembled ledger (§9.11)")
+    for note in disagreements:
+        print(f"  not balanced, reported instead: {note}")
+
     if args.check:
         from .ledger import bean_check
         passed, output = bean_check(roots)

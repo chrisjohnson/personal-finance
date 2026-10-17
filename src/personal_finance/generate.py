@@ -680,6 +680,32 @@ def generate(roots: Roots, *, config: Config | None = None, rules: Rules | None 
     return files, report
 
 
+def apply_openings(roots: Roots) -> tuple[int, list[str]]:
+    """Second pass: derive opening balances from the ledger as actually assembled.
+
+    Run after the first write, because the answer depends on the whole ledger —
+    generated transactions, manual entries, everything Beancount will see — and not
+    on any one generator's notion of what it booked. Loading the assembled file is
+    the only way to avoid a second bookkeeping that can drift from the first.
+    """
+    from . import openings as openings_module
+    from .atomicio import atomic_write_text
+
+    main = roots.ledger / "main.beancount"
+    if not main.exists():
+        return 0, []
+    entries, _errors = openings_module.ledger_state(main)
+    found, disagreements = openings_module.compute_openings(entries)
+    text = openings_module.render(
+        found, GENERATED_NOTE.format(title="Opening balances"))
+    target = roots.ledger / "generated" / "openings" / "opening-balances.beancount"
+    if text:
+        atomic_write_text(target, text)
+    elif target.exists():
+        target.unlink()
+    return len(found), disagreements
+
+
 def _load_rules(roots: Roots) -> Rules:
     from .rules import load as load_rules
     return load_rules(roots)
