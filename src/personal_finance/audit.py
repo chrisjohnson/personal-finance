@@ -55,6 +55,16 @@ REVIEW = "review"
 #: "something structural happened", not "the market moved".
 JUMP_FRACTION = Decimal("0.60")
 
+#: A jump must also be large relative to the account's *own scale* — the largest
+#: balance it has ever printed — to be worth a human. Without this the check is a
+#: percentage with no denominator that matters: on the first real run all 19 jumps
+#: came from one rollover IRA reduced to a sweep balance, where $230.03 -> $691.53
+#: is a 201% move and a completely unremarkable month. The real event in that same
+#: account, $55,010.63 -> $5,278.25, is 90% of the account's largest balance as
+#: well as 90% of its previous one. Materiality is what the check is for; a large
+#: percentage on a small account is material to nothing.
+JUMP_MIN_SCALE_FRACTION = Decimal("0.05")
+
 #: Recorded, explained gaps. §9.11 requires a coverage gap to be written down
 #: rather than worked around; this is where "we know it is missing and why" lives.
 def recorded_gaps(roots: Roots) -> set[tuple[str, str, str]]:
@@ -288,8 +298,12 @@ def audit_statements(statements: list[dict], today: date | None = None,
 
         # --- movement between consecutive periods --------------------------
         ordered = [g[0] for _, g in sorted(by_date.items())]
+        scale = max((g[0]["closing"] for g in by_date.values()
+                     if g[0]["closing"] is not None), default=None)
         for prev, cur in zip(ordered, ordered[1:]):
             if not prev["closing"] or cur["closing"] is None:
+                continue
+            if scale and abs(cur["closing"] - prev["closing"]) < scale * JUMP_MIN_SCALE_FRACTION:
                 continue
             if prev["closing"] == 0:
                 continue
