@@ -640,3 +640,31 @@ def test_review_template_is_idempotent_and_preserves_answers(roots):
     after = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert after["reviewed"][0]["reason"] == "my real answer"
     assert len(after["reviewed"]) == len(data["reviewed"])
+
+
+def test_overlapping_exports_are_detected_as_duplicates():
+    """The real corpus holds a recent export and a full export covering the same
+    period, so every transaction in the overlap arrives twice. Booking both doubles
+    the ledger silently and the balance assertion then fails against the statements,
+    pointing the investigation at the wrong document."""
+    def row(doc, date, amount, sec="VTSAX"):
+        return {"doc_id": doc, "account": "acct", "record_id": f"{doc}-{date}",
+                "kind": "purchase", "date": date, "amount": Decimal(amount),
+                "quantity": None, "price": None, "fees": Decimal("0"),
+                "security": sec}
+    findings = audit.audit_duplicate_transactions(
+        [row("d-recent", "2026-08-03", "-538.59"),
+         row("d-full", "2026-08-03", "-538.59")])
+    assert len(findings) == 1 and findings[0].check == "duplicate-transaction"
+
+
+def test_two_identical_trades_in_one_document_are_not_reported():
+    """Same file, same day, same amount: a real double purchase is possible and the
+    document is the authority on its own rows. Only cross-document collision is the
+    overlapping-export failure mode this check exists for."""
+    def row(doc, rid):
+        return {"doc_id": doc, "account": "acct", "record_id": rid, "kind": "purchase",
+                "date": "2026-08-03", "amount": Decimal("-538.59"), "quantity": None,
+                "price": None, "fees": Decimal("0"), "security": "VTSAX"}
+    assert audit.audit_duplicate_transactions(
+        [row("d-one", "r1"), row("d-one", "r2")]) == []

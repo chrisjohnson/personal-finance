@@ -459,6 +459,7 @@ def _transactions(extractions) -> list[dict]:
                     "quantity": Decimal(str(rec["quantity"])) if rec.get("quantity") else None,
                     "price": Decimal(str(rec["price"])) if rec.get("price") else None,
                     "fees": Decimal(str(rec.get("fees") or rec.get("commissions") or "0")),
+                    "security": rec.get("security-id") or rec.get("security") or "",
                 })
             except (InvalidOperation, ValueError):
                 continue
@@ -526,6 +527,43 @@ def audit_transactions(transactions: list[dict]) -> list[Finding]:
     return findings
 
 
+def audit_duplicate_transactions(transactions: list[dict]) -> list[Finding]:
+    """Find the same economic event recorded by two documents.
+
+    Overlapping exports make this normal rather than exceptional: this household's
+    corpus holds a 100-row recent export and a 2,273-row full export covering the
+    same period, so every transaction in the overlap arrives twice. Booking both
+    would double the ledger silently — the amounts would still be internally
+    consistent, and a balance assertion would then *fail* and point at the statements
+    rather than at the duplicate.
+
+    Identity is the natural key (account, date, amount, security), not a row hash:
+    two files describing one trade must collide, and two genuinely identical trades
+    on one day in one account are rare enough that flagging them for a human is the
+    right cost of missing the case that matters.
+    """
+    seen: dict[tuple, dict] = {}
+    dupes: dict[tuple, list[dict]] = {}
+    for row in transactions:
+        if row["kind"] in ("ignore", "", None) or row["amount"] is None:
+            continue
+        key = (row["account"], row["date"], str(row["amount"]), row["security"])
+        if key in seen and seen[key]["doc_id"] != row["doc_id"]:
+            dupes.setdefault(key, [seen[key]]).append(row)
+        else:
+            seen[key] = row
+    findings: list[Finding] = []
+    for key, rows in dupes.items():
+        docs = sorted({r["doc_id"] for r in rows})
+        findings.append(Finding(
+            key[0], docs[0], "duplicate-transaction",
+            f"the same {key[3] or 'unnamed'} entry on {key[1]} for {key[2]} appears in "
+            f"{len(docs)} documents ({', '.join(d[:10] for d in docs)}); overlapping "
+            "exports do this — book it once and record which document owns it",
+            REVIEW, key="|".join(str(x) for x in key)))
+    return findings
+
+
 def audit(roots: Roots, extractions, today: date | None = None,
           llm_config: dict | None = None) -> AuditReport:
     """Run the deterministic tier and, if configured, report the LLM tier's state."""
@@ -538,6 +576,7 @@ def audit(roots: Roots, extractions, today: date | None = None,
     report.findings = audit_statements(statements, today=today,
                                        known_gaps=recorded_gaps(roots))
     report.findings.extend(audit_transactions(_transactions(extractions)))
+    report.findings.extend(audit_duplicate_transactions(_transactions(extractions)))
     acknowledged = load_acknowledgements(roots)
     report.acknowledged_count = len(acknowledged)
     if acknowledged:
