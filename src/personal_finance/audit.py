@@ -316,6 +316,38 @@ def audit_statements(statements: list[dict], today: date | None = None,
                     "transfer explains this, a misread also does", REVIEW,
                     key=f"{prev['as_of']}..{cur['as_of']}"))
 
+        # --- cross-document chain ------------------------------------------
+        # Each statement prints what it believed the account held at the start of
+        # its own period. That figure must equal the previous statement's closing
+        # balance, because it is the same moment seen from two documents. When it
+        # does not, either a document is wrong or the corpus is missing an event —
+        # and unlike a jump, this cannot be blamed on market movement, because both
+        # numbers are printed as of the same date. Found in the real corpus: a
+        # March statement whose opening is January's opening, documenting an 8,661
+        # decline with no transaction anywhere to account for it.
+        for prev, cur in zip(ordered, ordered[1:]):
+            if not cur["opening"] or not prev["closing"]:
+                continue
+            if cur["opening"] == prev["closing"]:
+                continue
+            # Only a genuine hand-off. This corpus interleaves monthly and quarterly
+            # statements, so the next document by date often covers a period that
+            # began on a different day — a quarterly opening is not the same moment
+            # as a monthly closing, and comparing them produced 46 "breaks" that were
+            # all just cadence. The chain is only broken when the two documents claim
+            # to describe the same instant and disagree about it.
+            if cur.get("opening_as_of") and cur["opening_as_of"] != prev["as_of"]:
+                continue
+            findings.append(Finding(
+                account, cur["doc_id"], "chain-break",
+                f"the statement for {cur['as_of']} says the period began at "
+                f"{cur['opening']}, but the previous statement closed at "
+                f"{prev['closing']} — a difference of "
+                f"{cur['opening'] - prev['closing']}. Both describe the same "
+                "moment, so this is not market movement: an event is missing from "
+                "the corpus or one document is wrong",
+                REVIEW, key=f"{prev['as_of']}..{cur['as_of']}"))
+
         # --- coverage holes -------------------------------------------------
         # Derived from the account's own cadence rather than an assumed monthly or
         # quarterly schedule, because the corpus contains both and a fixed
