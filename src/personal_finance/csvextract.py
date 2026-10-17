@@ -32,7 +32,7 @@ import functools
 import hashlib
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -588,6 +588,99 @@ class CsvExtraction:
     account_refs: list[str]
     #: Rows the file contained but no record was produced for, and why.
     skipped: int = 0
+    #: Names the file states about itself above the header row — Fidelity's
+    #: per-plan exports print `Plan name:,<plan>` rather than an account column,
+    #: so the only attribution available is that label. Kept as text and resolved
+    #: through configured `document-labels`, never matched against a hardcoded
+    #: name: a plan name identifies an employer, and an employer name may not
+    #: enter this repository (Rule 1).
+    source_labels: list[str] = field(default_factory=list)
+
+
+_PREAMBLE_KEY = re.compile(r"^\s*([A-Za-z][A-Za-z /&-]{2,28}?)\s*:?\s*,\s*(\S.*)$")
+
+
+def _preamble_labels(lines: list[str]) -> list[str]:
+    """Values from the `Key:,value` lines above a CSV's header row.
+
+    Fidelity's per-plan transaction exports carry no account column at all — the
+    only thing naming the account is a `Plan name:` line in the preamble. Reading
+    it is transcription of what the file says about itself; the mapping from that
+    name to a ledger account stays in private configuration, where it belongs.
+    """
+    labels: list[str] = []
+    for line in lines[:8]:
+        m = _PREAMBLE_KEY.match(line)
+        if m:
+            value = m.group(2).strip().strip('"').strip()
+            # `Date Range,01/01/2022 - 12/31/2023` is a preamble line too, and it is
+            # a period rather than a name. Keep only values with letters in them.
+            if not re.search(r"[A-Za-z]{3}", value):
+                continue
+            if value and value not in labels:
+                labels.append(value)
+    return labels
+
+
+def transaction_identity(record: dict) -> tuple:
+    """The natural key of a transaction row: what it is, not where it was read.
+
+    Two exports describing one trade must collide here, which is the whole point —
+    identity by row hash or by document would keep both and double-book the ledger.
+    """
+    return (str(record.get("account-slug") or record.get("account-ref") or ""),
+            str(record.get("date") or ""),
+            str(record.get("amount-accounting") or record.get("amount") or ""),
+            str(record.get("security-id") or ""))
+
+
+def coverage_of(records: list[dict]) -> tuple[str, str, int]:
+    """(earliest date, latest date, row count) for a document's transactions."""
+    dates = sorted(str(r.get("date")) for r in records if r.get("date"))
+    return (dates[0] if dates else "", dates[-1] if dates else "", len(dates))
+
+
+def redundant_documents(extractions) -> dict[str, str]:
+    """Documents whose transactions are wholly contained in a broader one.
+
+    Overlapping exports are how households actually pull data: a full history once,
+    then a recent slice for the next run. Ingesting both double-books every
+    overlapping row, and because each row is internally consistent the error is
+    invisible until a balance assertion fails against a *statement* three tiers
+    away. The rule is mechanical and needs no judgment about anyone's finances: the
+    document with wider date coverage owns a shared row, and a document that
+    contributes nothing not already covered elsewhere is redundant. Redundant
+    documents stay registered — provenance is preserved — they just book nothing.
+    """
+    per_doc: dict[str, dict] = {}
+    for record, document in extractions:
+        if record.get("status") == "quarantined":
+            continue
+        doc_id = str(document.get("header", {}).get("doc-id") or "")
+        rows = [r for r in (document.get("records") or [])
+                if r.get("type") == "transaction-row" and r.get("date")]
+        if not doc_id or not rows:
+            continue
+        per_doc[doc_id] = {"rows": {transaction_identity(r) for r in rows},
+                           "coverage": coverage_of(rows)}
+    redundant: dict[str, str] = {}
+    for doc_id, mine in per_doc.items():
+        for other_id, theirs in per_doc.items():
+            if other_id == doc_id or not mine["rows"]:
+                continue
+            if not mine["rows"] <= theirs["rows"]:
+                continue
+            # Contained. Only the wider-coverage document survives; equal coverage
+            # is left alone rather than broken arbitrarily, because picking a winner
+            # between two identical documents is a decision, not a derivation.
+            if theirs["coverage"][0] <= mine["coverage"][0] and \
+                    theirs["coverage"][1] >= mine["coverage"][1] and \
+                    theirs["coverage"] != mine["coverage"]:
+                redundant[doc_id] = (f"every transaction row also appears in {other_id}, "
+                                     f"which covers {theirs['coverage'][0]}..{theirs['coverage'][1]} "
+                                     f"against this file's {mine['coverage'][0]}..{mine['coverage'][1]}")
+                break
+    return redundant
 
 
 def extract_csv(path: Path) -> CsvExtraction:
@@ -631,6 +724,7 @@ def extract_csv(path: Path) -> CsvExtraction:
                 records=records,
                 account_refs=refs,
                 skipped=max(len(rows) - len(records), 0),
+                source_labels=_preamble_labels(lines[:index]),
             )
     guess_fields, _ = read_rows(path)
     raise ValueError(

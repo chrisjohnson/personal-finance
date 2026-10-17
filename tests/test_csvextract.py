@@ -332,3 +332,44 @@ def test_an_ignored_kind_gets_no_accounting_amount():
     record = {"amount": "4300.48"}
     csvextract.apply_sign_convention(record, "ignore")
     assert "amount-accounting" not in record
+
+
+# --- overlapping exports -------------------------------------------------------------
+
+
+def _txn_doc(doc_id, rows):
+    return ({"status": "active", "doc-id": doc_id},
+            {"header": {"doc-id": doc_id},
+             "records": [dict(type="transaction-row", **r) for r in rows]})
+
+
+def test_a_narrower_export_contained_in_a_broader_one_is_redundant():
+    """Households pull a full history once and a recent slice after. Booking both
+    doubles every shared row, and each row is internally consistent, so nothing
+    notices until a balance assertion fails against a statement three tiers away."""
+    shared = [{"date": "2024-06-01", "amount": "-100.00", "account-slug": "a",
+               "security-id": "X"}]
+    exs = [_txn_doc("d-full", shared + [{"date": "2020-01-01", "amount": "-5.00",
+                                         "account-slug": "a", "security-id": "X"}]),
+           _txn_doc("d-slice", shared)]
+    redundant = csvextract.redundant_documents(exs)
+    assert "d-slice" in redundant and "d-full" not in redundant
+
+
+def test_two_documents_with_identical_coverage_are_left_alone():
+    """Choosing a winner between two equally broad documents is a decision, not a
+    derivation, so neither is suppressed and both are reported instead."""
+    row = {"date": "2024-06-01", "amount": "-100.00", "account-slug": "a",
+           "security-id": "X"}
+    assert csvextract.redundant_documents(
+        [_txn_doc("d-one", [row]), _txn_doc("d-two", [row])]) == {}
+
+
+def test_a_partially_overlapping_export_is_not_redundant():
+    """Only a wholly contained file is redundant. A recent slice that holds one row
+    the archive lacks still has to be booked."""
+    exs = [_txn_doc("d-full", [{"date": "2020-01-01", "amount": "-5.00",
+                                "account-slug": "a", "security-id": "X"}]),
+           _txn_doc("d-slice", [{"date": "2024-06-01", "amount": "-100.00",
+                                 "account-slug": "a", "security-id": "X"}])]
+    assert csvextract.redundant_documents(exs) == {}

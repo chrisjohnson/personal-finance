@@ -164,6 +164,34 @@ def _normalize_label(text: object) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
 
 
+def _label_text(roots: Roots, record: dict) -> str | None:
+    """The words a document uses to name itself, however it presents them.
+
+    A CSV states its plan in a preamble line; a PDF prints its account name in a
+    page heading. Both are the document's own statement of what it covers, and both
+    are resolved through configured `document-labels` rather than a name baked into
+    code — a plan name identifies an employer, and an employer name may not enter
+    this repository (Rule 1).
+    """
+    path = roots.raw / str(record.get("path", ""))
+    if not path.exists():
+        return None
+    suffix = path.suffix.lower()
+    try:
+        if suffix in (".csv", ".tsv"):
+            from .csvextract import extract_csv
+            labels = extract_csv(path).source_labels
+            return _normalize_label(" ".join(labels)) if labels else None
+        if suffix == ".pdf":
+            import pdfplumber
+            with pdfplumber.open(str(path)) as pdf:
+                return _normalize_label(
+                    " ".join((page.extract_text() or "") for page in pdf.pages[:4]))
+    except Exception:  # noqa: BLE001 - an unreadable document is not a label match
+        return None
+    return None
+
+
 def _label_match(roots: Roots, record: dict) -> list[str] | None:
     """Resolve an account from words the document prints, when it prints no number.
 
@@ -174,16 +202,8 @@ def _label_match(roots: Roots, record: dict) -> list[str] | None:
     label. Two accounts matching one label is a genuine ambiguity and stays marked
     for a human, which is the same rule every other attribution here follows.
     """
-    path = roots.raw / str(record.get("path", ""))
-    if not path.exists() or path.suffix.lower() != ".pdf":
-        return None
-    try:
-        import pdfplumber
-
-        with pdfplumber.open(str(path)) as pdf:
-            text = _normalize_label(
-                " ".join((page.extract_text() or "") for page in pdf.pages[:4]))
-    except Exception:  # noqa: BLE001 - an unreadable document is not a label match
+    text = _label_text(roots, record)
+    if not text:
         return None
     try:
         from .config import load as load_config

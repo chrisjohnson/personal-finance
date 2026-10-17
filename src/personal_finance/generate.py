@@ -239,9 +239,21 @@ def generate_transactions(
                 ticker = record.get("ticker-symbol") or record["security-id"]
                 tickers[record["security-id"]] = str(ticker).upper()
 
+    # Overlapping exports are normal — a full history once, a recent slice after —
+    # and booking both doubles every shared row. Each row is internally consistent,
+    # so nothing downstream notices until a balance assertion fails against a
+    # statement three tiers away. The wider-coverage document owns the row; the
+    # redundant one stays registered and books nothing.
+    from .csvextract import redundant_documents
+    redundant = redundant_documents(extractions)
+
     buckets: dict[str, list[str]] = defaultdict(list)
     for registry_record, document in extractions:
         doc_id = document["header"]["doc-id"]
+        if doc_id in redundant:
+            report.skipped[f"redundant export: {redundant[doc_id][:70]}"] = \
+                report.skipped.get(f"redundant export: {redundant[doc_id][:70]}", 0) + 1
+            continue
         institution = registry_record.get("institution")
         for record in document.get("records") or []:
             kind = record.get("type")
