@@ -397,6 +397,17 @@ class VanguardHoldings(CsvFormat):
                 continue
             quantity = parse_money(row.get(c_qty or ""))
             value = parse_money(row.get(c_value or ""))
+            if quantity is None and value is None:
+                # A row that names a symbol but yields neither a quantity nor a
+                # value is not a holding. Emitting a stub produced records that
+                # violated the extraction schema and failed `pf check` — the worst
+                # outcome available, because the file looked ingested. Refusing the
+                # row instead means the document quarantines and says so. This
+                # particular export is a different layout again: an `account,cells`
+                # multi-account dump with a per-account header row, whose columns
+                # are shifted by the leading account column and need their own
+                # format rather than a best-effort fit to this one.
+                continue
             record: dict[str, Any] = {
                 "record-id": f"{path.name}:{index}:holding:{symbol}",
                 "type": "holding",

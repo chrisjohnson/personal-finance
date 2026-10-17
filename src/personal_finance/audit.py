@@ -527,7 +527,8 @@ def audit_transactions(transactions: list[dict]) -> list[Finding]:
     return findings
 
 
-def audit_duplicate_transactions(transactions: list[dict]) -> list[Finding]:
+def audit_duplicate_transactions(transactions: list[dict],
+                                 resolved: set[str] | None = None) -> list[Finding]:
     """Find the same economic event recorded by two documents.
 
     Overlapping exports make this normal rather than exceptional: this household's
@@ -542,10 +543,17 @@ def audit_duplicate_transactions(transactions: list[dict]) -> list[Finding]:
     on one day in one account are rare enough that flagging them for a human is the
     right cost of missing the case that matters.
     """
+    resolved = resolved or set()
     seen: dict[tuple, dict] = {}
     dupes: dict[tuple, list[dict]] = {}
     for row in transactions:
         if row["kind"] in ("ignore", "", None) or row["amount"] is None:
+            continue
+        # A duplicate whose narrower document the coverage rule already suppresses
+        # is resolved, not outstanding: `generate` books it once. Reporting it again
+        # as a finding would put 92 answered items back into a queue whose value
+        # depends on containing only questions.
+        if row["doc_id"] in resolved:
             continue
         key = (row["account"], row["date"], str(row["amount"]), row["security"])
         if key in seen and seen[key]["doc_id"] != row["doc_id"]:
@@ -576,7 +584,10 @@ def audit(roots: Roots, extractions, today: date | None = None,
     report.findings = audit_statements(statements, today=today,
                                        known_gaps=recorded_gaps(roots))
     report.findings.extend(audit_transactions(_transactions(extractions)))
-    report.findings.extend(audit_duplicate_transactions(_transactions(extractions)))
+    from .csvextract import redundant_documents
+    resolved_docs = set(redundant_documents(extractions))
+    report.findings.extend(
+        audit_duplicate_transactions(_transactions(extractions), resolved_docs))
     acknowledged = load_acknowledgements(roots)
     report.acknowledged_count = len(acknowledged)
     if acknowledged:
