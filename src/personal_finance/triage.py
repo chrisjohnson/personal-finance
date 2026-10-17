@@ -160,6 +160,54 @@ def _config_accounts(roots: Roots) -> tuple[list[dict], str | None]:
         return [], f"{type(exc).__name__}: {exc}"
 
 
+def _normalize_label(text: object) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+
+
+def _label_match(roots: Roots, record: dict) -> list[str] | None:
+    """Resolve an account from words the document prints, when it prints no number.
+
+    A quarterly comprehensive statement says `Roth IRA account` and gives no
+    reference anywhere on any page. Those words are the document's own statement of
+    what it is, so matching them against a configured `document-labels` list is
+    transcription rather than guessing — but only when exactly one account claims the
+    label. Two accounts matching one label is a genuine ambiguity and stays marked
+    for a human, which is the same rule every other attribution here follows.
+    """
+    path = roots.raw / str(record.get("path", ""))
+    if not path.exists() or path.suffix.lower() != ".pdf":
+        return None
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(str(path)) as pdf:
+            text = _normalize_label(
+                " ".join((page.extract_text() or "") for page in pdf.pages[:4]))
+    except Exception:  # noqa: BLE001 - an unreadable document is not a label match
+        return None
+    try:
+        from .config import load as load_config
+        entries = load_config(roots).accounts or []
+    except Exception:  # noqa: BLE001 - reported by the config stage
+        return None
+    # A still-marked institution must not be used as a filter: the marker string is
+    # truthy, so comparing against it excluded every configured account and the
+    # match silently found nothing. Unresolved means "do not narrow", not "narrow to
+    # a value that exists nowhere".
+    institution = None if _needs(record, "institution") else record.get("institution")
+    hits: set[str] = set()
+    for entry in entries:
+        if institution and entry.get("institution") != institution:
+            continue
+        slug = str(entry.get("slug") or "")
+        for label in entry.get("document-labels") or []:
+            needle = _normalize_label(label)
+            if needle and needle in text:
+                hits.add(slug)
+                break
+    return sorted(hits) if len(hits) == 1 else None
+
+
 def _configured_institutions(roots: Roots) -> list[str]:
     accounts, _ = _config_accounts(roots)
     return sorted({str(a.get("institution")) for a in accounts if a.get("institution")})
@@ -287,6 +335,12 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
                 result.notes.append(
                     f"account attributed by elimination: only {candidates[0]} is "
                     f"configured for {institution or 'this institution'}")
+            elif (_lbl := _label_match(roots, record)):
+                record["accounts"] = _lbl
+                result.filled.append("accounts")
+                result.notes.append(
+                    "account named in the document's own words; this layout prints "
+                    "no account number")
             else:
                 result.still_marked.append("accounts")
                 result.notes.append(
