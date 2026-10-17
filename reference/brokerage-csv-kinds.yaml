@@ -43,8 +43,15 @@ kinds:
   Dividend:
     kind: income-dividend
     confidence: high
+  # A reinvested dividend prints as TWO rows: `Dividend — Fund X +0.06` and
+  # `Reinvestment — Fund X +0.06`. The dividend is the event; the reinvestment is
+  # that cash converting into shares inside the same account, which changes the
+  # account's composition but not its total value. Booking both counts the same
+  # money twice — verified against the real corpus, where dropping the reinvestment
+  # rows makes the booked sum match the statement's printed total exactly (209.22 ->
+  # 104.61). The income is still recorded, by the Dividend row.
   "Reinvestment":
-    kind: income-dividend
+    kind: ignore
     reinvested: true
     confidence: high
   "Reinvestment (LT gain)":
@@ -107,11 +114,16 @@ kinds:
     confidence: medium
 
   # --- cash movement inside one account --------------------------------------
+  # Cash moving from an account's settled balance into its money-market fund is an
+  # internal reallocation, not new money — the contribution or transfer that
+  # brought it in is booked separately. Same verification as Reinvestment: the
+  # paired `Sweep in` after a `Funds Received` contribution is the second half of
+  # one event, and counting both doubles the deposit.
   "Sweep in":
-    kind: sweep-in
+    kind: ignore
     confidence: high
   "Sweep out":
-    kind: sweep-out
+    kind: ignore
     confidence: high
 
   # --- costs -----------------------------------------------------------------
