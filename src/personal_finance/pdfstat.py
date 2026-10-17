@@ -247,6 +247,19 @@ class VanguardWorkplacePlan(StatementFormat):
 
     name = "vanguard-workplace-plan"
     ANCHOR = re.compile(r"Total account value as of ([A-Z][a-z]+ \d{1,2},? \d{4})", re.I)
+    # The holdings page names the account: "Balances and holdings for Vanguard
+    # Brokerage Account—77377446". The em-dash is U+2014, not a hyphen, and the
+    # number is the FULL account number — only its last four may leave `raw/`
+    # (§5.6). Without this the extractor reported no reference at all, so every
+    # statement in a multi-account household was unattributable and triage
+    # correctly refused to guess which account it belonged to.
+    # Some statements print the full number ("Account—77377446") and some mask the
+    # middle with literal X characters ("Account—XXXX3110"). Both leave the last
+    # four visible, which is the only part kept. The mask is matched explicitly
+    # rather than by "any non-digits" so a label like "Account—Plan 401k 77377446"
+    # cannot capture the wrong run.
+    ACCOUNT_LABEL = re.compile(
+        r"[\u2014-]\s*(?:X{2,})?(\d{4,})\b", re.I)
 
     def identify(self, rows_by_page):
         for rows in rows_by_page:
@@ -431,10 +444,23 @@ class VanguardWorkplacePlan(StatementFormat):
                     f"({', '.join(str(x) for x in anchor_pages)}); the first was used "
                     "— confirm the figure against the document"
                 )
+            ref = None
+            for rows in rows_by_page:
+                for row in rows:
+                    # Only trust the reference from a line that names an account,
+                    # so a dash elsewhere on the page cannot be read as one.
+                    if "account" not in row.text.lower():
+                        continue
+                    m = self.ACCOUNT_LABEL.search(row.text)
+                    if m:
+                        ref = m.group(1)[-4:]
+                        break
+                if ref:
+                    break
             return StatementSummary(
                 account_total=total, as_of=as_of, format_name=self.name,
                 warnings=warnings, opening_total=opening, opening_as_of=opening_as_of,
-                arithmetic=arithmetic,
+                arithmetic=arithmetic, account_ref=ref,
             )
         raise StatementUnparsable("no 'Total' value found beneath the account-value anchor")
 

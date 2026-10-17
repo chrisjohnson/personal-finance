@@ -217,10 +217,16 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
     # --- institution: from the inbox subdirectory, else the only one ---------
     if _needs(record, "institution"):
         institutions = _configured_institutions(roots)
-        # The staging path is `raw/_inbox/<doc-id>.pdf`, so the hint has to come
-        # from the original filename's directory if the caller preserved one.
-        parts = Path(filename).parts
-        hint = parts[0].lower() if len(parts) > 1 else None
+        # The staging path is `raw/_inbox/<doc-id>.pdf`, so the only provenance
+        # hint is the inbox subdirectory the file was dropped in — recorded at
+        # registration as `source-directory`. Households stage downloads as
+        # inbox/<institution>/…, and losing that meant every real statement came
+        # in ambiguous against a two-institution config and needed a human for a
+        # question the directory already answered.
+        hint = str(record.get("source-directory") or "").lower() or None
+        if not hint:
+            parts = Path(filename).parts
+            hint = parts[0].lower() if len(parts) > 1 else None
         candidates = [i for i in institutions if hint and hint in i.lower()] or institutions
         if len(candidates) == 1:
             record["institution"] = candidates[0]
@@ -289,15 +295,59 @@ def fill_derivable(roots: Roots, record: dict, summaries=None) -> TriageResult:
         else:
             result.still_marked.append("accounts")
 
-    # --- owner: only when the household is unambiguous -----------------------
+    # --- institution and retrieval, revisited once the account is known -------
+    # The account entry carries `institution`, so a document whose account
+    # resolved already names its source: deriving it from there is reading
+    # configuration, not guessing. This also repairs records registered before the
+    # inbox subdirectory was preserved, which is most of a migration already under
+    # way. Doing it after account resolution is what makes it work at all.
+    if record.get("accounts"):
+        from .config import load as _load_config
+
+        try:
+            entries = {str(a.get("slug")): a
+                       for a in (_load_config(roots).accounts or [])}
+        except Exception:  # noqa: BLE001 - reported by the config stage
+            entries = {}
+        owners_of_accounts = {str(entries[s].get("institution"))
+                              for s in record["accounts"] if s in entries
+                              and entries[s].get("institution")}
+        if _needs(record, "institution") and len(owners_of_accounts) == 1:
+            record["institution"] = owners_of_accounts.pop()
+            result.filled.append("institution")
+            result.notes.append(
+                "institution taken from the resolved account's configuration")
+        if _needs(record, "retrieval"):
+            default = _retrieval_default(roots, record.get("institution"))
+            if default:
+                record["retrieval"] = default
+                result.filled.append("retrieval")
+
+    # --- owner: from the resolved account, else household-wide unambiguity ----
     if _needs(record, "owner"):
-        owners = _configured_owners(roots)
-        if len(owners) == 1:
-            record["owner"] = owners[0]
+        # A two-person household made every document ambiguous even when its
+        # account was already known — but the account's owner IS configured, on
+        # the same entry used to resolve the slug. Deriving it from there is not a
+        # guess; leaving it marked was asking a human to re-read a fact the
+        # configuration already states. Only when the account is still unresolved
+        # does household-wide unambiguity matter.
+        account_owners = sorted({
+            str(a.get("owner")) for a in _config_accounts(roots)[0]
+            if a.get("slug") in (record.get("accounts") or []) and a.get("owner")})
+        if len(account_owners) == 1:
+            record["owner"] = account_owners[0]
             result.filled.append("owner")
+            result.notes.append(
+                f"owner taken from the resolved account's configuration")
         else:
-            result.still_marked.append("owner")
-            result.notes.append(f"owner ambiguous: {owners or 'none configured'}")
+            owners = _configured_owners(roots)
+            if len(owners) == 1:
+                record["owner"] = owners[0]
+                result.filled.append("owner")
+            else:
+                result.still_marked.append("owner")
+                result.notes.append(
+                    f"owner ambiguous: {account_owners or owners or 'none configured'}")
 
     # --- retrieval: a configured default, else the source we can see ---------
     if _needs(record, "retrieval"):

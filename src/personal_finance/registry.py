@@ -76,6 +76,11 @@ class InboxFile:
     path: Path
     sha256: str
     size: int
+    #: Directory under inbox/, e.g. "vanguard" for inbox/vanguard/x.pdf. Empty when
+    #: the file sat in the inbox root. Households stage downloads by institution and
+    #: discarding that left every document ambiguous against a multi-institution
+    #: config; it is a hint for triage, never proof of what a document is.
+    source_directory: str = ""
 
     @property
     def doc_id(self) -> str:
@@ -137,11 +142,13 @@ def scan_inbox(roots: Roots) -> list[InboxFile]:
             continue
         if path.name.lower() in NOT_DOCUMENTS:
             continue
+        source_directory = "/".join(path.parent.relative_to(roots.inbox).parts)
         found.append(
             InboxFile(
                 path=path,
                 sha256=sha256_of(path),
                 size=path.stat().st_size,
+                source_directory=source_directory,
             )
         )
     return found
@@ -207,6 +214,8 @@ def build_record(roots: Roots, inbox_file: InboxFile, *, retrieved: str | None =
         "size": inbox_file.size,
         "path": f"{STAGING}/{inbox_file.doc_id}{inbox_file.suffix}",
         "original-filename": inbox_file.original_filename,
+        **({"source-directory": inbox_file.source_directory}
+           if inbox_file.source_directory else {}),
         "doc-type": _marker("doc-type"),
         "institution": _marker("institution"),
         "accounts": [],

@@ -250,6 +250,10 @@
     },
     "notes": {
       "type": "string"
+    },
+    "source-directory": {
+      "type": "string",
+      "description": "Directory the file was found under inside inbox/, relative to inbox/, when it was not sitting directly in the inbox root. Households commonly stage downloads as inbox/<institution>/file.pdf, and that directory is the strongest available signal of provenance; discarding it forced every such document to be attributed by hand. Descriptive only: it is a hint for triage, never proof of what a document is."
     }
   },
   "allOf": [
