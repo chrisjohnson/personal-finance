@@ -77,34 +77,39 @@ def compute_openings(entries, today: date | None = None) -> tuple[list[dict], li
     openings: list[dict] = []
     disagreements: list[str] = []
     for account, assertions in sorted(balances.items()):
-        first = min(assertions, key=lambda b: b.date)
-        before = [_key(p) for day, p in postings.get(account, [])
-                  if day < first.date]
-        want = _amount(first.amount)
-        gap_amount = want[0] - sum((q for q, _ in before), Decimal("0"))
-        if gap_amount == 0:
-            continue
-        # A positive gap is an opening even when other postings exist: the account
-        # held money before the corpus began *and* had activity inside it, and the
-        # difference is still exactly what the documents cannot explain. A negative
-        # gap is different in kind — the ledger already holds more than the document
-        # says, which means two tiers contradict each other and no amount belongs in
-        # an equity entry. That is the case that would have silently doubled money.
-        if gap_amount < 0:
-            disagreements.append(
-                f"{account}: first statement asserts {want[0]} {want[1]} on "
-                f"{first.date}, but {len(before)} posting(s) already book "
-                f"{want[0] - gap_amount} — the ledger holds more than the document "
-                "says, so nothing is booked and the disagreement stays visible")
-            continue
-        openings.append({
-            "account": account,
-            "date": first.date - timedelta(days=1),
-            "amount": gap_amount,
-            "currency": want[1],
-            "asserted_on": first.date,
-            "source_doc": (first.meta or {}).get("source-doc", ""),
-        })
+        ordered = sorted(assertions, key=lambda b: b.date)
+        history = sorted(postings.get(account, []), key=lambda x: x[0])
+        # Walk the assertions in date order rather than only inspecting the first.
+        # An account that legitimately opens at zero passes its earliest assertion,
+        # and the failure appears months later when it is funded — looking only at
+        # the first assertion meant such an account was never considered, and the
+        # ledger stayed red with no explanation offered.
+        booked_extra = Decimal("0")
+        for first in ordered:
+            before = sum((_key(p)[0] for day, p in history if day < first.date),
+                         Decimal("0")) + booked_extra
+            want = _amount(first.amount)
+            gap_amount = want[0] - before
+            if gap_amount == 0:
+                continue
+            if gap_amount < 0:
+                disagreements.append(
+                    f"{account}: statement asserts {want[0]} {want[1]} on "
+                    f"{first.date}, but {before} is already booked — the ledger "
+                    "holds more than the document says, so nothing is booked and "
+                    "the disagreement stays visible")
+                break
+            openings.append({
+                "account": account,
+                "date": first.date - timedelta(days=1),
+                "amount": gap_amount,
+                "currency": want[1],
+                "asserted_on": first.date,
+                "source_doc": (first.meta or {}).get("source-doc", ""),
+            })
+            booked_extra += gap_amount
+            break
+
     return openings, disagreements
 
 

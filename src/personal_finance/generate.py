@@ -694,15 +694,19 @@ def apply_openings(roots: Roots) -> tuple[int, list[str]]:
     main = roots.ledger / "main.beancount"
     if not main.exists():
         return 0, []
+    # Remove the previous run's openings before loading. Computing an opening from a
+    # ledger that already contains one compounds it every run — the second run books
+    # the gap on top of the first, and the third again. The derivation must see the
+    # ledger as if no opening existed, because that is the question being asked.
+    target = roots.ledger / "generated" / "openings" / "opening-balances.beancount"
+    if target.exists():
+        target.unlink()
     entries, _errors = openings_module.ledger_state(main)
     found, disagreements = openings_module.compute_openings(entries)
     text = openings_module.render(
         found, GENERATED_NOTE.format(title="Opening balances"))
-    target = roots.ledger / "generated" / "openings" / "opening-balances.beancount"
     if text:
         atomic_write_text(target, text)
-    elif target.exists():
-        target.unlink()
     return len(found), disagreements
 
 
