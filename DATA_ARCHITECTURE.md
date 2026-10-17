@@ -547,6 +547,19 @@ Ordinary purchases remain expenses. Items worth remembering individually carry m
 
 Each account has a coverage start date (the earliest date for which registered documents exist) recorded in its configuration entry. An opening balance is recorded at that date against `Equity:Opening-Balances`, taken from the first available statement; for investment accounts this includes the lots held at that date with their reported cost basis. Periods within an account's lifetime for which no documents are available are recorded as gaps in configuration, and any entries constructed to bridge a gap are tagged `#gap` and carry an appropriate fidelity.
 
+**Amended 2026-10-17 — the queue must be answerable.** §9.11 described recording
+coverage gaps but gave no mechanism for any other finding class, so every non-gap
+finding would be re-derived forever and the queue's real failure mode became the one
+genuinely new item arriving into a list nobody reads any more. `config/review.yaml`
+generalizes the gap record to all findings: each entry names `account`, `check`,
+`key` (a stable identity for the finding — an interval, a date pair, a record id) and
+a `reason`. An entry with a reason suppresses that finding; an entry whose reason is
+`unexplained` does not, so generating the answer sheet cannot silence the questions.
+`pf review` prints open findings grouped by check with the remedy each one needs;
+`pf review --template` appends unanswered ones without touching existing answers.
+Suppression is applied by `audit`, and the count of acknowledged findings is reported
+so that "quiet" can never be mistaken for "nothing has been looked at yet".
+
 ### 9.12 Categorization
 
 The counterparty account for ordinary income and spending is chosen by rules in `config/rules/`, matched against T1 fields (raw description, amount, account). Transactions no rule matches go to `Expenses:Uncategorized` or the corresponding uncategorized income account. Corrections to individual transactions are expressed as overrides keyed by `import-id` in `config/overrides/`. An agent may propose categories, but a proposal only takes effect once recorded as a rule or override, so that regeneration reproduces it.

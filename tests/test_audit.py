@@ -574,3 +574,69 @@ def test_model_amount_forms_are_normalized_before_comparison():
     assert audit._normalize_amount("") is None
     assert audit._normalize_amount(None) is None
     assert audit._normalize_amount("not a number") is None
+
+
+# --- answering the queue -------------------------------------------------------------
+
+
+def test_an_acknowledged_finding_stops_being_reported(roots):
+    """A finding with no way to answer it is a finding that stops being read.
+
+    The queue's real failure mode is not noise but that the one genuinely new item
+    arrives into a list nobody opens any more, so answering has to be an act with an
+    effect.
+    """
+    import yaml
+
+    rows = [stmt(as_of=f"2024-{m:02d}-28", closing="1000.00") for m in (1, 2, 4, 5)]
+    findings = audit.audit_statements(rows, today=date(2024, 6, 1))
+    hole = next(f for f in findings if f.check == "coverage-hole")
+    assert hole.key == "2024-02-28..2024-04-28", hole.key
+
+    roots.config.mkdir(parents=True, exist_ok=True)
+    path = roots.config / "review.yaml"
+    path.write_text(yaml.safe_dump({"version": 1, "reviewed": [
+        {"account": hole.account, "check": hole.check, "key": hole.key,
+         "reason": "account was frozen for a month, no statement issued"}]}),
+        encoding="utf-8")
+    acknowledged = audit.load_acknowledgements(roots)
+    assert path.exists(), "the answer file was not where the loader looks"
+    assert hole.address in acknowledged, (hole.address, acknowledged,
+                                          path.read_text())
+    # `audit_statements` reports what it finds; suppression is applied by `audit`,
+    # which owns the store. What this test pins is the matching contract: an answer
+    # has to address exactly the finding it answers, no more and no less.
+    remaining = [f for f in findings if f.address not in acknowledged]
+    assert len(remaining) == len(findings) - 1
+    assert hole not in remaining
+
+
+def test_an_unexplained_entry_is_not_an_answer(roots):
+    """`reason: unexplained` is the template's placeholder. Treating it as an answer
+    would let the act of generating the answer sheet silence the questions."""
+    import yaml
+
+    roots.config.mkdir(parents=True, exist_ok=True)
+    (roots.config / "review.yaml").write_text(yaml.safe_dump({"version": 1, "reviewed": [
+        {"account": "a", "check": "coverage-hole", "key": "x", "reason": "unexplained"}]}),
+        encoding="utf-8")
+    assert audit.load_acknowledgements(roots) == {}
+
+
+def test_review_template_is_idempotent_and_preserves_answers(roots):
+    """A cron-adjacent command that rewrote the answer sheet would erase the work
+    recorded on it."""
+    import yaml
+
+    rows = [stmt(as_of=f"2024-{m:02d}-28", closing="1000.00") for m in (1, 2, 4, 5)]
+    findings = audit.audit_statements(rows, today=date(2024, 6, 1))
+    assert audit.write_review_template(roots, findings) is not None
+    path = roots.config / "review.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["reviewed"][0]["reason"] = "my real answer"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    assert audit.write_review_template(roots, findings) is None
+    after = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert after["reviewed"][0]["reason"] == "my real answer"
+    assert len(after["reviewed"]) == len(data["reviewed"])

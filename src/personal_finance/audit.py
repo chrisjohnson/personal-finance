@@ -128,6 +128,11 @@ def write_gap_record(roots: Roots, findings: list[Finding]) -> Path | None:
     return path
 
 
+#: Statements used to establish an account's current cadence. Eight is enough to
+#: distinguish monthly from quarterly and short enough that a genuine change of
+#: rhythm is noticed within a couple of quarters.
+CADENCE_WINDOW = 8
+
 #: A gap of more than this multiple of an account's own cadence is a coverage hole.
 CADENCE_SLACK = 1.6
 
@@ -139,10 +144,20 @@ class Finding:
     check: str
     detail: str
     severity: str
+    #: Stable identity for this finding, so a human answer can refer to it across
+    #: runs. A coverage hole is identified by its interval, a jump by the pair of
+    #: dates, a document-level finding by the document. Without a key there is
+    #: nothing to acknowledge — the finding would be re-derived every run with no
+    #: way to say "I already looked at that".
+    key: str = ""
 
     def as_dict(self) -> dict:
         return {"account": self.account, "doc-id": self.doc_id, "check": self.check,
-                "detail": self.detail, "severity": self.severity}
+                "key": self.key, "detail": self.detail, "severity": self.severity}
+
+    @property
+    def address(self) -> tuple[str, str, str]:
+        return (self.account, self.check, self.key)
 
 
 @dataclass
@@ -150,6 +165,9 @@ class AuditReport:
     findings: list[Finding] = field(default_factory=list)
     documents_reviewed: int = 0
     llm_tier: str = "not configured"
+    #: How many findings a human has already answered, so "quiet" can be told
+    #: apart from "nobody has looked yet".
+    acknowledged_count: int = 0
     #: doc-ids the audit says should be quarantined.
     quarantine: list[str] = field(default_factory=list)
 
@@ -218,31 +236,34 @@ def audit_statements(statements: list[dict], today: date | None = None,
         for row in rows:
             if row["closing"] is None:
                 findings.append(Finding(account, row["doc_id"], "missing-total",
-                                        "no closing balance was extracted", QUARANTINE))
+                                        "no closing balance was extracted", QUARANTINE,
+                                        key=row["as_of"]))
                 continue
             if row["closing"] < 0:
                 findings.append(Finding(
                     account, row["doc_id"], "negative-balance",
                     f"closing balance is {row['closing']}; an account value is not "
-                    "negative, so this is a misread", QUARANTINE))
+                    "negative, so this is a misread", QUARANTINE, key=row["as_of"]))
             if _month(row["as_of"]) > today:
                 findings.append(Finding(
                     account, row["doc_id"], "future-dated",
-                    f"statement dated {row['as_of']} is in the future", QUARANTINE))
+                    f"statement dated {row['as_of']} is in the future", QUARANTINE,
+                    key=row["as_of"]))
             if row["verification"] == "absent":
                 findings.append(Finding(
                     account, row["doc_id"], "unverifiable",
                     "the document states a balance it cannot check by any means "
-                    "available to it", REVIEW))
+                    "available to it", REVIEW, key=row["as_of"]))
             if "inconclusive" in row["note"]:
                 findings.append(Finding(
                     account, row["doc_id"], "cross-check-inconclusive",
-                    row["note"], REVIEW))
+                    row["note"], REVIEW, key=row["as_of"]))
             if row["closing"] == 0:
                 findings.append(Finding(
                     account, row["doc_id"], "zero-balance",
                     "closing balance is zero; possible for a closed or emptied "
-                    "account, confirm against the document", REVIEW))
+                    "account, confirm against the document", REVIEW,
+                    key=row["as_of"]))
 
         # --- two documents, one date ---------------------------------------
         by_date: dict[str, list[dict]] = {}
@@ -263,7 +284,7 @@ def audit_statements(statements: list[dict], today: date | None = None,
                     detail += f" — held out: {', '.join(losers)}"
                 for doc_id in losers or sorted({r['doc_id'] for r in group}):
                     findings.append(Finding(account, doc_id, "contradiction",
-                                            detail, QUARANTINE))
+                                            detail, QUARANTINE, key=period_end))
 
         # --- movement between consecutive periods --------------------------
         ordered = [g[0] for _, g in sorted(by_date.items())]
@@ -278,7 +299,8 @@ def audit_statements(statements: list[dict], today: date | None = None,
                     account, cur["doc_id"], "implausible-jump",
                     f"{prev['as_of']} {prev['closing']} -> {cur['as_of']} "
                     f"{cur['closing']} is a {fraction:.0%} move; a rollover or "
-                    "transfer explains this, a misread also does", REVIEW))
+                    "transfer explains this, a misread also does", REVIEW,
+                    key=f"{prev['as_of']}..{cur['as_of']}"))
 
         # --- coverage holes -------------------------------------------------
         # Derived from the account's own cadence rather than an assumed monthly or
@@ -288,26 +310,42 @@ def audit_statements(statements: list[dict], today: date | None = None,
         if len(dates) >= 3:
             gaps = [(b - a).days for a, b in zip(dates, dates[1:]) if (b - a).days > 0]
             if gaps:
-                cadence = statistics.median(gaps)
-                threshold = cadence * CADENCE_SLACK
-                for a, b in zip(dates, dates[1:]):
-                    if (b - a).days > threshold:
-                        if (account, a.isoformat(), b.isoformat()) in known_gaps:
-                            continue
-                        findings.append(Finding(
-                            account, "", "coverage-hole",
-                            f"no statement between {a} and {b} ({(b - a).days} days) "
-                            f"against a typical interval of {cadence:.0f} days; record "
-                            "the gap in config (§9.11) or fetch the missing document",
-                            REVIEW))
+                # Cadence is judged *locally*. Vanguard issues a monthly statement
+                # only when an account had activity and a quarterly one otherwise, so
+                # an account that went dormant for two years and woke up is not
+                # missing twenty documents — it behaved exactly as the institution
+                # designs. A single median over the account's whole life reads "mostly
+                # monthly" and then flags every quarter boundary of the dormant stretch
+                # forever; on the first real run 20 of 45 findings were that noise, and
+                # a queue that is mostly noise is a queue that stops being read. Each
+                # gap is therefore compared against the gaps around it, so a stretch of
+                # quarterly statements excuses itself and a genuinely missing month in
+                # the middle of a monthly run still stands out.
+                for position, (a, b) in enumerate(zip(dates, dates[1:])):
+                    window = gaps[max(0, position - CADENCE_WINDOW):
+                                  position + CADENCE_WINDOW + 1]
+                    cadence = statistics.median(window)
+                    if (b - a).days <= cadence * CADENCE_SLACK:
+                        continue
+                    if (account, a.isoformat(), b.isoformat()) in known_gaps:
+                        continue
+                    findings.append(Finding(
+                        account, "", "coverage-hole",
+                        f"no statement between {a} and {b} ({(b - a).days} days) "
+                        f"against a local interval of {cadence:.0f} days; either the "
+                        "statement is missing or this account is genuinely dormant "
+                        "here — fetch it or record why (§9.11)",
+                        REVIEW, key=f"{a}..{b}"))
                 # Silence is not the same as absence: a source that stopped
                 # reporting is a different problem from one that never started.
-                if dates and (today - dates[-1]).days > threshold * 2:
+                trailing_cadence = statistics.median(gaps[-CADENCE_WINDOW:])
+                if dates and (today - dates[-1]).days > trailing_cadence * 2:
                     findings.append(Finding(
                         account, "", "stale-source",
                         f"most recent statement is {dates[-1]}, "
                         f"{(today - dates[-1]).days} days ago; the feed may have "
-                        "stopped rather than the account having closed", REVIEW))
+                        "stopped rather than the account having closed", REVIEW,
+                        key=str(dates[-1])))
     return findings
 
 
@@ -486,6 +524,11 @@ def audit(roots: Roots, extractions, today: date | None = None,
     report.findings = audit_statements(statements, today=today,
                                        known_gaps=recorded_gaps(roots))
     report.findings.extend(audit_transactions(_transactions(extractions)))
+    acknowledged = load_acknowledgements(roots)
+    report.acknowledged_count = len(acknowledged)
+    if acknowledged:
+        report.findings = [f for f in report.findings
+                           if f.address not in acknowledged]
     report.quarantine = sorted({f.doc_id for f in report.findings
                                 if f.severity == QUARANTINE and f.doc_id})
     if llm_config is None:
@@ -631,6 +674,75 @@ def sampled_verification(roots: Roots, client, *, sample_fraction: float = 0.05,
                 f"the model. All {len(rows)} documents parsed by this format are "
                 "suspect — review the parser, not just these files.", QUARANTINE))
     return findings
+
+
+def load_acknowledgements(roots: Roots) -> dict[tuple[str, str, str], dict]:
+    """Findings a human has already looked at and explained (§9.11).
+
+    The point is not to hide them. An unanswered finding that repeats every run is
+    indistinguishable from a new one, so the queue's real failure mode is not noise
+    but that the one genuinely new item arrives into a list nobody reads any more.
+    An acknowledgement records what was found; `pf check` counts them so the total
+    stays visible, and an entry with no reason is not treated as an answer.
+    """
+    path = roots.config / "review.yaml"
+    if not path.exists():
+        return {}
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[tuple[str, str, str], dict] = {}
+    for entry in data.get("reviewed") or []:
+        if not isinstance(entry, dict):
+            continue
+        reason = str(entry.get("reason") or "").strip()
+        if not reason or reason.lower() == "unexplained":
+            continue
+        out[(str(entry.get("account")), str(entry.get("check")),
+             str(entry.get("key") or ""))] = entry
+    return out
+
+
+def write_review_template(roots: Roots, findings: list[Finding]) -> Path | None:
+    """Emit every open finding as an entry to annotate, preserving what exists.
+
+    Written as a template rather than applied silently: the file is the human's
+    answer sheet, and the pipeline's job is to hand it over pre-filled with the
+    question, not to answer it.
+    """
+    import yaml
+
+    path = roots.config / "review.yaml"
+    existing: list[dict] = []
+    known: set[tuple[str, str, str]] = set()
+    if path.exists():
+        existing = ((yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+                    .get("reviewed") or [])
+        for e in existing:
+            if isinstance(e, dict):
+                known.add((str(e.get("account")), str(e.get("check")),
+                           str(e.get("key") or "")))
+    added = 0
+    for f in findings:
+        if f.address in known:
+            continue
+        existing.append({"account": f.account, "check": f.check, "key": f.key,
+                         "document": f.doc_id or None, "question": f.detail,
+                         "reason": "unexplained"})
+        added += 1
+    if not added:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "# Findings a human has reviewed. Replace `reason: unexplained` with what\n"
+        "# actually happened — 'no activity that month, Vanguard issues quarterly "
+        "then',\n"
+        "# 'rollover to Fidelity on 2023-04-12', 'statement never issued'. An entry\n"
+        "# with a reason is not re-reported; an unexplained one is (§9.11).\n"
+        + yaml.safe_dump({"version": 1, "reviewed": existing}, sort_keys=False,
+                         width=100),
+        encoding="utf-8")
+    return path
 
 
 def write_review_queue(roots: Roots, report: AuditReport) -> Path | None:

@@ -315,6 +315,25 @@ def build_parser() -> argparse.ArgumentParser:
             "and records the move in history. Nothing is ever overwritten or deleted."
         ),
     )
+    rev = sub.add_parser(
+        "review",
+        help="show what the audit is asking and prepare the answer sheet",
+        description=(
+            "The review queue is a list of questions, and a question with no way to "
+            "answer it is a question that stops being read. `pf review` groups open "
+            "findings and says what each one needs. `--template` writes them to "
+            "config/review.yaml with the question pre-filled and `reason: "
+            "unexplained`; replace that with what actually happened and the finding "
+            "stops being re-reported. An entry with no reason is not treated as an "
+            "answer, so acknowledging is a real act rather than a way to make "
+            "things disappear."
+        ),
+    )
+    _add_root_options(rev)
+    rev.add_argument("--template", action="store_true",
+                     help="write open findings into config/review.yaml to annotate")
+    rev.add_argument("--json", action="store_true", help="machine-readable output")
+
     sec = sub.add_parser(
         "secrets",
         help="report which secrets the pipeline expects and which are present",
@@ -476,6 +495,70 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+
+
+
+def _cmd_review(args, roots) -> int:
+    """`pf review` — the human side of the audit."""
+    import collections as _c
+
+    from . import audit as audit_module
+
+    report = audit_module.audit(roots, None)
+    findings = report.findings
+    if args.template:
+        path = audit_module.write_review_template(roots, findings)
+        if path is None:
+            print("review: nothing new to add to config/review.yaml "
+                  "(every open finding is already listed, or there are none)")
+        else:
+            print(f"review: wrote {roots.relative(path)} with {len(findings)} "
+                  "question(s), each `reason: unexplained`")
+            print("  edit the reasons, then re-run `pf review` — answered items "
+                  "stop being reported")
+        return 0
+
+    if args.json:
+        import json as _json
+        print(_json.dumps({"summary": report.summary(),
+                           "acknowledged": report.acknowledged_count,
+                           "findings": [f.as_dict() for f in findings]}, indent=2))
+        return 0
+
+    print(f"review: {report.summary()}")
+    if report.acknowledged_count:
+        print(f"  ({report.acknowledged_count} finding(s) already answered in "
+              "config/review.yaml and not shown)")
+    if not findings:
+        print("  nothing outstanding")
+        return 0
+    groups = _c.Counter(f.check for f in findings)
+    remedies = {
+        "coverage-hole": "fetch the missing statement, or record why it does not exist",
+        "implausible-jump": "confirm the event (rollover, transfer, large withdrawal)",
+        "zero-balance": "confirm the account really was empty or closed",
+        "unverifiable": "nothing to do — the document cannot check itself",
+        "cross-check-inconclusive": "compare the holdings table against the printed total",
+        "semantic-mismatch": "check which printed label is the account's own value",
+        "semantic-audit-unavailable": "fix the LLM configuration; this is not a data problem",
+        "trade-arithmetic": "the row's amount does not follow from quantity x price",
+        "contradiction": "two documents disagree about one date; one must be wrong",
+        "stale-source": "the feed stopped delivering; check the source still works",
+    }
+    print()
+    for check, count in groups.most_common():
+        items = [f for f in findings if f.check == check]
+        print(f"{check}  ({count})  — {remedies.get(check, 'review against the document')}")
+        for f in items[:3]:
+            who = f.doc_id or f.key
+            print(f"    {f.account}  {who}")
+            print(f"      {f.detail[:130]}")
+        if count > 3:
+            print(f"    ... {count - 3} more")
+        print()
+    print("to answer these:  scripts/pf review --template   then edit "
+          "config/review.yaml")
+    return 0
 
 
 def _cmd_secrets(args, roots) -> int:
@@ -757,6 +840,9 @@ def main(argv: list[str] | None = None) -> int:
         print(("dry run — " if args.dry_run else "") + "bootstrap:")
         print(report.render())
         return 1 if report.aborted else 0
+
+    if args.command == "review":
+        return _cmd_review(args, roots)
 
     if args.command == "secrets":
         return _cmd_secrets(args, roots)
