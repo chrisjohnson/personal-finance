@@ -48,7 +48,18 @@ GENERATED_NOTE = """\
 #: Kinds the trade generator knows how to book. Anything else is reported as
 #: skipped rather than guessed at — an unbooked trade is a visible gap, a wrongly
 #: booked one is a wrong cost basis years later.
+#: §9.6. One side of a movement whose other side arrives from a different
+#: importer. They never touch income or expense: an internal transfer booked as a
+#: deduction invents a taxable event, and the receiving account would still be
+#: short. Each leg posts against a clearing account, so both sides can be imported
+#: independently and the pair nets to zero once both arrive — and if only one ever
+#: does, the residue sits in the clearing account where `pf check` can see it,
+#: rather than silently misstating an account's balance forever.
+CLEARING_ACCOUNT = "Assets:Transfers:Unmatched"
+TRANSFER_KINDS = {"transfer-out", "transfer-in"}
+
 BOOKABLE_KINDS = {
+    "transfer-out", "transfer-in",
     "purchase", "sale", "income-dividend", "income-interest",
     "income-capital-gain", "contribution", "withdrawal", "distribution",
     "expense", "tax", "sweep-in", "sweep-out", "basis-reduction",
@@ -317,9 +328,19 @@ def _transaction_entry(record, doc_id, document, rules, accounts, institution, r
             "cannot resolve (§11)")
         return None
     account = accounts.name_for(slug)
-    counterparty, how, rule = categorize(
-        rules, record, account_slug=slug, institution=institution
-    )
+    kind = record.get("kind")
+    if kind in TRANSFER_KINDS:
+        # No categorization: the counterparty is known to be another household
+        # account, and guessing which one is exactly the decision a clearing
+        # account defers until the matching leg shows up.
+        counterparty, how, rule = CLEARING_ACCOUNT, "transfer", None
+        if not accounts.is_declared(CLEARING_ACCOUNT):
+            accounts.declare(CLEARING_ACCOUNT)
+            report.auto_opened.append(CLEARING_ACCOUNT)
+    else:
+        counterparty, how, rule = categorize(
+            rules, record, account_slug=slug, institution=institution
+        )
     if how == "ignored":
         report.skipped[record["record-id"]] = "ignored by override"
         return None

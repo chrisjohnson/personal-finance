@@ -183,6 +183,36 @@ kinds:
 
 # Observed but deliberately unbookable until clearing accounts exist (§9.6).
 # Listed so that an unbookable row is a known category rather than a surprise.
+  # --- transfers between household accounts (§9.6) -------------------------
+  # Each of these is one side of a movement whose other side lives in another
+  # importer's file. Booking either side as income or expense would be wrong twice
+  # over: it invents taxable events out of internal moves and leaves the receiving
+  # account short. They book against a clearing account instead, so each side can
+  # be imported independently and the pair nets to zero when both arrive.
+  "Conversion (outgoing)":
+    kind: transfer-out
+    confidence: high
+  "Conversion (incoming)":
+    kind: transfer-in
+    confidence: high
+  "Recharacterization (outgoing)":
+    kind: transfer-out
+    confidence: high
+  "Recharacterization (incoming)":
+    kind: transfer-in
+    confidence: high
+  "Share Conversion (outgoing)":
+    kind: transfer-out
+    confidence: high
+  "Share Conversion (incoming)":
+    kind: transfer-in
+    confidence: high
+  "TRANSFER FROM":
+    kind: transfer-in
+    confidence: high
+  "TRANSFER TO":
+    kind: transfer-out
+    confidence: high
 deferred:
   - "Conversion"
   - "Conversion (incoming)"
