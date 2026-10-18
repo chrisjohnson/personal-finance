@@ -430,7 +430,6 @@
           },
           "then": {
             "required": [
-              "security-id",
               "quantity",
               "as-of"
             ],
@@ -501,8 +500,25 @@
                     }
                   }
                 }
+              },
+              "security-name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Fund name exactly as the document printed it. Present when no document has paired this fund with a ticker; the position is still a real observation and is kept rather than dropped."
               }
-            }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "security-id"
+                ]
+              },
+              {
+                "required": [
+                  "security-name"
+                ]
+              }
+            ]
           }
         },
         {
