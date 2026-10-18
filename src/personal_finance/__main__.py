@@ -550,7 +550,10 @@ def _cmd_securities(args, roots) -> int:
         from .atomicio import atomic_write_text
         path = roots.config / "securities.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, securities_module.render(directory))
+        # Manual entries are read back from the file being overwritten, so a human
+        # correction survives every regeneration (§11).
+        atomic_write_text(path, securities_module.render(
+            directory, securities_module.read_manual(path)))
         print(f"  wrote {roots.relative(path)}")
     else:
         print("  add --write to save it to config/securities.yaml")

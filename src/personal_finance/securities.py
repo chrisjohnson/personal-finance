@@ -73,7 +73,24 @@ def normalize(name: object) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(name).lower()).strip()
 
 
-def _pairs_from_records(records) -> list[tuple[str, str, str]]:
+def bare_symbols(records) -> set:
+    """Symbols a document states on their own, with no name attached.
+
+    This is the only authority on what counts as a ticker here. Deriving one by
+    splitting a longer string on whitespace produced a fund called `VANGUARD` at
+    $1.00 a share, parsed out of `VANGUARD FEDERAL MONEY` — plausible-looking,
+    silently wrong, and it propagated into the directory and every price line built
+    from it. A token qualifies only if some record carries it as the entire value.
+    """
+    out: set = set()
+    for record in records or []:
+        raw = str(record.get("security-id") or "").strip()
+        if raw and " " not in raw and TICKER_RE.match(raw.upper()):
+            out.add(raw.upper())
+    return out
+
+
+def _pairs_from_records(records, known: set | None = None) -> list[tuple[str, str, str]]:
     """(name, ticker, source) for every row that prints both forms together."""
     out: list[tuple[str, str, str]] = []
     for record in records or []:
@@ -83,6 +100,8 @@ def _pairs_from_records(records) -> list[tuple[str, str, str]]:
             continue
         ticker, name = m.group(1), m.group(2).strip()
         if not TICKER_RE.match(ticker):
+            continue
+        if known is not None and ticker.upper() not in known:
             continue
         key = normalize(name)
         if key and key not in _TOTAL_WORDS:
@@ -94,9 +113,13 @@ def build(roots: Roots) -> Directory:
     """Scan every T1 extraction for rows that pair a ticker with a name."""
     from .generate import load_extractions
 
+    documents = [doc for _r, doc in load_extractions(roots)]
+    known: set = set()
+    for document in documents:
+        known |= bare_symbols(document.get("records"))
     directory = Directory()
-    for _registry_record, document in load_extractions(roots):
-        for key, ticker, source in _pairs_from_records(document.get("records")):
+    for document in documents:
+        for key, ticker, source in _pairs_from_records(document.get("records"), known):
             known = directory.by_name.get(key)
             if known and known != ticker:
                 directory.conflicts.append(f"{key}: {known} vs {ticker} ({source})")
@@ -107,7 +130,26 @@ def build(roots: Roots) -> Directory:
     return directory
 
 
-def render(directory: Directory) -> str:
+def read_manual(path: Path) -> dict[str, str]:
+    """Manual entries already in the file, so regeneration preserves them.
+
+    `pf securities` rewrites the whole file, and a human decision written there is
+    exactly what must survive that (§11). Without this, the act of refreshing the
+    directory would silently erase every correction it was meant to carry.
+    """
+    if not path.exists():
+        return {}
+    import yaml
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, str] = {}
+    for entry in data.get("manual") or []:
+        if isinstance(entry, dict) and entry.get("name") and entry.get("ticker"):
+            out[normalize(entry["name"])] = str(entry["ticker"]).strip().upper()
+    return out
+
+
+def render(directory: Directory, manual: dict[str, str] | None = None) -> str:
     """The directory as configuration, with the document that justified each entry."""
     lines = [
         "# Security directory: fund name -> ticker.",
@@ -127,6 +169,14 @@ def render(directory: Directory) -> str:
         entry = f'  - name: "{directory.provenance[key]}"'
         entry += f"\n    ticker: {directory.by_name[key]}"
         lines.append(entry)
+    if manual:
+        lines += ["#", "# Human decisions. Not derived from any document, and preserved",
+                  "# verbatim across regeneration — this is where a mapping a person knows",
+                  "# and no downloaded file states gets recorded (§11).",
+                  "manual:"]
+        for key in sorted(manual):
+            lines.append(f'  - name: "{key}"')
+            lines.append(f"    ticker: {manual[key]}")
     if directory.conflicts:
         lines.append("# CONFLICTS (not applied; resolve by hand):")
         for c in directory.conflicts:
@@ -152,6 +202,13 @@ def load(roots: Roots) -> Directory:
             continue
         directory.by_name[name] = ticker
         directory.provenance[name] = str(entry.get("name") or "")
+    # Manual entries win: they are the corrections, and a document restating the
+    # old state must not overwrite a decision made with knowledge it lacks.
+    for entry in data.get("manual") or []:
+        if isinstance(entry, dict) and entry.get("name") and entry.get("ticker"):
+            key = normalize(entry["name"])
+            directory.by_name[key] = str(entry["ticker"]).strip().upper()
+            directory.provenance[key] = f"manual: {entry['name']}"
     return directory
 
 

@@ -545,9 +545,11 @@ def _known_tickers() -> set:
         try:
             for _reg, document in load_extractions(resolve_roots()):
                 for record in document.get("records") or []:
-                    sec = record.get("security-id")
-                    if sec and record.get("quantity"):
-                        found.add(str(sec).strip().split()[0].upper())
+                    sec = str(record.get("security-id") or "").strip()
+                    # Bare symbols only — see securities.bare_symbols. Splitting a
+                    # multi-word security-id produced a fake ticker called VANGUARD.
+                    if sec and record.get("quantity") and " " not in sec:
+                        found.add(sec.upper())
         except Exception:  # noqa: BLE001 - no trades seen means no leading-ticker rule
             pass
         _tickers_cache = found
