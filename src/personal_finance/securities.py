@@ -31,10 +31,15 @@ from pathlib import Path
 
 from .bootstrap import Roots
 
-TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,7}$")
+# Beancount's currency grammar, not a guess at what tickers look like: letters,
+# digits, apostrophe, dot and star, 2 to 10 characters, starting with a letter.
+# A hyphen is NOT legal in a currency, and an earlier version of this pattern
+# allowed one — a synthetic fixture with a security named "SEC-SETTLEMENT"
+# produced a balance directive Beancount rejected outright.
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9'.*]{1,9}$")
 # A holdings export names the security as "<TICKER> <FULL NAME>". The ticker is the
 # first whitespace-delimited token and the name is everything after it.
-PAIRED_RE = re.compile(r"^([A-Z0-9][A-Z0-9.\-]{0,7})\s+(\S.{5,})$")
+PAIRED_RE = re.compile(r"^([A-Z][A-Z0-9'.*]{1,9})\s+(\S.{5,})$")
 # A statement PDF row: name, then quantity (four places), then money values.
 POSITION_RE = re.compile(
     r"^(?P<name>[A-Z][A-Z0-9 /&.'\-]{4,60}?)\s+"

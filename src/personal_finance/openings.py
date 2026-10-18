@@ -70,6 +70,14 @@ def compute_openings(entries, today: date | None = None,
     postings: dict[str, list] = defaultdict(list)
     for entry in entries:
         if isinstance(entry, bdata.Balance):
+            # Only cash assertions describe the account's total. A position
+            # assertion states one holding's quantity, and treating it as an
+            # account total made the opening logic compare a share count against a
+            # sum of dollars, report a nonsense disagreement, and then book nothing
+            # at all — which left every position asserting against an empty ledger.
+            _cur = _amount(entry.amount)[1] if entry.amount else ""
+            if _cur and _cur != "USD":
+                continue
             balances[entry.account].append(entry)
         elif isinstance(entry, bdata.Transaction):
             for posting in entry.postings:

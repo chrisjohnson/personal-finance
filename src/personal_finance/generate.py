@@ -79,6 +79,7 @@ class Report:
     documents: int = 0
     opened: int = 0
     prices: int = 0
+    position_assertions: int = 0
     prices: int = 0
     #: import-id -> why it did not become an entry.
     skipped: dict[str, str] = field(default_factory=dict)
@@ -603,6 +604,73 @@ def generate_prices(
     return out
 
 
+def generate_position_assertions(
+    roots: Roots, config: Config, accounts: AccountMap,
+    extractions: list[tuple[dict, dict]], report: Report,
+) -> dict[str, str]:
+    """Assert each position's quantity, which is what a statement actually states.
+
+    A balance assertion in Beancount compares the balance **in the asserted
+    commodity** and does not convert holdings to it: an account holding 318.828 VTSAX
+    worth $25,388 asserts `0 USD` against `balance Assets:X 25388.27 USD`. That is
+    not a bug to work around, it is the semantics — so a statement's USD total was
+    never an assertable quantity for an account that holds stock, and every market
+    move since the opening showed up as an unexplainable failure.
+
+    The assertable quantities are the per-position share counts, and the statements
+    print them. Those go here. The USD total is left to reporting rather than
+    assertion, because asserting it would require a valuation the ledger does not
+    perform.
+    """
+    best: dict[tuple[str, str, str], Decimal] = {}
+    for _registry_record, document in extractions:
+        for record in document.get("records") or []:
+            if record.get("type") != "holding":
+                continue
+            slug, day = record.get("account-slug"), record.get("as-of")
+            ticker, qty = record.get("security-id"), record.get("quantity")
+            if not all((slug, day, ticker, qty)):
+                continue
+            # A balance directive names a currency, and Beancount's grammar for one
+            # excludes hyphens — a security id that is not a legal currency cannot be
+            # asserted as one, and emitting it fails the whole ledger rather than just
+            # this line.
+            from .securities import TICKER_RE
+            if not TICKER_RE.match(str(ticker).upper()):
+                continue
+            try:
+                quantity = Decimal(str(qty))
+            except InvalidOperation:
+                continue
+            if quantity <= 0:
+                continue
+            # A consolidated statement may restate the same position; the largest
+            # figure for an account/date/commodity is the one that includes every
+            # lot, and taking a smaller one would assert an incomplete balance.
+            key = (slug, str(day)[:10], str(ticker).upper())
+            if key not in best or quantity > best[key]:
+                best[key] = quantity
+    lines_by_year: dict[str, list[str]] = defaultdict(list)
+    for (slug, day, ticker), quantity in sorted(best.items()):
+        try:
+            name = accounts.name_for(slug)
+        except Exception:  # noqa: BLE001 - unknown slug cannot be asserted
+            continue
+        # Asserted the day after, as with every other balance assertion: Beancount
+        # checks at the start of the named day.
+        from datetime import date as _date, timedelta as _td
+        when = _date.fromisoformat(day) + _td(days=1)
+        lines_by_year[when.isoformat()[:4]].append(
+            f"{when.isoformat()} balance {name}  {_q(quantity)} {ticker}")
+    report.position_assertions = sum(len(v) for v in lines_by_year.values())
+    out: dict[str, str] = {}
+    for year, rows in sorted(lines_by_year.items()):
+        out[f"balances/positions-{year}.beancount"] = (
+            GENERATED_NOTE.format(title=f"Position assertions - {year}")
+            + "\n" + "\n".join(rows) + "\n")
+    return out
+
+
 def generate_balance_assertions(
     roots: Roots, config: Config, accounts: AccountMap,
     extractions: list[tuple[dict, dict]], report: Report,
@@ -617,6 +685,19 @@ def generate_balance_assertions(
             (a.get("slug"), a) for a in config.accounts
         ) if entry.get("balance-assertions") == "waived"
     }
+    # Which account/dates have per-position assertions. A statement's USD total is
+    # not an assertable quantity for an account that holds stock — Beancount compares
+    # the balance in the asserted commodity and does not convert holdings into it, so
+    # `balance Assets:X 45979.89 USD` against 318.828 VTSAX reads as 0 USD. Where the
+    # positions are asserted, the total is left out rather than left failing: the
+    # information is preserved by the per-holding assertions, which state something
+    # the ledger can actually check.
+    position_covered: set[tuple[str, str]] = set()
+    for _rr, _doc in extractions:
+        for _rec in _doc.get("records") or []:
+            if _rec.get("type") == "holding" and _rec.get("security-id"):
+                position_covered.add((_rec.get("account-slug"),
+                                      str(_rec.get("as-of") or "")[:10]))
     lines_by_year: dict[str, list[str]] = defaultdict(list)
     for registry_record, document in extractions:
         doc_id = document["header"]["doc-id"]
@@ -789,6 +870,7 @@ def generate(roots: Roots, *, config: Config | None = None, rules: Rules | None 
     files: dict[str, str] = {}
     files.update(generate_transactions(roots, config, rules, accounts, extractions, report))
     files.update(generate_prices(roots, config, accounts, extractions, report))
+    files.update(generate_position_assertions(roots, config, accounts, extractions, report))
     files.update(generate_balance_assertions(roots, config, accounts, extractions, report))
     files.update(generate_document_references(roots, config, accounts, extractions, report))
     files.update(generate_openings(roots, config, accounts, _earliest_date(extractions, config), report))
