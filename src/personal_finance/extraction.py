@@ -531,6 +531,29 @@ def _extract_csv_statement(roots: Roots, raw: Path, registry_record: dict,
     )
 
 
+_directory_cache = None
+
+
+def _directory():
+    """The security directory, loaded once per process.
+
+    A missing or unreadable config file yields an empty directory rather than an
+    error: positions still get transcribed with the name the document printed, and
+    only the ticker resolution is lost. Failing the whole extraction over an absent
+    lookup table would throw away good observations.
+    """
+    global _directory_cache
+    if _directory_cache is None:
+        from . import securities as securities_module
+        from .paths import resolve_roots
+
+        try:
+            _directory_cache = securities_module.load(resolve_roots())
+        except Exception:  # noqa: BLE001 - an absent directory is not fatal
+            _directory_cache = securities_module.Directory()
+    return _directory_cache
+
+
 def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> ExtractionResult:
     """Turn a statement PDF into a `statement-summary` record (§8).
 
@@ -577,6 +600,23 @@ def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> Ext
             record["record-id"] = f"{doc_id}:summary:{index}"
             warnings.extend(summary.warnings)
         records.append(record)
+        # Positions the statement prints. Each is a transcribed observation — name
+        # as printed, quantity, per-share price, period-end value — and the only
+        # source of a price on a date that had no trade. Without them the ledger
+        # knows a fund's value only on days it was bought or sold, so a market move
+        # between trades shows up as a balance failure with nothing to explain it.
+        for position in getattr(summary, "positions", []) or []:
+            prow = dict(position)
+            prow["record-id"] = f"{doc_id}:holding:{len(records)}"
+            prow["source-doc"] = doc_id
+            prow["as-of"] = summary.as_of
+            if account_slug:
+                prow["account-slug"] = account_slug
+            if prow.get("security-name") and not prow.get("security-id"):
+                ticker = _directory().resolve(prow["security-name"])
+                if ticker:
+                    prow["security-id"] = ticker
+            records.append(prow)
     if slug is None and accounts and len(summaries) == 1:
         warnings.append(
             f"statement spans {len(accounts)} accounts; no account-slug recorded"

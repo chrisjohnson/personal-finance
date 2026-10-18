@@ -321,6 +321,23 @@ def build_parser() -> argparse.ArgumentParser:
             "and records the move in history. Nothing is ever overwritten or deleted."
         ),
     )
+    sec = sub.add_parser(
+        "securities",
+        help="build the fund-name to ticker directory from the documents",
+        description=(
+            "Statement PDFs name a position only in words while trades book a ticker, "
+            "and a price directive must name the same commodity the trade used. The "
+            "bulk holdings exports print both forms together, so this transcribes "
+            "those pairings into config/securities.yaml. Nothing is inferred: a name "
+            "enters the directory only because a document printed it beside a ticker, "
+            "and an unresolved name is reported rather than guessed at."
+        ),
+    )
+    _add_root_options(sec)
+    sec.add_argument("--write", action="store_true",
+                     help="write config/securities.yaml")
+    sec.add_argument("--json", action="store_true", help="machine-readable output")
+
     rev = sub.add_parser(
         "review",
         help="show what the audit is asking and prepare the answer sheet",
@@ -506,6 +523,38 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
+
+
+
+def _cmd_securities(args, roots) -> int:
+    """`pf securities` — transcribe ticker/name pairings the documents state."""
+    from . import securities as securities_module
+
+    directory = securities_module.build(roots)
+    if args.json:
+        import json as _json
+        print(_json.dumps({
+            "count": len(directory),
+            "conflicts": directory.conflicts,
+            "entries": [{"name": k, "ticker": v, "source": directory.provenance[k]}
+                        for k, v in sorted(directory.by_name.items())]}, indent=2))
+        return 0
+    print(f"securities: {len(directory)} name/ticker pairings transcribed "
+          f"from the extracted documents")
+    if directory.conflicts:
+        print(f"  {len(directory.conflicts)} CONFLICT(S) — a name appeared with two "
+              "tickers; neither was applied:")
+        for c in directory.conflicts[:10]:
+            print(f"    {c}")
+    if args.write:
+        from .atomicio import atomic_write_text
+        path = roots.config / "securities.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(path, securities_module.render(directory))
+        print(f"  wrote {roots.relative(path)}")
+    else:
+        print("  add --write to save it to config/securities.yaml")
+    return 0
 
 
 def _cmd_review(args, roots) -> int:
@@ -851,6 +900,9 @@ def main(argv: list[str] | None = None) -> int:
         print(("dry run — " if args.dry_run else "") + "bootstrap:")
         print(report.render())
         return 1 if report.aborted else 0
+
+    if args.command == "securities":
+        return _cmd_securities(args, roots)
 
     if args.command == "review":
         return _cmd_review(args, roots)

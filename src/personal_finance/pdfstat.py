@@ -102,6 +102,12 @@ class StatementSummary:
     #: document, not a failure, and recorded so a drift monitor can see the
     #: proportion of corpus that is actually self-verifying.
     arithmetic: str = "absent"
+    #: Positions the document prints, transcribed: name as printed, quantity, price,
+    #: period-end value. Carried because the statement is the only source of a
+    #: price on a date with no trade, and without those the ledger knows a fund's
+    #: value only on days it happened to be bought or sold — which is why a market
+    #: fall between two trades left the balance assertion off by thousands.
+    positions: list = field(default_factory=list)
 
     def as_record(self, doc_id: str, account_slug: str | None) -> dict:
         """A T1 `statement-summary` record (§8).
@@ -457,10 +463,16 @@ class VanguardWorkplacePlan(StatementFormat):
                         break
                 if ref:
                     break
+            # Transcribe only. Resolving a fund name to a ticker is a lookup against
+            # configuration and belongs to the extraction layer, which has the roots;
+            # the parser stays free of any decision about what a name means.
+            from .securities import positions_from_text
+            flat = "\n".join(r.text for rows in rows_by_page for r in rows)
+            positions = positions_from_text(flat)
             return StatementSummary(
                 account_total=total, as_of=as_of, format_name=self.name,
                 warnings=warnings, opening_total=opening, opening_as_of=opening_as_of,
-                arithmetic=arithmetic, account_ref=ref,
+                arithmetic=arithmetic, account_ref=ref, positions=positions,
             )
         raise StatementUnparsable("no 'Total' value found beneath the account-value anchor")
 
