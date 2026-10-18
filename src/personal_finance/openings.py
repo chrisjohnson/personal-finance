@@ -67,6 +67,7 @@ def compute_openings(entries, today: date | None = None,
       holding more than the document says — always lands here.
     """
     balances: dict[str, list] = defaultdict(list)
+    position_balances: dict[str, list] = defaultdict(list)
     postings: dict[str, list] = defaultdict(list)
     for entry in entries:
         if isinstance(entry, bdata.Balance):
@@ -77,6 +78,10 @@ def compute_openings(entries, today: date | None = None,
             # at all — which left every position asserting against an empty ledger.
             _cur = _amount(entry.amount)[1] if entry.amount else ""
             if _cur and _cur != "USD":
+                # Kept separately: a position assertion states one holding's
+                # quantity, which the opening must respect without being mistaken
+                # for the account's total.
+                position_balances[entry.account].append(entry)
                 continue
             balances[entry.account].append(entry)
         elif isinstance(entry, bdata.Transaction):
@@ -117,7 +122,29 @@ def compute_openings(entries, today: date | None = None,
             # statement describes and subsequent prices do their job. Whatever the
             # positions do not account for stays cash, which is what the sweep and
             # money-market balances actually are.
-            positions = (holdings or {}).get((account, first.date)) or []
+            # Shares already bought by transactions that predate the assertion.
+            # The statement's quantity is the whole position, opening included, so
+            # booking it alongside those trades counts the same shares twice — which
+            # is exactly how a correct opening produced "447.389 too much".
+            booked_qty: dict[str, Decimal] = defaultdict(Decimal)
+            for day, posting in history:
+                if day >= first.date or posting.units is None:
+                    continue
+                cur = getattr(posting.units, "currency", "")
+                if cur and cur != "USD":
+                    number = _amount(posting.units)[0]
+                    if number is not None:
+                        booked_qty[cur] += number
+            positions = []
+            for ticker, qty, price in (holdings or {}).get((account, first.date)) or []:
+                remainder = qty - booked_qty.get(ticker, Decimal("0"))
+                if remainder > 0:
+                    positions.append((ticker, remainder, price))
+                elif remainder < 0:
+                    disagreements.append(
+                        f"{account}: {ticker} — trades already book {abs(remainder)} "
+                        "more shares than the statement's position assertion allows, "
+                        "so no opening is booked for it")
             position_value = sum((q * pr for _t, q, pr in positions), Decimal("0"))
             cash_part = gap_amount - position_value if positions else gap_amount
             openings.append({
