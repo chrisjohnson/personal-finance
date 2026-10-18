@@ -541,15 +541,20 @@ def _known_tickers() -> set:
         from .generate import load_extractions
         from .paths import resolve_roots
 
+        from . import securities as securities_module
+        from .securities import bare_symbols
+
         found: set = set()
         try:
-            for _reg, document in load_extractions(resolve_roots()):
-                for record in document.get("records") or []:
-                    sec = str(record.get("security-id") or "").strip()
-                    # Bare symbols only — see securities.bare_symbols. Splitting a
-                    # multi-word security-id produced a fake ticker called VANGUARD.
-                    if sec and record.get("quantity") and " " not in sec:
-                        found.add(sec.upper())
+            documents = [doc for _r, doc in load_extractions(resolve_roots())]
+            for document in documents:
+                found |= bare_symbols(document.get("records"))
+            # Union the directory: a Vanguard CSV prints "VTABX VANGUARD TOTAL INTL
+            # BOND …", which is not a bare symbol but *is* a pairing a document
+            # stated, so the ticker is just as well-founded. Restricting to bare
+            # symbols alone threw away every symbol the bulk export supplied and
+            # left most statement positions unresolved.
+            found |= set(securities_module.load(resolve_roots()).by_name.values())
         except Exception:  # noqa: BLE001 - no trades seen means no leading-ticker rule
             pass
         _tickers_cache = found

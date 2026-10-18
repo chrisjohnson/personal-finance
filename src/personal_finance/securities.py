@@ -216,44 +216,63 @@ def positions_from_text(text: str, directory: Directory | None = None,
                         known: set | None = None) -> list[dict]:
     """Read holding rows out of a statement page's text.
 
-    Returns one dict per position with the name exactly as printed, the quantity,
-    the per-share price, and the period-end value — all transcribed. `security-id`
-    is attached only when the directory resolves the name; an unresolved position
-    still carries its value, because dropping it would lose an observation to make
-    the output tidier.
+    The layouts do not agree on where the columns are. A sweep row is
+    `NAME 0.1200 $1.00 $0.12 $0.12`; a fund row on the same page is
+    `VBTLX VANGUARD $10.77 $3,274.89 304.1780 $11.34 $3,340.01 $3,449.37` — cost
+    basis and beginning value come *before* the quantity, and gains come after the
+    ending value. Matching a fixed column order therefore parsed the sweep and
+    silently dropped every fund, which is what left a 45k account looking like it
+    held only cash.
+
+    What does not vary: **the share quantity is the only number on the row written
+    to four decimal places.** Money is always two. So the quantity is found by its
+    precision, the price is the token immediately after it, and the period-end value
+    is the last money token on the row — which is where every layout puts it,
+    because it is the column the header dates.
     """
     out: list[dict] = []
     for line in (text or "").splitlines():
         stripped = line.strip()
-        if not stripped or any(w in stripped.lower() for w in _TOTAL_WORDS):
+        if not stripped:
             continue
-        m = POSITION_RE.match(stripped)
-        if not m:
+        low = stripped.lower()
+        if any(w in low for w in _TOTAL_WORDS):
+            continue
+        tokens = stripped.split()
+        qty_index = None
+        for i, token in enumerate(tokens):
+            if re.fullmatch(r"[\d,]+\.\d{3,6}", token):
+                qty_index = i
+                break
+        if qty_index is None or qty_index < 1:
             continue
         try:
-            quantity = Decimal(m.group("quantity").replace(",", ""))
-            price = Decimal(m.group("price").replace(",", ""))
-            end = Decimal(m.group("end").replace(",", ""))
+            quantity = Decimal(tokens[qty_index].replace(",", ""))
+            price = Decimal(tokens[qty_index + 1].replace(",", "").lstrip("$"))
+        except (IndexError, InvalidOperation):
+            continue
+        money = [tk for tk in tokens[qty_index + 2:]
+                 if re.fullmatch(r"\$?[\d,]+\.\d{2}", tk)]
+        if not money or quantity <= 0 or price <= 0:
+            continue
+        try:
+            end = Decimal(money[-1].replace(",", "").lstrip("$"))
         except InvalidOperation:
             continue
-        if quantity <= 0 or price <= 0:
-            continue
-        name = m.group("name").strip()
-        # Some statement layouts print the ticker as the first token of the name
-        # ("VBTLX VANGUARD TOTAL BOND MARKET …"). Taking it is transcription, not
-        # inference: the document printed the pairing, which is the same evidence
-        # the bulk holdings export provides. The remainder is then matched against
-        # the directory in case a layout prints both.
-        # A leading token counts as a ticker only when the corpus already trades
-        # under that symbol. Without that check "VANGUARD FEDERAL MONEY" yielded a
-        # position in a fund called VANGUARD priced at a dollar — a plausible-looking
-        # fabrication, which is the worst kind. The trade rows are the authority on
-        # what a ticker is here, not a shape guess.
-        leading = name.split()[0] if name.split() else ""
+        # Drop money-shaped tokens from the name: on the fund layouts the cost
+        # basis and beginning value sit between the name and the quantity, so the
+        # raw prefix is "VANGUARD $10.77 $3,274.89" and only the first word is the
+        # name. The values are already captured separately.
+        name = " ".join(tk for tk in tokens[:qty_index]
+                        if not re.fullmatch(r"\$?[\d,]+\.\d{2}", tk)).strip()
+        # A leading token counts as the ticker only when the corpus already trades
+        # under that symbol; otherwise "VANGUARD FEDERAL MONEY" yields a fund called
+        # VANGUARD priced at a dollar.
+        parts = name.split()
         leading_ticker = None
-        if known and leading.upper() in known and TICKER_RE.match(leading.upper()):
-            leading_ticker = leading.upper()
-            name = name[len(leading):].strip() or name
+        if parts and known and parts[0].upper() in known and TICKER_RE.match(parts[0].upper()):
+            leading_ticker = parts[0].upper()
+            name = " ".join(parts[1:]).strip() or name
         record = {
             "type": "holding",
             "security-name": name,
@@ -265,9 +284,6 @@ def positions_from_text(text: str, directory: Directory | None = None,
         if ticker:
             record["security-id"] = ticker
         else:
-            # Kept as an observation with no ticker rather than dropped: the value is
-            # still something the document stated, and a later directory addition
-            # resolves it without re-reading the PDF.
             record["security-name"] = name
         out.append(record)
     return out
