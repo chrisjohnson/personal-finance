@@ -643,9 +643,22 @@ def _extract_pdf_statement(raw: Path, registry_record: dict, doc_id: str) -> Ext
             if account_slug:
                 prow["account-slug"] = account_slug
             if prow.get("security-name") and not prow.get("security-id"):
-                ticker = _directory().resolve(prow["security-name"])
-                if ticker:
-                    prow["security-id"] = ticker
+                name = prow["security-name"]
+                # Some layouts print the symbol as the first token of the name and
+                # truncate the rest ("VTABX VANGUARD"), so the directory cannot help
+                # — the name it would need is not on the line. Taking the leading
+                # token is transcription, not inference, but only when the corpus
+                # already trades under that symbol: without the check, "VANGUARD
+                # FEDERAL MONEY" yields a fund called VANGUARD at a dollar a share.
+                parts = name.split()
+                if parts and parts[0].upper() in _known_tickers():
+                    prow["security-id"] = parts[0].upper()
+                    name = " ".join(parts[1:]).strip() or name
+                    prow["security-name"] = name
+                else:
+                    ticker = _directory().resolve(name)
+                    if ticker:
+                        prow["security-id"] = ticker
             records.append(prow)
     if slug is None and accounts and len(summaries) == 1:
         warnings.append(
