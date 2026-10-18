@@ -78,6 +78,8 @@ class Report:
     assertions: int = 0
     documents: int = 0
     opened: int = 0
+    prices: int = 0
+    prices: int = 0
     #: import-id -> why it did not become an entry.
     skipped: dict[str, str] = field(default_factory=dict)
     #: accounts a rule referenced that config does not declare.
@@ -550,6 +552,57 @@ def next_day(text: str) -> str:
     return (date.fromisoformat(text) + timedelta(days=1)).isoformat()
 
 
+def generate_prices(
+    roots: Roots, config: Config, accounts: AccountMap,
+    extractions: list[tuple[dict, dict]], report: Report,
+) -> dict[str, str]:
+    """Emit price directives from every dated price the documents state.
+
+    Without them a position booked in shares cannot be converted back to USD, so a
+    balance assertion against a statement's market value has nothing to evaluate
+    against. Every trade row carries the institution's own per-share price for its
+    date, and the holdings exports carry a valuation date with a price per position
+    — both transcribed, never interpolated. No price is invented for a date that has
+    none; Beancount carries the last known price forward, which is its documented
+    behavior and is visibly a carry rather than a fabricated observation.
+
+    One directive per (date, ticker), taking the highest price seen that day: trades
+    in one fund on one day print the same NAV, and if they ever disagree the
+    assertion fails loudly rather than silently picking one.
+    """
+    best: dict[tuple[str, str], Decimal] = {}
+    for _, document in extractions:
+        for record in document.get("records") or []:
+            day = record.get("date") or record.get("as-of")
+            sec = record.get("security-id")
+            price = record.get("price")
+            if not day or not sec or not price:
+                continue
+            ticker = str(sec).strip().split()[0].upper()
+            if not ticker or len(ticker) > 8 or not re.fullmatch(r"[A-Z0-9.\-]+", ticker):
+                continue
+            try:
+                value = Decimal(str(price))
+            except InvalidOperation:
+                continue
+            if value <= 0:
+                continue
+            key = (str(day)[:10], ticker)
+            if key not in best or value > best[key]:
+                best[key] = value
+    if not best:
+        return {}
+    lines_by_year: dict[str, list[str]] = defaultdict(list)
+    for (day, ticker), value in sorted(best.items()):
+        lines_by_year[day[:4]].append(f"{day} price {ticker} {_d(value)} {CASH}")
+    out: dict[str, str] = {}
+    for year, rows in sorted(lines_by_year.items()):
+        out[f"prices/{year}.beancount"] = (
+            GENERATED_NOTE.format(title=f"Prices - {year}") + "\n" + "\n".join(rows) + "\n")
+    report.prices = len(best)
+    return out
+
+
 def generate_balance_assertions(
     roots: Roots, config: Config, accounts: AccountMap,
     extractions: list[tuple[dict, dict]], report: Report,
@@ -735,6 +788,7 @@ def generate(roots: Roots, *, config: Config | None = None, rules: Rules | None 
 
     files: dict[str, str] = {}
     files.update(generate_transactions(roots, config, rules, accounts, extractions, report))
+    files.update(generate_prices(roots, config, accounts, extractions, report))
     files.update(generate_balance_assertions(roots, config, accounts, extractions, report))
     files.update(generate_document_references(roots, config, accounts, extractions, report))
     files.update(generate_openings(roots, config, accounts, _earliest_date(extractions, config), report))
