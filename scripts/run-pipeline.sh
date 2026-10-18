@@ -156,6 +156,14 @@ if [ "$SKIP_REGISTER" = "0" ]; then
   run_stage "triage" "$PF" triage
 fi
 run_stage "extract" "$PF" extract --all
+# The security directory is built from what extraction just produced, then
+# extraction runs again so statement holdings can be resolved to tickers. This is
+# a fixed point, not a workaround: the bulk holdings export (a CSV) is the only
+# document that pairs a fund name with its ticker, and it has to be read before the
+# PDFs that name positions in words alone can be resolved. The second pass is a no-op
+# once the directory is current, so a steady-state run costs nothing extra.
+run_stage "securities" "$PF" securities --write
+run_stage "extract" "$PF" extract --all
 # audit runs before generate on purpose: quarantining after generation would leave
 # the ledger holding a figure the audit had already condemned.
 run_stage "audit" "$PF" audit
