@@ -104,7 +104,12 @@ def compute_openings(entries, today: date | None = None,
                          Decimal("0")) + booked_extra
             want = _amount(first.amount)
             gap_amount = want[0] - before
-            if gap_amount == 0:
+            # A zero cash gap does not mean the account needs no opening. An account
+            # whose money all arrived as trades still holds positions the ledger has
+            # no record of, and skipping it left the position assertions comparing
+            # against an empty holding — the brokerage's 104.61 VMFXX asserting
+            # against zero while every dollar it received was already accounted for.
+            if gap_amount == 0 and not (holdings or {}).get((account, first.date)):
                 continue
             if gap_amount < 0:
                 disagreements.append(
