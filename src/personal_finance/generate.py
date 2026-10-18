@@ -269,9 +269,22 @@ def generate_transactions(
         for record in document.get("records") or []:
             kind = record.get("type")
             if kind == "transaction-row":
-                lines = _transaction_entry(
-                    record, doc_id, document, rules, accounts, institution, report
-                )
+                # A row naming a security and a quantity is a trade, and a trade
+                # booked as flat cash cannot reconcile with a statement that reports
+                # market value: the ledger accumulates what was paid while the
+                # document reports what the position is worth, and they diverge by
+                # every gain and loss since. Route those to the position booker,
+                # which records shares at cost and leaves the booking method to
+                # compute gains (§9.8). Everything else — dividends, contributions,
+                # fees, sweeps — is genuinely cash and stays on the cash path.
+                if _is_trade(record):
+                    lines = _trade_entry(
+                        record, doc_id, document, accounts, report, tickers, rules
+                    )
+                else:
+                    lines = _transaction_entry(
+                        record, doc_id, document, rules, accounts, institution, report
+                    )
                 if lines:
                     slug = record["account-slug"]
                     buckets[f"{slug}-{record['date'][:4]}.beancount"].extend(lines)
@@ -369,6 +382,17 @@ def _transaction_entry(record, doc_id, document, rules, accounts, institution, r
     return lines
 
 
+def _is_trade(record: dict) -> bool:
+    """True when a transaction row describes a position change, not a cash movement.
+
+    Requires a security, a quantity, and a buy/sell kind — all three, because a
+    dividend on a fund names a security and a quantity but moves only cash, and
+    booking it as a trade would create a phantom lot.
+    """
+    return bool(record.get("security-id")) and bool(record.get("quantity")) \
+        and record.get("kind") in {"purchase", "sale"}
+
+
 def _trade_entry(record, doc_id, document, accounts, report, tickers, rules=None):
     """Book one investment transaction.
 
@@ -423,7 +447,12 @@ def _trade_entry(record, doc_id, document, accounts, report, tickers, rules=None
     amount = Decimal(str(record.get("amount-accounting") or "0"))
     quantity = Decimal(str(record.get("quantity"))) if record.get("quantity") else None
     price = Decimal(str(record.get("price"))) if record.get("price") else None
-    ticker = tickers.get(str(record.get("security-id"))) if record.get("security-id") else None
+    # Fall back to the institution's own symbol when no security record has been
+    # seen yet. Without this, a corpus of transactions but no securities directory
+    # silently drops every trade as "purchase without a quantity or ticker" —
+    # turning a wrong balance into a missing one, which is worse.
+    sec = str(record.get("security-id") or "")
+    ticker = tickers.get(sec) or (sec.upper() if sec else None)
 
     lines = [f"{record['date']} * \"{_payee(document, record)}\""]
     lines.extend(_meta([
