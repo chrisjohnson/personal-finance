@@ -155,7 +155,8 @@ def load(roots: Roots) -> Directory:
     return directory
 
 
-def positions_from_text(text: str, directory: Directory | None = None) -> list[dict]:
+def positions_from_text(text: str, directory: Directory | None = None,
+                        known: set | None = None) -> list[dict]:
     """Read holding rows out of a statement page's text.
 
     Returns one dict per position with the name exactly as printed, the quantity,
@@ -186,9 +187,14 @@ def positions_from_text(text: str, directory: Directory | None = None) -> list[d
         # inference: the document printed the pairing, which is the same evidence
         # the bulk holdings export provides. The remainder is then matched against
         # the directory in case a layout prints both.
+        # A leading token counts as a ticker only when the corpus already trades
+        # under that symbol. Without that check "VANGUARD FEDERAL MONEY" yielded a
+        # position in a fund called VANGUARD priced at a dollar — a plausible-looking
+        # fabrication, which is the worst kind. The trade rows are the authority on
+        # what a ticker is here, not a shape guess.
         leading = name.split()[0] if name.split() else ""
         leading_ticker = None
-        if TICKER_RE.match(leading) and len(leading) >= 4 and leading.upper() != leading.lower():
+        if known and leading.upper() in known and TICKER_RE.match(leading.upper()):
             leading_ticker = leading.upper()
             name = name[len(leading):].strip() or name
         record = {

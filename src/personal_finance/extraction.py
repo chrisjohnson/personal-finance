@@ -531,6 +531,29 @@ def _extract_csv_statement(roots: Roots, raw: Path, registry_record: dict,
     )
 
 
+_tickers_cache = None
+
+
+def _known_tickers() -> set:
+    """Symbols the corpus actually trades — the authority on what a ticker is."""
+    global _tickers_cache
+    if _tickers_cache is None:
+        from .generate import load_extractions
+        from .paths import resolve_roots
+
+        found: set = set()
+        try:
+            for _reg, document in load_extractions(resolve_roots()):
+                for record in document.get("records") or []:
+                    sec = record.get("security-id")
+                    if sec and record.get("quantity"):
+                        found.add(str(sec).strip().split()[0].upper())
+        except Exception:  # noqa: BLE001 - no trades seen means no leading-ticker rule
+            pass
+        _tickers_cache = found
+    return _tickers_cache
+
+
 _directory_cache = None
 
 

@@ -817,7 +817,43 @@ def apply_openings(roots: Roots) -> tuple[int, list[str]]:
     if target.exists():
         target.unlink()
     entries, _errors = openings_module.ledger_state(main)
-    found, disagreements = openings_module.compute_openings(entries)
+    # Positions each statement printed, keyed by the account and date a balance
+    # assertion will reference. Openings are booked from these so the account starts
+    # life holding shares rather than a fixed sum of cash (§9.11).
+    holdings: dict[tuple[str, object], list] = {}
+    try:
+        from decimal import Decimal
+        config = load_config(roots)
+        accounts = AccountMap(config)
+        for _reg, document in load_extractions(roots):
+            for record in document.get("records") or []:
+                if record.get("type") != "holding":
+                    continue
+                slug = record.get("account-slug")
+                ticker = record.get("security-id")
+                day = record.get("as-of")
+                if not (slug and ticker and day):
+                    continue
+                try:
+                    qty = Decimal(str(record.get("quantity")))
+                    price = Decimal(str(record.get("price")))
+                except Exception:  # noqa: BLE001 - an unusable row is not an opening
+                    continue
+                if qty <= 0 or price <= 0:
+                    continue
+                import datetime as _dt
+                asof = _dt.date.fromisoformat(str(day)[:10])
+                name = accounts.name_for(slug)
+                row = (ticker.upper(), qty, price)
+                # A balance assertion is written for the day *after* the period it
+                # reports, so the holdings printed on a statement have to be findable
+                # under both dates. Keying only on the printed date meant the lookup
+                # never hit and every opening silently stayed a flat cash sum.
+                holdings.setdefault((name, asof), []).append(row)
+                holdings.setdefault((name, asof + _dt.timedelta(days=1)), []).append(row)
+    except Exception:  # noqa: BLE001 - fall back to a cash opening, still correct in sum
+        holdings = {}
+    found, disagreements = openings_module.compute_openings(entries, holdings=holdings)
     text = openings_module.render(
         found, GENERATED_NOTE.format(title="Opening balances"))
     if text:

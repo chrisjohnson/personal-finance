@@ -53,7 +53,8 @@ def ledger_state(main_file):
     return entries, errors
 
 
-def compute_openings(entries, today: date | None = None) -> tuple[list[dict], list[str]]:
+def compute_openings(entries, today: date | None = None,
+                   holdings=None) -> tuple[list[dict], list[str]]:
     """Decide which accounts need an opening balance, and which must not get one.
 
     Two cases are deliberately separated:
@@ -99,13 +100,26 @@ def compute_openings(entries, today: date | None = None) -> tuple[list[dict], li
                     "holds more than the document says, so nothing is booked and "
                     "the disagreement stays visible")
                 break
+            # Book the opening in the shares the statement itself lists, not as a
+            # flat cash sum. A cash opening pins the account's value forever: every
+            # later market move then shows up as a balance failure with nothing to
+            # explain it, because there is no position for a price to act on. The
+            # holdings on the asserting document give quantity and per-share price
+            # exactly as printed, so the opening carries the same composition the
+            # statement describes and subsequent prices do their job. Whatever the
+            # positions do not account for stays cash, which is what the sweep and
+            # money-market balances actually are.
+            positions = (holdings or {}).get((account, first.date)) or []
+            position_value = sum((q * pr for _t, q, pr in positions), Decimal("0"))
+            cash_part = gap_amount - position_value if positions else gap_amount
             openings.append({
                 "account": account,
                 "date": first.date - timedelta(days=1),
-                "amount": gap_amount,
+                "amount": cash_part if positions else gap_amount,
                 "currency": want[1],
                 "asserted_on": first.date,
                 "source_doc": (first.meta or {}).get("source-doc", ""),
+                "positions": positions,
             })
             booked_extra += gap_amount
             break
@@ -128,7 +142,10 @@ def render(openings, header: str) -> str:
         lines.append(f'  note: "earliest statement asserts {o["amount"]} '
                      f'{o["currency"]} on {o["asserted_on"]}; no postings precede '
                      'it (§9.11)"')
-        lines.append(f'  {o["account"]}  {o["amount"]} {o["currency"]}')
+        for ticker, qty, price in o.get("positions") or []:
+            lines.append(f'  {o["account"]}  {qty} {ticker} {{{price} {o["currency"]}}}')
+        if o["amount"] != 0 or not o.get("positions"):
+            lines.append(f'  {o["account"]}  {o["amount"]} {o["currency"]}')
         lines.append(f"  {OPENING_ACCOUNT}")
         lines.append("")
     return "\n".join(lines) + "\n"
