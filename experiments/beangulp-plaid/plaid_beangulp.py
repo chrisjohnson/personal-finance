@@ -152,8 +152,9 @@ def plaid_post(env: str, path: str, fields: dict[str, object]) -> dict:
             detail = json.loads(e.read().decode())
         except Exception:
             detail = {}
-        raise PlaidError(detail.get("error_code", f"http-{e.code}"),
-                         detail.get("message", str(e))) from None
+        # Plaid's error field is `error_message` (not `message`).
+        msg = detail.get("error_message") or detail.get("message") or str(e)
+        raise PlaidError(detail.get("error_code", f"http-{e.code}"), msg) from None
     except error.URLError as e:
         raise PlaidError("network", f"cannot reach {BASE_URLS[env]}: {e.reason}") from None
     if not isinstance(payload, dict):
