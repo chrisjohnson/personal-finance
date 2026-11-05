@@ -1,0 +1,6 @@
+# Credentials, live state, and output never enter the public repository.
+.env
+state/
+out/
+accounts.json
+.venv/
