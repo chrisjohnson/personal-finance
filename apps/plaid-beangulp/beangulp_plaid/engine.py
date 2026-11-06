@@ -52,8 +52,11 @@ def refresh_accounts(env: str) -> tuple[dict[str, dict], list[dict]]:
     for item_id, item in state.items(st).items():
         accounts, api_item_id, institution = plaid.fetch_accounts(
             env, item["access_token"])
-        item["accounts"] = {a["account_id"]: plaid.account_brief(a)
-                            for a in accounts}
+        item["accounts"] = {}
+        for a in accounts:
+            brief = plaid.account_brief(a)
+            brief["institution"] = institution
+            item["accounts"][a["account_id"]] = brief
         item["institution"] = institution or item.get("institution")
         if api_item_id and api_item_id != item_id and api_item_id not in st["items"]:
             # the API knows a better id than we stored (e.g. "unknown-item")

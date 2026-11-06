@@ -291,9 +291,12 @@ class Handler(BaseHTTPRequestHandler):
                 mappings = config.load_account_map()
                 changed = 0
                 for acct_id, brief in briefs.items():
-                    if acct_id not in mappings:
-                        subtype = (brief.get("subtype") or "account").replace(" ", "-")
-                        mappings[acct_id] = f"Assets:TODO:{subtype}"
+                    # Stale first-generation drafts (Assets:TODO:*) are
+                    # unreviewed placeholders — safe to re-draft.
+                    stale = str(mappings.get(acct_id) or "").startswith("Assets:TODO:")
+                    if acct_id not in mappings or stale:
+                        mappings[acct_id] = config.draft_account_path(
+                            brief.get("name"), brief.get("institution"))
                         changed += 1
                 config.save_account_map(mappings)
                 self._json({"drafted": changed})

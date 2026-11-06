@@ -52,8 +52,9 @@ Written in plain terms because accounting is not a prerequisite:
    python3 -m beangulp_plaid --env sandbox accounts --init-map
    ```
 
-   Drafts `Assets:TODO:…` paths into `config/accounts.json` (gitignored) —
-   edit them to taste, e.g. `Assets:Bank:Checking`, `Liabilities:CreditCard`.
+   Drafts `Assets:Bank:<bank>:<account>` paths into `config/accounts.json`
+   (gitignored) — lowercased and hyphenated from each account's own name
+   (e.g. `Assets:Bank:usaa:shared-spending`); edit them to taste.
 
 4. Generate a ledger and check it:
 

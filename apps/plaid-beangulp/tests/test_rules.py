@@ -48,6 +48,31 @@ class TestAccountPathValidation(unittest.TestCase):
             self.assertFalse(config.valid_account_path(p), p)
 
 
+class TestDraftAccountPath(unittest.TestCase):
+    def test_institution_prefix_dropped(self):
+        self.assertEqual(
+            config.draft_account_path("Example Bank - Shared Spending Old", "Example Bank"),
+            "Assets:Bank:example-bank:shared-spending-old")
+
+    def test_name_without_institution_prefix(self):
+        self.assertEqual(config.draft_account_path("Shared Savings", "Example Bank"),
+                         "Assets:Bank:example-bank:shared-savings")
+
+    def test_no_institution(self):
+        self.assertEqual(config.draft_account_path("My Account", None),
+                         "Assets:Bank:bank:my-account")
+
+    def test_empty_name_falls_back(self):
+        self.assertEqual(config.draft_account_path("", "Example Bank"),
+                         "Assets:Bank:example-bank:account")
+
+    def test_always_valid_path(self):
+        for name, inst in (("Tricky  Name!!", "Weird & Odd Bank"),
+                           ("---", "Example Bank"), ("x", None), ("", "")):
+            p = config.draft_account_path(name, inst)
+            self.assertTrue(config.valid_account_path(p), p)
+
+
 class TestMatchPayee(unittest.TestCase):
     RULES = [
         {"name": "grocery", "match": r"grocery", "account": "Expenses:Grocery"},

@@ -126,6 +126,30 @@ def valid_account_path(path: str) -> bool:
     return bool(ACCOUNT_PATH_RE.match(path))
 
 
+def _slugify(text: str) -> str:
+    """Lowercase + hyphenate: 'Shared Spending Old' -> 'shared-spending-old'."""
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+
+
+def draft_account_path(name: str, institution: str | None) -> str:
+    """Mechanical draft path from the account's own name — no renaming.
+
+    The institution becomes its own segment; a leading '<institution> -'
+    prefix on the name is dropped as redundant (the name is otherwise used
+    verbatim, only lowercased and hyphenated):
+
+        ('USAA - Shared Spending Old', 'USAA') -> 'Assets:Bank:usaa:shared-spending-old'
+
+    Drafts are starting points to edit to taste — they never claim to be
+    the household's chart of accounts.
+    """
+    inst = _slugify(institution) or "bank"
+    label = (name or "").strip()
+    if institution and label.lower().startswith(institution.strip().lower()):
+        label = label[len(institution.strip()):].lstrip(" -–—")
+    return f"Assets:Bank:{inst}:{_slugify(label) or 'account'}"
+
+
 def load_account_map() -> dict[str, str]:
     """plaid account id -> beancount path."""
     return dict(_load_json(ACCOUNTS_MAP_FILE).get("accounts") or {})

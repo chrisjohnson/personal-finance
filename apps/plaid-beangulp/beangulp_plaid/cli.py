@@ -65,9 +65,10 @@ def cmd_accounts(args) -> None:
     if args.init_map:
         mappings = config.load_account_map()
         for acct_id, brief in briefs.items():
-            if acct_id not in mappings:
-                subtype = (brief.get("subtype") or "account").replace(" ", "-")
-                mappings[acct_id] = f"Assets:TODO:{subtype}"
+            stale = str(mappings.get(acct_id) or "").startswith("Assets:TODO:")
+            if acct_id not in mappings or stale:
+                mappings[acct_id] = config.draft_account_path(
+                    brief.get("name"), brief.get("institution"))
         config.save_account_map(mappings)
         print(f"\nwrote draft {config.ACCOUNTS_MAP_FILE} (gitignored) — edit the paths to taste.")
     _show_accounts(args.env)
