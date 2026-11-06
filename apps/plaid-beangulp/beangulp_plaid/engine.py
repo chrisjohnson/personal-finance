@@ -83,6 +83,29 @@ def _item_ids(st: dict) -> str:
     return ",".join(sorted(state.items(st)))
 
 
+RECENT_CAP = 200
+
+
+def _recent_rows(transactions: list[dict]) -> list[dict]:
+    """The newest rows, compacted for the UI's rule-preview panel.
+
+    Cached in state (0600, gitignored — same tier as out/*.bean) so the
+    preview works offline and without extra API calls.
+    """
+    rows = sorted(transactions, key=lambda t: t.get("date") or "",
+                  reverse=True)
+    return [{
+        "id": str(t.get("transaction_id")),
+        "date": t.get("date"),
+        "name": t.get("name"),
+        "official_name": t.get("official_name"),
+        "payee": t.get("payee"),
+        "amount": str(t.get("amount")),
+        "account_id": t.get("account_id"),
+        "pending": bool(t.get("pending")),
+    } for t in rows[:RECENT_CAP]]
+
+
 def fetch(env: str, out_dir: Path | None = None) -> dict:
     """One cursor-sync run across all connected items. Returns a summary."""
     st = state.require_state(env)
@@ -187,6 +210,7 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
         st["items"][item_id]["cursor"] = cursors.get(item_id, "")
         st["items"][item_id]["seen"] = sorted(seen[item_id])
     st["last_sync"] = last
+    st["recent"] = _recent_rows(transactions)
     state.save_state(env, st)
     return summary
 
@@ -227,6 +251,7 @@ def history(env: str, start: str, end: str, account: str | None = None,
         "at": _now(), "mode": "range", "file": path.name,
         "summary": report.summary(), "unruled": report.unrulled,
     }
+    st["recent"] = _recent_rows(transactions)
     state.save_state(env, st)
     return {
         "env": env,

@@ -39,13 +39,14 @@ def state_path(env: str) -> Path:
 
 
 def _empty(env: str) -> dict:
-    return {"env": env, "items": {}, "last_sync": None}
+    return {"env": env, "items": {}, "last_sync": None, "recent": []}
 
 
 def _migrate(st: dict) -> dict:
     """v1 (single item at top level) -> v2 (items dict). In place, idempotent."""
     if "items" in st:
         st.setdefault("last_sync", None)
+        st.setdefault("recent", [])
         return st
     token = st.get("access_token")
     if not token:
@@ -67,6 +68,7 @@ def _migrate(st: dict) -> dict:
                 "institution"):
         st.pop(key, None)
     st.setdefault("last_sync", None)
+    st.setdefault("recent", [])
     return st
 
 

@@ -213,6 +213,14 @@ class Handler(BaseHTTPRequestHandler):
                     "rules": config.load_rules(),
                     "last_sync": state.load_state(env).get("last_sync"),
                 })
+            elif path == "/recent":
+                st = state.load_state(env)
+                rows = st.get("recent") or []
+                self._json({
+                    "rows": rows,
+                    "count": len(rows),
+                    "has_sync": bool(st.get("last_sync")),
+                })
             elif path == "/files":
                 env_dir = config.OUT_DIR
                 files = [
