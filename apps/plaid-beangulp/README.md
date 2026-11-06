@@ -75,9 +75,11 @@ this page — a banner at the top always says which step you're on:
 - **1 · Connect** — starts a Plaid **Hosted Link** session: you get a
   `secure.plaid.com/hl/…` URL, open it, log in to your bank. This page
   auto-detects the finish and stores the access token. A manual
-  public-token paste is kept as a fallback. **Disconnect** clears the
-  stored token, cursor, and account cache for the environment (generated
-  files are kept). Linking a new bank replaces the current connection.
+  public-token paste is kept as a fallback. **Several institutions can be
+  added in one session** (Plaid offers "add another account" after the
+  first login); each becomes its own connection, listed under *Your
+  connections* with a per-bank **Disconnect** (clears that bank's token,
+  cursor, and account cache; generated files are kept).
 - **2 · Accounts** — the item's accounts with their current balances and
   the beancount path for each (edit and save per row, or draft all at once).
 - **3 · Rules** — payee → account recipes, managed in the browser. After a
@@ -85,10 +87,12 @@ this page — a banner at the top always says which step you're on:
   ＋ to draft a rule for one. A tester shows which rule a sample
   description would match before you commit it. Rules live in
   `config/rules.json` (gitignored); first match wins.
-- **4 · Sync** — *Fetch new rows* runs the cursor sync (first run after
-  linking downloads the full history; later runs pick up only new rows).
-  *Re-fetch a date range* re-downloads a range and writes a fresh file with
-  the **current** rules — that's how you apply new rules to older rows. The
+- **4 · Sync** — *Fetch new rows* runs the cursor sync across **all
+  connected banks** and writes one merged file (first run after linking
+  downloads each bank's full history; later runs pick up only new or
+  corrected rows — a run with nothing new writes no file). *Re-fetch a
+  date range* re-downloads a range and writes a fresh file with the
+  **current** rules — that's how you apply new rules to older rows. The
   cron line for this machine is printed on the tab.
 - **Ledger** — lists every generated `.bean` for the environment; click one
   to read it.
@@ -159,7 +163,7 @@ in any committed file**. The gitignored parts of this app:
 | `.env` | Plaid credentials |
 | `config/accounts.json` | maps your real account ids to your chart of accounts |
 | `config/rules.json` | payee rules embed payee names |
-| `state/*.json` | access tokens (0600) |
+| `state/*.json` | access tokens per bank (0600) + sync cursors + seen-row ids |
 | `out/*.bean` | your actual transactions |
 
 `config.example.json` shows both config shapes with invented ids only.

@@ -31,34 +31,37 @@ def cmd_sandbox_item(args) -> None:
         products=["transactions"],
     )
     st = state.load_state(args.env)
-    if st.get("access_token") and not args.reset:
-        print(f"note: replacing existing sandbox token for item {st.get('item_id')}")
-    engine.connect(args.env, payload)
-    print(f"connected. item_id={payload.get('item_id')} "
+    if state.items(st) and not args.reset:
+        print(f"note: adding to {len(state.items(st))} existing item(s) "
+              f"(use `--reset` after disconnecting to replace)")
+    item_id = engine.connect(args.env, payload)
+    print(f"connected. item_id={item_id} "
           f"(token saved to {state.state_path(args.env)}, 0600)")
-    briefs, _ = engine.refresh_accounts(args.env)
-    _show_accounts(args.env, briefs)
+    _show_accounts(args.env)
     print("\nnext:  python3 -m beangulp_plaid accounts")
     print("       python3 -m beangulp_plaid transactions")
 
 
-def _show_accounts(env: str, briefs: dict[str, dict]) -> None:
+def _show_accounts(env: str) -> None:
+    engine.refresh_accounts(env)
     st = state.load_state(env)
     mappings = config.load_account_map()
-    print(f"{env} item {st.get('item_id') or '?'} — {len(briefs)} account(s):")
-    for acct_id, brief in sorted(briefs.items()):
-        path = mappings.get(acct_id)
-        mapping = path or f"(unmapped → {brief.get('type')}-{brief.get('mask')})"
-        bal = brief.get("balance")
-        print(f"  {acct_id}")
-        print(f"    {brief.get('name')}  **{brief.get('mask')}  "
-              f"{brief.get('type')}/{brief.get('subtype')}  {bal} {brief.get('currency') or ''}".rstrip())
-        print(f"    beancount: {mapping}")
+    for item_id, item in sorted(state.items(st).items()):
+        briefs = item.get("accounts") or {}
+        inst = item.get("institution") or "?"
+        print(f"{env} item {item_id} — {inst} — {len(briefs)} account(s):")
+        for acct_id, brief in sorted(briefs.items()):
+            path = mappings.get(acct_id)
+            mapping = path or f"(unmapped → {brief.get('type')}-{brief.get('mask')})"
+            bal = brief.get("balance")
+            print(f"  {acct_id}")
+            print(f"    {brief.get('name')}  **{brief.get('mask')}  "
+                  f"{brief.get('type')}/{brief.get('subtype')}  {bal} {brief.get('currency') or ''}".rstrip())
+            print(f"    beancount: {mapping}")
 
 
 def cmd_accounts(args) -> None:
-    briefs, _ = engine.refresh_accounts(args.env)
-    _show_accounts(args.env, briefs)
+    briefs, _info = engine.refresh_accounts(args.env)
     if args.init_map:
         mappings = config.load_account_map()
         for acct_id, brief in briefs.items():
@@ -67,9 +70,13 @@ def cmd_accounts(args) -> None:
                 mappings[acct_id] = f"Assets:TODO:{subtype}"
         config.save_account_map(mappings)
         print(f"\nwrote draft {config.ACCOUNTS_MAP_FILE} (gitignored) — edit the paths to taste.")
+    _show_accounts(args.env)
 
 
 def cmd_map(args) -> None:
+    if not config.valid_account_path(args.path):
+        raise SystemExit(f"not a valid beancount path: {args.path!r} "
+                         "(colon-separated segments, no spaces)")
     mappings = config.load_account_map()
     mappings[args.account_id] = args.path
     config.save_account_map(mappings)
@@ -95,8 +102,12 @@ def cmd_fetch(args) -> None:
 
 def cmd_status(args) -> None:
     st = engine.status(args.env)
-    print(f"{args.env}: linked={st['linked']} item={st['item_id']} "
-          f"cursor={st['cursor']} token={'yes' if st['has_token'] else 'no'}")
+    print(f"{args.env}: {len(st['items'])} item(s), "
+          f"token={'yes' if st['has_token'] else 'no'}")
+    for it in st["items"]:
+        print(f"  item {it['item_id']}  {it['institution'] or '?'}  "
+              f"linked {it['linked']}  {it['accounts']} account(s)  "
+              f"cursor={'set' if it['has_cursor'] else '—'}")
     for a in st["accounts"]:
         print(f"  {a['id']}  {a.get('name')}  **{a.get('mask')}  "
               f"{'mapped: ' + a['path'] if a['mapped'] else 'UNMAPPED'}")
@@ -108,13 +119,15 @@ def cmd_link(args) -> None:
     products = [p.strip() for p in args.products.split(",") if p.strip()]
     if args.public_token:
         payload = plaid.exchange_public_token(args.env, args.public_token)
-        st = engine.connect(args.env, payload)
-        print(f"connected. item_id={st.get('item_id')}")
+        item_id = engine.connect(args.env, payload)
+        print(f"connected. item_id={item_id}")
         return
 
     info = plaid.create_link_token(args.env, products,
                                    client_name=args.client_name)
-    print("\nOpen this URL in a browser and log in (valid ~30 minutes):\n")
+    print("\nOpen this URL in a browser and log in (valid ~30 minutes).\n"
+          "You can add several institutions in one session — each becomes "
+          "its own connection.\n")
     print(f"  {info['link_url']}\n")
     if info.get("expiration"):
         print(f"token expires: {info['expiration']}")
@@ -123,11 +136,13 @@ def cmd_link(args) -> None:
     deadline = time.time() + 1800  # 30 minutes, matching the token lifetime
     while time.time() < deadline:
         time.sleep(3)
-        status, token, err = plaid.poll_link_token(args.env, info["link_token"])
-        if status == "ready" and token:
-            payload = plaid.exchange_public_token(args.env, token)
-            st = engine.connect(args.env, payload)
-            print(f"connected. item_id={st.get('item_id')}")
+        status, tokens, err = plaid.poll_link_token(args.env, info["link_token"])
+        if status == "ready" and tokens:
+            item_ids = []
+            for pt in tokens:
+                payload = plaid.exchange_public_token(args.env, pt)
+                item_ids.append(engine.connect(args.env, payload))
+            print(f"connected. item(s)={item_ids}")
             return
         if status == "expired":
             raise SystemExit("link session expired — run `link` again.")

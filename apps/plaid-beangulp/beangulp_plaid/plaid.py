@@ -56,14 +56,25 @@ def plaid_post(env: str, path: str, fields: dict[str, object]) -> dict:
 # --- accounts --------------------------------------------------------------------
 
 
-def fetch_accounts(env: str, access_token: str) -> tuple[list[dict], str | None]:
-    """(accounts, item_id) from /accounts/get."""
+def fetch_accounts(env: str, access_token: str) -> tuple[list[dict], str | None, str | None]:
+    """(accounts, item_id, institution_name) from /accounts/get.
+
+    Two live shapes: production returns ``items: [{item_id}]`` plus a
+    top-level ``institution: {institution_name}``; sandbox returns a
+    singular ``item: {item_id, institution_name, …}``. Both are handled.
+    """
     payload = plaid_post(env, "/accounts/get", {"access_token": access_token})
     accounts = payload.get("accounts") or []
     item_id = None
+    institution = None
     if payload.get("items"):
         item_id = payload["items"][0].get("item_id")
-    return accounts, item_id
+    if isinstance(payload.get("institution"), dict):
+        institution = payload["institution"].get("institution_name")
+    if payload.get("item"):  # sandbox shape
+        item_id = item_id or payload["item"].get("item_id")
+        institution = institution or payload["item"].get("institution_name")
+    return accounts, item_id, institution
 
 
 def account_brief(a: dict) -> dict:
@@ -144,12 +155,14 @@ def create_link_token(env: str, products: list[str],
     }
 
 
-def _extract_public_token(payload: dict) -> str | None:
-    """Find the public_token in any /link/token/get response shape.
+def extract_all_public_tokens(payload: dict) -> list[str]:
+    """Find every public_token in any /link/token/get response shape.
 
     The shape has changed over time (flat `public_token`, `on_success`,
-    `link_sessions[].results`); walk the whole payload for a value that
-    looks like a public token. Shape-drift-proof by construction.
+    `link_sessions[].results`); walk the whole payload for values that
+    look like public tokens. Shape-drift-proof by construction. A
+    multi-institution Link session completes with one token per
+    institution, so the result is a list (deduped, order preserved).
     """
     found: list[str] = []
 
@@ -165,28 +178,34 @@ def _extract_public_token(payload: dict) -> str | None:
                 walk(item)
 
     walk(payload)
-    return found[-1] if found else None
+    return list(dict.fromkeys(found))
 
 
-def poll_link_token(env: str, link_token: str) -> tuple[str, str | None, str | None]:
-    """/link/token/get. Returns (status, public_token, error).
+def _extract_public_token(payload: dict) -> str | None:
+    tokens = extract_all_public_tokens(payload)
+    return tokens[-1] if tokens else None
+
+
+def poll_link_token(env: str, link_token: str) -> tuple[str, list[str], str | None]:
+    """/link/token/get. Returns (status, public_tokens, error).
 
     status: "ready" | "pending" | "expired" | "error". The not-ready shapes
-    are expected while the user is inside Link.
+    are expected while the user is inside Link. `public_tokens` is a list:
+    a multi-institution session yields one token per institution.
     """
     try:
         payload = plaid_post(env, "/link/token/get", {"link_token": link_token})
     except PlaidError as e:
         code = e.code.upper()
         if any(k in code for k in ("NOT_READY", "PENDING", "IN_PROGRESS", "NOT_FOUND")):
-            return "pending", None, None
+            return "pending", [], None
         if "EXPIR" in code:
-            return "expired", None, e.message
-        return "error", None, str(e)
-    token = _extract_public_token(payload)
-    if token:
-        return "ready", token, None
-    return "pending", None, None
+            return "expired", [], e.message
+        return "error", [], str(e)
+    tokens = extract_all_public_tokens(payload)
+    if tokens:
+        return "ready", tokens, None
+    return "pending", [], None
 
 
 def exchange_public_token(env: str, public_token: str) -> dict:

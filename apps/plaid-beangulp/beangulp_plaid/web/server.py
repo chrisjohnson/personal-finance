@@ -81,12 +81,16 @@ def start_link(env: str, products: list[str]) -> dict:
 
 
 def advance_session(env: str) -> None:
-    """If waiting, poll Plaid; on success exchange + save the token."""
+    """If waiting, poll Plaid; on success exchange + save the token(s).
+
+    A multi-institution Link session completes with one public token per
+    institution; each is exchanged and stored as its own item.
+    """
     with _lock:
         s = _session(env)
         if s["state"] != "waiting" or not s["link_token"]:
             return
-        status, token, err = plaid.poll_link_token(env, s["link_token"])
+        status, tokens, err = plaid.poll_link_token(env, s["link_token"])
     if status == "pending":
         return
     if status == "expired":
@@ -99,28 +103,34 @@ def advance_session(env: str) -> None:
             s.update(state="error", error=err)
         log(f"[{env}] poll error: {err}")
         return
-    log(f"[{env}] public_token received; exchanging")
+    log(f"[{env}] {len(tokens)} public_token(s) received; exchanging")
+    item_ids = []
     try:
-        payload = plaid.exchange_public_token(env, token)
-        st = engine.connect(env, payload)
+        for pt in tokens:
+            payload = plaid.exchange_public_token(env, pt)
+            item_ids.append(engine.connect(env, payload))
     except PlaidError as e:
         with _lock:
-            s.update(state="error", error=f"exchange failed: {e}")
+            s.update(state="error",
+                     error=f"exchange failed: {e}"
+                           + (f" ({len(item_ids)} of {len(tokens)} saved)"
+                              if item_ids else ""))
         log(f"[{env}] exchange failed: {e}")
         return
     with _lock:
-        s.update(state="connected", item_id=st.get("item_id"), link_token=None)
-    log(f"[{env}] connected item_id={st.get('item_id')}")
+        s.update(state="connected", item_id=item_ids[-1] if item_ids else None,
+                 link_token=None)
+    log(f"[{env}] connected item(s)={item_ids}")
 
 
-def exchange_manual(env: str, public_token: str) -> dict:
+def exchange_manual(env: str, public_token: str) -> str:
     payload = plaid.exchange_public_token(env, public_token)
-    st = engine.connect(env, payload)
+    item_id = engine.connect(env, payload)
     with _lock:
-        _session(env).update(state="connected", item_id=st.get("item_id"),
+        _session(env).update(state="connected", item_id=item_id,
                              link_token=None, error=None)
-    log(f"[{env}] manual exchange connected item_id={st.get('item_id')}")
-    return st
+    log(f"[{env}] manual exchange connected item_id={item_id}")
+    return item_id
 
 
 # --- HTTP ------------------------------------------------------------------------
@@ -173,23 +183,26 @@ class Handler(BaseHTTPRequestHandler):
                 st = engine.status(env)
                 self._json({
                     "link": s,
-                    "item_id": st["item_id"],
-                    "cursor": st["cursor"],
-                    "linked": st["linked"],
+                    "items": st["items"],
                     "has_token": st["has_token"],
                 })
             elif path == "/accounts":
-                briefs, _ = engine.refresh_accounts(env)
+                engine.refresh_accounts(env)
+                st = state.load_state(env)
                 mappings = config.load_account_map()
-                self._json({"accounts": [
-                    {
-                        "id": acct_id,
-                        **brief,
-                        "path": mappings.get(acct_id),
-                        "mapped": acct_id in mappings,
-                    }
-                    for acct_id, brief in sorted(briefs.items())
-                ]})
+                rows = []
+                for item_id, item in sorted(st["items"].items()):
+                    for acct_id, brief in sorted(
+                            (item.get("accounts") or {}).items()):
+                        rows.append({
+                            "id": acct_id,
+                            "item_id": item_id,
+                            "institution": item.get("institution"),
+                            **brief,
+                            "path": mappings.get(acct_id),
+                            "mapped": acct_id in mappings,
+                        })
+                self._json({"accounts": rows})
             elif path == "/state":
                 st = engine.status(env)
                 st["last_sync"] = state.load_state(env).get("last_sync")
@@ -263,8 +276,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not pt:
                     self._json({"error": "no public_token provided"}, 400)
                     return
-                st = exchange_manual(env, pt)
-                self._json({"item_id": st.get("item_id")})
+                item_id = exchange_manual(env, pt)
+                self._json({"item_id": item_id})
             elif path == "/accounts/init":
                 briefs, _ = engine.refresh_accounts(env)
                 mappings = config.load_account_map()
@@ -281,6 +294,10 @@ class Handler(BaseHTTPRequestHandler):
                 path_val = str(body.get("path") or "").strip()
                 if not acct_id or not path_val:
                     self._json({"error": "account_id and path required"}, 400)
+                    return
+                if not config.valid_account_path(path_val):
+                    self._json({"error": f"not a valid beancount path: {path_val!r} "
+                                         "(colon-separated, no spaces)"}, 400)
                     return
                 mappings = config.load_account_map()
                 mappings[acct_id] = path_val
@@ -337,17 +354,14 @@ class Handler(BaseHTTPRequestHandler):
                     "account": matched[1] if matched else None,
                 })
             elif path == "/disconnect":
-                p = state.state_path(env)
-                existed = p.exists()
-                if existed:
-                    p.unlink()
-                with _lock:
-                    SESSIONS[env] = {"state": "idle", "link_token": None,
-                                     "link_url": None, "expiration": None,
-                                     "item_id": None, "error": None}
-                log(f"[{env}] disconnected (local state cleared)" if existed
-                    else f"[{env}] disconnect: no local state")
-                self._json({"ok": True, "cleared": existed})
+                item_id = str(body.get("item_id") or "").strip()
+                if not item_id:
+                    self._json({"error": "item_id required"}, 400)
+                    return
+                removed = engine.disconnect_item(env, item_id)
+                log(f"[{env}] item {item_id} "
+                    + ("disconnected" if removed else "not found (no-op)"))
+                self._json({"ok": True, "removed": removed})
             else:
                 self._json({"error": "not found"}, 404)
         except (PlaidError, SystemExit) as e:

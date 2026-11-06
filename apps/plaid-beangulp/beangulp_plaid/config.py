@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -111,6 +112,18 @@ def _save_json(path: Path, obj: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(obj, indent=2) + "\n")
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # 0600: payee names are private
+
+
+# Beancount account path: colon-separated segments of [A-Za-z0-9_-+.],
+# each starting with an alphanumeric. No spaces — "Assets:Bank:Checking
+# Account" would produce a .bean file that does not parse.
+ACCOUNT_PATH_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9_\-+.]*(?::[A-Za-z0-9][A-Za-z0-9_\-+.]*)*$"
+)
+
+
+def valid_account_path(path: str) -> bool:
+    return bool(ACCOUNT_PATH_RE.match(path))
 
 
 def load_account_map() -> dict[str, str]:

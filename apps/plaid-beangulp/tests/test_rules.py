@@ -32,6 +32,22 @@ class TestRulesConfig(unittest.TestCase):
         self.assertEqual(config.load_rules(), [])
 
 
+class TestAccountPathValidation(unittest.TestCase):
+    def test_valid_paths(self):
+        for p in ("Assets:Bank:Checking", "Liabilities:Credit-Card",
+                  "Assets:Unmapped:depository-1234",
+                  "Income:Interest", "Assets:InTransit:abc-123_X"):
+            self.assertTrue(config.valid_account_path(p), p)
+
+    def test_invalid_paths(self):
+        # `/` is deliberately not in the charset: the app's own accounts and
+        # the household chart use `:` as the only separator.
+        for p in ("Assets:Bank:Checking Account", "Assets: Bank:Checking",
+                  ":Assets:Bank", "Assets:Bank:", "a b", "", "Assets:Bank:Chk. ",
+                  "Expenses:Investments/Fees"):
+            self.assertFalse(config.valid_account_path(p), p)
+
+
 class TestMatchPayee(unittest.TestCase):
     RULES = [
         {"name": "grocery", "match": r"grocery", "account": "Expenses:Grocery"},

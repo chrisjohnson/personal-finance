@@ -124,9 +124,8 @@ PAGE = r"""<!doctype html>
     <p class="muted">Products: <code>transactions</code> (add <code>investments</code>,
        <code>liabilities</code> once enabled). The link is single-use and expires in
        30 minutes. Plaid hosts the login page — your bank credentials never touch
-       this app.</p>
-    <p class="muted">⚠ Linking a new bank <b>replaces</b> the current connection
-       for this environment.</p>
+       this app. You can log into <b>several institutions in one session</b> —
+       each becomes its own connection.</p>
   </div>
   <div class="card" id="linkCard" hidden>
     <h3>Log in to your bank</h3>
@@ -145,13 +144,11 @@ PAGE = r"""<!doctype html>
     </details>
   </div>
   <div class="card" id="doneCard" hidden>
-    <h3>Connected</h3>
-    <p class="ok" id="doneMsg"></p>
-    <div class="row">
-      <button class="ghost danger" onclick="disconnect()">Disconnect (clear local data)</button>
-      <span class="muted">Removes the stored token &amp; cursor for this environment.
-        (The item itself is removed in the Plaid dashboard if ever needed.)</span>
-    </div>
+    <h3>Your connections</h3>
+    <div id="itemsList"></div>
+    <p class="muted" style="margin-top:.6rem">Disconnecting removes the stored
+      token &amp; cursor for that bank only (generated files are kept). The item
+      itself is removed in the Plaid dashboard if ever needed.</p>
   </div>
 </section>
 
@@ -167,8 +164,8 @@ PAGE = r"""<!doctype html>
     </div>
     <p class="status" id="accountsStatus" style="margin:.6rem 0"></p>
     <table id="accountsTable" hidden>
-      <thead><tr><th>Account</th><th>Mask</th><th>Type</th><th>Balance</th>
-      <th>Beancount path</th><th></th></tr></thead>
+      <thead><tr><th>Account</th><th>Bank</th><th>Mask</th><th>Type</th>
+      <th>Balance</th><th>Beancount path</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
     <p class="muted" id="accountsHint" hidden>✓ All accounts mapped —
@@ -345,9 +342,7 @@ async function poll(){
     if (pollTimer){ clearInterval(pollTimer); pollTimer = null; }
     $('linkCard').hidden = true;
     $('doneCard').hidden = !st.has_token;
-    if (st.has_token)
-      $('doneMsg').textContent = 'Connected · item ' + (st.item_id || '?') +
-        ' · linked ' + (st.linked || '?');
+    if (st.has_token) renderItems(st.items || []);
   } else if (s.state === 'expired' || s.state === 'error'){
     if (pollTimer){ clearInterval(pollTimer); pollTimer = null; }
     $('linkCard').hidden = false;
@@ -358,8 +353,27 @@ async function poll(){
     if (pollTimer){ clearInterval(pollTimer); pollTimer = null; }
     $('linkCard').hidden = true;
   }
+  const n = (st.items || []).length;
   $('footer').textContent =
-    `env ${ENV} · item ${st.item_id || '—'} · linked ${st.linked || '—'} · cursor ${st.cursor ? 'set' : '—'}`;
+    `env ${ENV} · ${n} connection${n === 1 ? '' : 's'}` +
+    (n ? ' · ' + (st.items || []).map(i => i.institution || i.item_id).join(', ') : '');
+}
+
+function renderItems(items){
+  const box = $('itemsList');
+  box.innerHTML = '';
+  for (const it of items){
+    const div = document.createElement('div');
+    div.className = 'kv';
+    div.style.marginBottom = '.5rem';
+    div.innerHTML =
+      `<span class="ok">✓</span> <b>${esc(it.institution || it.item_id)}</b>` +
+      ` <span class="muted">· item ${esc(it.item_id)} · linked ${esc(it.linked || '?')} · ` +
+      `${it.accounts} account(s) · cursor ${it.has_cursor ? 'set' : '—'}</span>` +
+      ` <button class="mini" style="margin-left:.5rem" ` +
+      `onclick="disconnect('${esc(it.item_id)}')">disconnect</button>`;
+    box.appendChild(div);
+  }
 }
 
 async function startLink(){
@@ -386,11 +400,11 @@ async function exchangeManual(){
   } catch(e){ s.textContent = e.message; s.className = 'status err'; }
 }
 
-async function disconnect(){
-  if (!confirm('Clear the stored connection for ' + ENV +
-               ' (token, cursor, account cache)? Generated files are kept.')) return;
+async function disconnect(item_id){
+  if (!confirm('Disconnect this bank (clear its stored token, cursor, ' +
+               'account cache)? Generated files are kept.')) return;
   try {
-    await api('/disconnect', {env: ENV});
+    await api('/disconnect', {env: ENV, item_id});
     poll();
   } catch(e){ alert(e.message); }
 }
@@ -414,7 +428,8 @@ async function loadAccounts(force){
       const bal = a.balance == null ? '—' :
         Number(a.balance).toLocaleString(undefined, {minimumFractionDigits: 2});
       tr.innerHTML =
-        `<td>${esc(a.name || a.id)}</td><td>${esc(a.mask || '')}</td>` +
+        `<td>${esc(a.name || a.id)}</td><td>${esc(a.institution || '')}</td>` +
+        `<td>${esc(a.mask || '')}</td>` +
         `<td>${esc(a.type || '')}/${esc(a.subtype || '')}</td><td>${bal}</td>` +
         `<td><input type="text" id="path-${esc(a.id)}" value="${esc(a.path || '')}" ` +
           `placeholder="${a.mapped ? '' : '(unmapped)'}"></td>` +
