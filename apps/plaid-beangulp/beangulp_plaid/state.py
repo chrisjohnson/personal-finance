@@ -23,9 +23,12 @@ def state_path(env: str) -> Path:
 def load_state(env: str) -> dict:
     path = state_path(env)
     if path.exists():
-        return json.loads(path.read_text())
-    return {"env": env, "access_token": None, "item_id": None,
-            "accounts": {}, "cursor": None}
+        st = json.loads(path.read_text())
+    else:
+        st = {"env": env, "access_token": None, "item_id": None,
+              "accounts": {}, "cursor": None}
+    st.setdefault("last_sync", None)
+    return st
 
 
 def save_state(env: str, state: dict) -> None:

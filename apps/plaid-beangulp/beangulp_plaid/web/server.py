@@ -26,14 +26,17 @@ the owner already sees in their own bank accounts.
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 import threading
 import time
 import traceback
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import parse
 
-from .. import config, engine, plaid, state
+from .. import config, engine, plaid, recipes, state
 from ..plaid import PlaidError
 from .ui import PAGE
 
@@ -188,9 +191,31 @@ class Handler(BaseHTTPRequestHandler):
                     for acct_id, brief in sorted(briefs.items())
                 ]})
             elif path == "/state":
-                self._json(engine.status(env))
+                st = engine.status(env)
+                st["last_sync"] = state.load_state(env).get("last_sync")
+                st["app_dir"] = str(config.APP_DIR)
+                self._json(st)
+            elif path == "/rules":
+                self._json({
+                    "rules": config.load_rules(),
+                    "last_sync": state.load_state(env).get("last_sync"),
+                })
+            elif path == "/files":
+                env_dir = config.OUT_DIR
+                files = [
+                    *env_dir.glob(f"sync-{env}-*.bean"),
+                    *env_dir.glob(f"transactions-{env}-*.bean"),
+                ]
+                listing = [
+                    {"name": p.name, "size": p.stat().st_size,
+                     "mtime": int(p.stat().st_mtime)}
+                    for p in files
+                ]
+                listing.sort(key=lambda f: f["mtime"], reverse=True)
+                self._json({"files": listing})
             elif path == "/ledger":
                 env_dir = config.OUT_DIR
+                wanted = os.path.basename(qs.get("file") or "")  # no traversal
                 files = [
                     *env_dir.glob(f"sync-{env}-*.bean"),
                     *env_dir.glob(f"transactions-{env}-*.bean"),
@@ -198,8 +223,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not files:
                     self._json({"file": None, "text": None}, 404)
                     return
-                latest = max(files, key=lambda p: p.stat().st_mtime)
-                self._json({"file": latest.name, "text": latest.read_text()})
+                if wanted:
+                    target = next((p for p in files if p.name == wanted), None)
+                    if not target:
+                        self._json({"error": "no such file"}, 404)
+                        return
+                else:
+                    target = max(files, key=lambda p: p.stat().st_mtime)
+                self._json({"file": target.name, "text": target.read_text()})
             else:
                 self._json({"error": "not found"}, 404)
         except (PlaidError, SystemExit) as e:
@@ -256,8 +287,67 @@ class Handler(BaseHTTPRequestHandler):
                 config.save_account_map(mappings)
                 self._json({"ok": True})
             elif path == "/sync":
-                summary = engine.fetch(env)
+                mode = body.get("mode") or "cursor"
+                if mode == "range":
+                    start = str(body.get("start") or "").strip()
+                    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
+                        self._json({"error": "start must be YYYY-MM-DD"}, 400)
+                        return
+                    summary = engine.history(env, start, date.today().isoformat())
+                else:
+                    summary = engine.fetch(env)
                 self._json(summary)
+            elif path == "/rules/add":
+                name = str(body.get("name") or "").strip()
+                pattern = str(body.get("match") or "").strip()
+                account = str(body.get("account") or "").strip()
+                if not pattern or not account:
+                    self._json({"error": "match (regex) and account are required"}, 400)
+                    return
+                try:
+                    re.compile(pattern)
+                except re.error as e:
+                    self._json({"error": f"bad regex: {e}"}, 400)
+                    return
+                rules = config.load_rules()
+                if not name:
+                    name = f"rule-{len(rules) + 1}"
+                if any(r.get("name") == name for r in rules):
+                    self._json({"error": f"a rule named {name!r} already exists"}, 400)
+                    return
+                rules.append({"name": name, "match": pattern, "account": account})
+                config.save_rules(rules)
+                log(f"[{env}] rule added: {name} /{pattern}/ -> {account}")
+                self._json({"ok": True, "name": name})
+            elif path == "/rules/delete":
+                name = str(body.get("name") or "").strip()
+                rules = config.load_rules()
+                kept = [r for r in rules if r.get("name") != name]
+                if len(kept) == len(rules):
+                    self._json({"error": f"no rule named {name!r}"}, 404)
+                    return
+                config.save_rules(kept)
+                log(f"[{env}] rule deleted: {name}")
+                self._json({"ok": True})
+            elif path == "/rules/test":
+                sample = str(body.get("sample") or "").strip()
+                matched = recipes.match_payee(config.load_rules(), sample)
+                self._json({
+                    "matched": matched[0] if matched else None,
+                    "account": matched[1] if matched else None,
+                })
+            elif path == "/disconnect":
+                p = state.state_path(env)
+                existed = p.exists()
+                if existed:
+                    p.unlink()
+                with _lock:
+                    SESSIONS[env] = {"state": "idle", "link_token": None,
+                                     "link_url": None, "expiration": None,
+                                     "item_id": None, "error": None}
+                log(f"[{env}] disconnected (local state cleared)" if existed
+                    else f"[{env}] disconnect: no local state")
+                self._json({"ok": True, "cleared": existed})
             else:
                 self._json({"error": "not found"}, 404)
         except (PlaidError, SystemExit) as e:

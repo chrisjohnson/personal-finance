@@ -128,3 +128,7 @@ def load_rules() -> list[dict]:
     First match wins (applied to the concatenated description fields).
     """
     return list(_load_json(RULES_FILE).get("rules") or [])
+
+
+def save_rules(rules: list[dict]) -> None:
+    _save_json(RULES_FILE, {"version": 1, "rules": rules})

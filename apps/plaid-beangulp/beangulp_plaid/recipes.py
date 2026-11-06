@@ -70,6 +70,15 @@ def _match_rule(tx: dict, rules: list[dict]) -> tuple[str, str] | None:
     return None
 
 
+def match_payee(rules: list[dict], text: str) -> tuple[str, str] | None:
+    """Public wrapper: which rule (name, account) matches this description?
+
+    Used by the web UI's rule tester so the UI and the renderer can never
+    drift apart.
+    """
+    return _match_rule({"name": text}, rules)
+
+
 def recipe_depository(tx: dict, account_path: str, rules: list[dict]) -> Block:
     """Bank / credit / loan rows (the common case)."""
     primary = -amount_of(tx)

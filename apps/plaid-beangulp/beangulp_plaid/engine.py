@@ -107,6 +107,11 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
         "file": None,
     }
 
+    last = {
+        "at": _now(), "mode": "cursor", "file": None,
+        "summary": f"{len(transactions)} rows seen, nothing new to post",
+        "unruled": [],
+    }
     posted = [t for t in transactions if not t.get("pending")]
     if posted:
         meta = {
@@ -129,8 +134,13 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
         path.write_text(text)
         summary["file"] = str(path)
         summary["report"] = report.summary()
+        last = {
+            "at": _now(), "mode": "cursor", "file": path.name,
+            "summary": report.summary(), "unruled": report.unrulled,
+        }
 
     st["cursor"] = cursor_after
+    st["last_sync"] = last
     state.save_state(env, st)
     summary["cursor"] = cursor_after
     return summary
@@ -168,6 +178,11 @@ def history(env: str, start: str, end: str, account: str | None = None,
     )
     path = out_dir / f"transactions-{env}-{start}..{end}.bean"
     path.write_text(text)
+    st["last_sync"] = {
+        "at": _now(), "mode": "range", "file": path.name,
+        "summary": report.summary(), "unruled": report.unrulled,
+    }
+    state.save_state(env, st)
     return {
         "env": env,
         "file": str(path),

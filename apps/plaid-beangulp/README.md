@@ -69,16 +69,29 @@ python3 -m beangulp_plaid serve --port 8899
 ```
 
 Binds `0.0.0.0` by default (the standing setup for this box; reach it over
-the SSH tunnel, or pass `--bind 127.0.0.1`). Four tabs:
+the SSH tunnel, or pass `--bind 127.0.0.1`). The whole flow is driven from
+this page — a banner at the top always says which step you're on:
 
-- **Connect** — starts a Plaid **Hosted Link** session: you get a
+- **1 · Connect** — starts a Plaid **Hosted Link** session: you get a
   `secure.plaid.com/hl/…` URL, open it, log in to your bank. This page
   auto-detects the finish and stores the access token. A manual
-  public-token paste is kept as a fallback.
-- **Accounts** — the item's accounts with their current balances and the
-  beancount path for each (edit and save per row, or draft all at once).
-- **Sync** — one click runs the cursor sync and shows the summary.
-- **Ledger** — the newest generated `.bean`, for a quick read.
+  public-token paste is kept as a fallback. **Disconnect** clears the
+  stored token, cursor, and account cache for the environment (generated
+  files are kept). Linking a new bank replaces the current connection.
+- **2 · Accounts** — the item's accounts with their current balances and
+  the beancount path for each (edit and save per row, or draft all at once).
+- **3 · Rules** — payee → account recipes, managed in the browser. After a
+  run, the payees that landed in `Uncategorized` are listed as chips; click
+  ＋ to draft a rule for one. A tester shows which rule a sample
+  description would match before you commit it. Rules live in
+  `config/rules.json` (gitignored); first match wins.
+- **4 · Sync** — *Fetch new rows* runs the cursor sync (first run after
+  linking downloads the full history; later runs pick up only new rows).
+  *Re-fetch a date range* re-downloads a range and writes a fresh file with
+  the **current** rules — that's how you apply new rules to older rows. The
+  cron line for this machine is printed on the tab.
+- **Ledger** — lists every generated `.bean` for the environment; click one
+  to read it.
 
 Why Hosted Link: a home box behind NAT has no public HTTPS hostname, so
 Plaid hosts the login page itself. No redirect to register, no JS SDK to
@@ -116,8 +129,9 @@ Example cron (every day at 06:30):
   `-plaid_amount`; the offset is its mirror. (The sign note is in every file
   header.)
 - **Depository accounts**: outflows default to `Expenses:Uncategorized`,
-  inflows to `Income:Uncategorized`, until a payee rule in
-  `config/rules.json` (gitignored, first regex match wins) says otherwise.
+  inflows to `Income:Uncategorized`, until a payee rule says otherwise
+  (managed in the web app's Rules tab; stored in `config/rules.json`,
+  gitignored, first regex match wins).
   Card *payments* (debt going down) go to `Assets:Clearing:Plaid`, not
   income; card *charges* accrue to `Expenses:Interest` until ruled.
 - **Transfers** (`TRANSFER` type) offset to `Assets:InTransit:<reference>`
@@ -152,9 +166,9 @@ in any committed file**. The gitignored parts of this app:
 
 ## Status & known limits
 
-- Sandbox flow is exercised end-to-end (connect, accounts, 90-day backfill,
-  cursor sync, web UI). Production requires the **Transactions** product to
-  be enabled on the Plaid account (request pending as of 2026-11).
+- Both environments are exercised end-to-end: sandbox (connect, accounts,
+  90-day backfill, cursor sync) and production (real bank link via Hosted
+  Link, account mapping, first cursor sync, `bean-check` clean output).
 - The investment path is unit-tested with synthetic data only; mark it
   "unverified against live data" until an investment item is connected.
 - Balance assertions are off by default: each file is a *slice* of history,
