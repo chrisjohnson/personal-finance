@@ -33,44 +33,64 @@ class TestRulesConfig(unittest.TestCase):
 
 
 class TestAccountPathValidation(unittest.TestCase):
+    """The grammar is beancount 3.x's, verified against its parser:
+    uppercase-leading segments of letters/digits/hyphens, ':' separated."""
+
     def test_valid_paths(self):
         for p in ("Assets:Bank:Checking", "Liabilities:Credit-Card",
-                  "Assets:Unmapped:depository-1234",
-                  "Income:Interest", "Assets:InTransit:abc-123_X"):
+                  "Assets:Unmapped:Depository-1234",
+                  "Income:Interest", "Assets:InTransit:Ref-123"):
             self.assertTrue(config.valid_account_path(p), p)
 
     def test_invalid_paths(self):
-        # `/` is deliberately not in the charset: the app's own accounts and
-        # the household chart use `:` as the only separator.
+        # lowercase-leading segments are a beancount 3.x syntax error;
+        # underscores, dots, plus signs and `/` are all rejected.
         for p in ("Assets:Bank:Checking Account", "Assets: Bank:Checking",
-                  ":Assets:Bank", "Assets:Bank:", "a b", "", "Assets:Bank:Chk. ",
-                  "Expenses:Investments/Fees"):
+                  ":Assets:Bank", "Assets:Bank:", "a b", "", "Assets:Bank:Chk.",
+                  "Expenses:Investments/Fees", "Assets:Bank:acme",
+                  "Assets:Bank:acme:checking", "Assets:InTransit:abc_123",
+                  "Assets:InTransit:abc-123",
+                  "assets:cash", "Assets:1Bank"):
             self.assertFalse(config.valid_account_path(p), p)
+
+    def test_unmapped_path_is_always_valid(self):
+        for t, m in (("depository", "3058"), (None, None), ("credit", "0000"),
+                     ("investment-type", "12"), (None, "9999"), ("", "")):
+            self.assertTrue(config.valid_account_path(config.unmapped_path(t, m)),
+                            (t, m))
 
 
 class TestDraftAccountPath(unittest.TestCase):
     def test_institution_prefix_dropped(self):
         self.assertEqual(
             config.draft_account_path("Example Bank - Shared Spending Old", "Example Bank"),
-            "Assets:Bank:example-bank:shared-spending-old")
+            "Assets:Bank:Example-Bank:Shared-Spending-Old")
 
     def test_name_without_institution_prefix(self):
         self.assertEqual(config.draft_account_path("Shared Savings", "Example Bank"),
-                         "Assets:Bank:example-bank:shared-savings")
+                         "Assets:Bank:Example-Bank:Shared-Savings")
 
     def test_no_institution(self):
         self.assertEqual(config.draft_account_path("My Account", None),
-                         "Assets:Bank:bank:my-account")
+                         "Assets:Bank:Bank:My-Account")
 
     def test_empty_name_falls_back(self):
         self.assertEqual(config.draft_account_path("", "Example Bank"),
-                         "Assets:Bank:example-bank:account")
+                         "Assets:Bank:Example-Bank:Account")
 
     def test_always_valid_path(self):
         for name, inst in (("Tricky  Name!!", "Weird & Odd Bank"),
                            ("---", "Example Bank"), ("x", None), ("", "")):
             p = config.draft_account_path(name, inst)
             self.assertTrue(config.valid_account_path(p), p)
+
+    def test_intransit_ref_is_path_safe(self):
+        from beangulp_plaid import transfers
+        for ref in ("ref-123", "ABC.def/ghi", "___", "x1-y2_z3"):
+            tx = {"transaction_type": "TRANSFER",
+                  "payments": [{"payment_reference_number": ref}]}
+            self.assertTrue(config.valid_account_path(transfers.intransit_account(tx)),
+                            (ref, transfers.intransit_account(tx)))
 
 
 class TestMatchPayee(unittest.TestCase):

@@ -1,0 +1,389 @@
+"""The derived layer: recompute everything from raw + config.
+
+    raw log (immutable)  --replay-->  canonical rows
+    canonical rows       --rules-->   categorized rows  (user rules first,
+                                                            then defaults)
+    categorized rows     --pair-->    transfers resolved
+    categorized rows     --render-->  out/derived/<env>/ledger.bean
+                                      out/derived/<env>/categorized.json
+
+Invariants:
+  * the raw log is never touched (append-only, owned by rawlog)
+  * every derived artifact is a pure function of (raw log, config):
+    recompute is idempotent — running it twice yields byte-identical output
+  * config (rules, account map) may change at any time; the next recompute
+    regenerates the whole dataset with the new logic
+  * amounts are exact decimals; rows are ordered deterministically
+    (date, transaction_id) so output bytes are stable
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from . import config, kinds, rawlog, recipes, render, state, transfers
+
+
+# --- classification -----------------------------------------------------------
+
+
+@dataclass
+class Categorized:
+    tx: dict
+    account_path: str
+    account_type: str | None
+    category: str | None      # offset account (rule target or fallback)
+    rule: str | None          # matched rule name
+    rule_source: str | None   # user | default
+    kind: str                 # expense | income | transfer | transfer-paired
+                              # | review | pending | investment
+    pair_id: str | None = None
+
+
+def _class_kind(account: str) -> str:
+    if account.startswith("Expenses:"):
+        return "expense"
+    if account.startswith("Income:"):
+        return "income"
+    if account.startswith(("Assets:", "Liabilities:")):
+        return "transfer"
+    return "expense"
+
+
+def _is_transfer_row(tx: dict, rule_account: str | None) -> bool:
+    """Plaid's TRANSFER flag, or a rule that targets the InTransit sentinel."""
+    return transfers.is_transfer(tx) or rule_account == transfers.INTRANSIT
+
+
+def categorize_all(rows: dict[str, dict], briefs: dict[str, dict],
+                   mappings: dict[str, str],
+                   rules: list[dict]) -> list[Categorized]:
+    """Classify every canonical row. Deterministic order: date, then id."""
+    out: list[Categorized] = []
+    for tid in sorted(rows, key=lambda t: (rows[t].get("date") or "", t)):
+        tx = rows[tid]
+        acct_id = str(tx.get("account_id"))
+        brief = briefs.get(acct_id, {})
+        path = mappings.get(acct_id) or config.unmapped_path(
+            brief.get("type"), brief.get("mask"))
+        c = Categorized(tx=tx, account_path=path,
+                        account_type=brief.get("type"),
+                        category=None, rule=None, rule_source=None,
+                        kind="review")
+        if tx.get("pending"):
+            c.kind = "pending"
+            out.append(c)
+            continue
+        if brief.get("type") == "investment":
+            c.kind = "investment"
+            out.append(c)
+            continue
+        matched = recipes._match_rule_full(tx, rules)
+        if matched:
+            c.rule, c.category, c.rule_source = matched
+        if _is_transfer_row(tx, c.category):
+            c.kind = "transfer"
+        elif c.category:
+            c.kind = _class_kind(c.category)
+        elif path.startswith("Liabilities:"):
+            c.kind = "transfer"
+            c.category = ("Assets:Clearing:Plaid"
+                          if Decimal(str(tx["amount"])) < 0
+                          else "Expenses:Interest")
+        else:
+            c.kind = "review"
+            c.category = ("Income:Uncategorized"
+                          if Decimal(str(tx["amount"])) < 0
+                          else "Expenses:Uncategorized")
+        out.append(c)
+    return out
+
+
+# --- transfer pairing -----------------------------------------------------------
+
+
+def pair_transfers(cats: list[Categorized],
+                   max_day_gap: int = 2) -> tuple[list[Categorized], list[tuple[Categorized, Categorized]], list[Categorized]]:
+    """Pair transfer legs by exact amount within max_day_gap days.
+
+    Returns (remaining_cats, pairs, unpaired_legs). A pair is (debit leg,
+    credit leg) — one outflow row and one inflow row of identical amount.
+    """
+    legs = [c for c in cats if c.kind == "transfer"]
+    by_amount: dict[Decimal, list[Categorized]] = {}
+    for c in legs:
+        amt = abs(recipes.amount_of(c.tx))
+        by_amount.setdefault(amt, []).append(c)
+
+    pairs: list[tuple[Categorized, Categorized]] = []
+    paired_ids: set[str] = set()
+    for amt, group in by_amount.items():
+        debits = sorted((c for c in group if Decimal(str(c.tx["amount"])) > 0),
+                        key=lambda c: (c.tx.get("date") or "", str(c.tx["transaction_id"])))
+        credits = sorted((c for c in group if Decimal(str(c.tx["amount"])) < 0),
+                         key=lambda c: (c.tx.get("date") or "", str(c.tx["transaction_id"])))
+        available = list(credits)
+        for d in debits:
+            # the credit closest in date (deterministic tie-break: list order)
+            c = min(available, key=lambda c: _day_gap(d.tx.get("date"), c.tx.get("date"))) \
+                if available else None
+            if c is not None and _day_gap(d.tx.get("date"), c.tx.get("date")) <= max_day_gap:
+                pairs.append((d, c))
+                paired_ids.update({str(d.tx["transaction_id"]),
+                                   str(c.tx["transaction_id"])})
+                available.remove(c)
+            # a debit with no nearby credit (e.g. a card payment whose card
+            # account is not linked) simply stays unpaired — it must NOT stop
+            # the rest of the amount group from pairing.
+
+    # every leg stays in the result (in the original sorted order): paired
+    # legs are marked, unpaired legs keep kind "transfer" and are rendered
+    # through their destination (InTransit when unknown)
+    for c in legs:
+        if str(c.tx["transaction_id"]) in paired_ids:
+            c.kind = "transfer-paired"
+    unpaired = [c for c in cats if c.kind == "transfer"]
+    # stable pair id
+    for i, (d, c) in enumerate(pairs, 1):
+        d.pair_id = c.pair_id = f"pair-{i:04d}"
+    return cats, pairs, unpaired
+
+
+def _day_gap(a: str | None, b: str | None) -> int:
+    try:
+        return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+    except (TypeError, ValueError):
+        return 10 ** 6
+
+
+# --- rendering -------------------------------------------------------------------
+
+
+def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Categorized]],
+                  balances: dict[str, tuple[str, object, str | None]],
+                  meta: dict) -> tuple[str, render.Report]:
+    """Build the .bean from categorized rows + paired transfers."""
+    report = render.Report()
+    blocks: list[list[str]] = []
+    accounts: set[str] = set()
+    intransit_net: dict[str, Decimal] = {}
+
+    # paired transfers: one transaction, two account postings, no clearing
+    for d, c in pairs:
+        amt = recipes.amount_of(d.tx)  # positive: outflow leg
+        assert amt == -recipes.amount_of(c.tx), \
+            f"pair {d.pair_id}: legs do not balance"
+        txn_id = str(d.tx["transaction_id"])
+        desc = render._bean_str(d.tx.get("name") or d.tx.get("official_name") or "transfer")
+        lines = [f'{d.tx["date"]} * "{desc}"',
+                 f'  plaid-txn-id: "{txn_id}"',
+                 f'  plaid-txn-pair: "{txn_id}+{str(c.tx["transaction_id"])}"']
+        if render._link_safe(txn_id):
+            lines.append(f"  ^plaid-{txn_id}")
+        cur = d.tx.get("iso_currency_code") or "USD"
+        lines.append(f"  {d.account_path}  -{amt} {cur}")
+        lines.append(f"  {c.account_path}  {amt} {cur}")
+        lines.append("")
+        blocks.append(lines)
+        accounts.update({d.account_path, c.account_path})
+        report.posted += 1
+
+    for c in cats:
+        if c.kind in ("transfer-paired",):
+            continue
+        tx = c.tx
+        if c.kind == "pending":
+            report.pending += 1
+            continue
+        try:
+            amt = recipes.amount_of(tx)
+        except (KeyError, ValueError):
+            raise ValueError(
+                f"transaction {tx.get('transaction_id')}: "
+                f"bad amount {tx.get('amount')!r}") from None
+        cur = tx.get("iso_currency_code") or "USD"
+        primary = -amt
+
+        if c.kind == "investment":
+            block = recipes.recipe_investment(tx, c.account_path, [])
+            if block.skip:
+                report.skipped_kinds.append(f"{tx.get('transaction_id')} ({block.kind})")
+                continue
+            report.posted += 1
+            if block.kind:
+                report.kinds[block.kind] = report.kinds.get(block.kind, 0) + 1
+            for p in block.postings:
+                accounts.add(p.account)
+            blocks.append(render._transaction_block(tx, block, cur))
+            continue
+
+        if c.kind == "transfer":
+            # unpaired leg. If the rule (or the liability fallback in
+            # categorize_all) already names the destination, post there
+            # directly; only a truly unknown destination goes through the
+            # InTransit clearing account.
+            if c.category in (None, transfers.INTRANSIT):
+                offset = transfers.intransit_account(tx)
+                intransit_net[offset] = intransit_net.get(offset, Decimal(0)) + amt
+            else:
+                offset = c.category
+            report.posted += 1
+            block = recipes.Block(postings=[
+                recipes.Posting(c.account_path, primary),
+                recipes.Posting(offset, -primary),
+            ], intransit=offset if offset.startswith("Assets:InTransit") else None)
+            blocks.append(render._transaction_block(tx, block, cur))
+            accounts.update({c.account_path, offset})
+            continue
+
+        # expense / income / review / transfer-to-known-account
+        offset = c.category
+        block = recipes.Block(postings=[
+            recipes.Posting(c.account_path, primary),
+            recipes.Posting(offset, -primary),
+        ], rule=c.rule)
+        report.posted += 1
+        if c.kind == "review":
+            report.unrulled.append(tx.get("name") or tx.get("official_name") or "?")
+        blocks.append(render._transaction_block(tx, block, cur))
+        accounts.update({c.account_path, offset})
+
+    report.one_sided_transfers = sorted(a for a, net in intransit_net.items()
+                                        if net != 0)
+    report.accounts = sorted(accounts)
+    text = render.assemble_bean(blocks, accounts, balances, meta, report)
+    return text, report
+
+
+# --- recompute ---------------------------------------------------------------------
+
+
+def derived_dir(env: str) -> Path:
+    return config.OUT_DIR / "derived" / env
+
+
+def recompute(env: str) -> dict:
+    """Rebuild every derived artifact from the raw log + current config.
+
+    Returns a summary: {rows, posted, pending, review, transfers, ledger,
+    changed, hash, report}.
+    """
+    st = state.load_state(env)
+    items = state.items(st)
+    # account briefs come from the state cache (no API call): recompute is
+    # offline, deterministic, and instant.
+    briefs: dict[str, dict] = {}
+    for item in items.values():
+        briefs.update(item.get("accounts") or {})
+    mappings = config.load_account_map()
+    rules = recipes.load_all_rules()
+
+    rows = rawlog.replay(env)
+    cats = categorize_all(rows, briefs, mappings, rules)
+    cats, pairs, unpaired = pair_transfers(cats)
+
+    # NOTE: no wall-clock values may enter the derived content — the ledger
+    # and categorized.json must be a pure function of (raw log, config), so
+    # recompute is byte-stable and no-op detection works. Fetch provenance
+    # (timestamps, cursors) lives in state.last_sync / last_recompute only.
+    meta = {
+        "endpoint": "raw-log replay",
+        "item_id": ",".join(sorted(items)),
+        "env": env,
+        "start": min((c.tx.get("date") for c in cats if c.tx.get("date")),
+                     default="1970-01-01"),
+        "end": max((c.tx.get("date") for c in cats if c.tx.get("date")),
+                   default="1970-01-01"),
+        "request_id": "",
+    }
+    balances = _balances(briefs, mappings)
+
+    text, report = render_ledger(cats, pairs, balances, meta)
+
+    # categorized.json — the machine-readable derived layer for the dashboard
+    by_cat: dict[str, Decimal] = {}
+    for c in cats:
+        if c.kind in ("expense", "income") and c.category:
+            by_cat[c.category] = by_cat.get(c.category, Decimal(0)) \
+                + abs(recipes.amount_of(c.tx))
+    cat_doc = {
+        "env": env,
+        "rows": [
+            {
+                "id": str(c.tx["transaction_id"]),
+                "date": c.tx.get("date"),
+                "name": c.tx.get("name") or c.tx.get("official_name") or "",
+                "amount": str(recipes.amount_of(c.tx)),
+                "account_id": str(c.tx.get("account_id")),
+                "account_path": c.account_path,
+                "category": c.category,
+                "rule": c.rule,
+                "rule_source": c.rule_source,
+                "kind": c.kind,
+                "pending": bool(c.tx.get("pending")),
+                "pair_id": c.pair_id,
+            } for c in cats
+        ],
+        "summary": {
+            "rows": len(cats),
+            "posted": report.posted,
+            "pending": report.pending,
+            "review": len(report.unrulled),
+            "transfers_paired": len(pairs),
+            "transfers_unpaired": len(unpaired),
+            "by_category": {k: str(v) for k, v in
+                            sorted(by_cat.items(), key=lambda kv: -kv[1])},
+        },
+        "unpaired_transfers": [
+            {"id": str(c.tx["transaction_id"]), "date": c.tx.get("date"),
+             "name": c.tx.get("name"), "amount": str(recipes.amount_of(c.tx)),
+             "account_path": c.account_path} for c in unpaired
+        ],
+    }
+
+    ddir = derived_dir(env)
+    ddir.mkdir(parents=True, exist_ok=True)
+    (ddir / "categorized.json").write_text(json.dumps(cat_doc, indent=1,
+                                                      sort_keys=True) + "\n")
+    ledger_path = ddir / "ledger.bean"
+    ledger_path.write_text(text)
+
+    digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+    prev = (st.get("last_recompute") or {}).get("hash")
+    changed = prev != digest
+    st["last_recompute"] = {
+        "hash": digest,
+        "rows": len(cats),
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    state.save_state(env, st)
+
+    return {
+        "env": env,
+        "rows": len(cats),
+        "posted": report.posted,
+        "pending": report.pending,
+        "review": len(report.unrulled),
+        "transfers_paired": len(pairs),
+        "transfers_unpaired": len(unpaired),
+        "one_sided": report.one_sided_transfers,
+        "ledger": str(ledger_path),
+        "changed": changed,
+        "hash": digest,
+        "report": report.summary(),
+    }
+
+
+def _balances(briefs: dict[str, dict],
+              mappings: dict[str, str]) -> dict[str, tuple[str, object, str | None]]:
+    out = {}
+    for acct_id, brief in briefs.items():
+        path = mappings.get(acct_id) or config.unmapped_path(
+            brief.get("type"), brief.get("mask"))
+        out[acct_id] = (path, brief.get("balance"), brief.get("currency"))
+    return out

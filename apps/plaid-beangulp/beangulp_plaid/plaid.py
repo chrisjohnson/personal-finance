@@ -105,13 +105,16 @@ def account_brief(a: dict) -> dict:
 
 
 def transactions_get(
-    env: str, access_token: str, start: str, end: str, count: int | None = None
+    env: str, access_token: str, start: str, end: str, count: int | None = None,
+    start_cursor: str | None = None
 ) -> dict:
     fields: dict[str, object] = {
         "access_token": access_token, "start_date": start, "end_date": end,
     }
     if count:
         fields["count"] = str(count)
+    if start_cursor:
+        fields["start_cursor"] = start_cursor
     return plaid_post(env, "/transactions/get", fields)
 
 

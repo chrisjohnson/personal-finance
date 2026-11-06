@@ -2,16 +2,18 @@
 
 Information architecture for day-to-day use:
 
-- **Dashboard** (default) — the glance view: connections, recent activity,
-  accounts at a glance, and what needs attention.
-- **Top-right actions** — environment switch, Accounts, Rules, Sync now.
-- **Accounts** — management: your banks, add a bank (Hosted Link), and the
-  beancount mapping for every account.
-- **Rules** — management: the rule list, add/remove, unruled payees, and a
-  **live preview** that matches your (draft) rules against real recent
-  transactions as you type.
-- **Sync / Ledger** — the machinery: cursor sync, range re-fetch, cron line,
-  and the generated files.
+- **Dashboard** (default) — the glance view: money in/out, top categories,
+  recent rows with their categories, what needs review, transfer health.
+- **Top-right actions** — environment switch, Accounts, Rules, Review,
+  Sync now.
+- **Accounts** — management: your banks, add a bank, beancount mapping.
+- **Rules** — user rules (edit/add with amount conditions) + the bundled
+  defaults (read-only) + a live preview against real recent rows.
+- **Review** — the edge-case queue: rows nothing categorized, and
+  unpaired transfer legs. One click creates the rule; the pipeline
+  recomputes the whole dataset with it.
+- **Sync / Ledger** — the machinery: cursor sync, backfill, recompute,
+  the raw-log stats, and the generated files.
 """
 
 PAGE = r"""<!doctype html>
@@ -77,7 +79,7 @@ PAGE = r"""<!doctype html>
   th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line);
            vertical-align: middle; }
   th { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
-  input[type=text], input[type=date] { font: inherit; font-size: .85rem;
+  input[type=text], input[type=date], input[list] { font: inherit; font-size: .85rem;
                      padding: .35rem .5rem; border: 1px solid var(--line);
                      border-radius: 6px; }
   td input { min-width: 14rem; }
@@ -87,9 +89,6 @@ PAGE = r"""<!doctype html>
   .chip { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--line);
           border-radius: 99px; padding: .25rem .7rem; margin: .15rem .3rem .15rem 0;
           font-size: .85rem; }
-  .chip button { font: inherit; font-size: .8rem; border: 0; background: var(--accent);
-                 color: #fff; border-radius: 99px; width: 1.4rem; height: 1.4rem;
-                 cursor: pointer; line-height: 1; }
   .filelist { list-style: none; margin: 0 0 .8rem; padding: 0; }
   .filelist li { padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 8px;
                  margin-bottom: .35rem; font-size: .88rem; cursor: pointer;
@@ -99,7 +98,26 @@ PAGE = r"""<!doctype html>
   .attention { border: 1px solid var(--warn); background: #8a6d0011; border-radius: 10px;
                padding: .6rem 1rem; margin: 0 0 1rem; font-size: .92rem; }
   .attention a { color: var(--warn); font-weight: 600; }
-  /* live preview */
+  /* dashboard widgets */
+  .big { font-size: 1.5rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .catbar { display: grid; grid-template-columns: 9rem 1fr 4.5rem; gap: .6rem;
+            align-items: center; font-size: .85rem; margin: .3rem 0; }
+  .catbar .bar { height: .55rem; border-radius: 4px; background: var(--accent);
+                 opacity: .75; min-width: 2px; }
+  .catbar .amt { text-align: right; font-variant-numeric: tabular-nums; }
+  .txrow { display: grid; grid-template-columns: 5.2rem 1fr auto auto; gap: .6rem;
+           align-items: baseline; padding: .35rem 0; border-bottom: 1px solid var(--line);
+           font-size: .87rem; }
+  .txrow:last-child { border-bottom: 0; }
+  .txrow .amt { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .txrow .amt.neg { color: inherit; }
+  .badge { display: inline-block; font-size: .72rem; padding: .08rem .5rem;
+           border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
+  .badge.cat { border-color: var(--ok); color: var(--ok); background: #1a7f3711; }
+  .badge.nocat { border-color: var(--warn); color: var(--warn); background: #8a6d0011; }
+  .badge.transfer { border-color: var(--accent); color: var(--accent); background: #2563eb11; }
+  .badge.income { border-color: var(--ok); color: var(--ok); }
+  .badge.default { opacity: .75; }
   .preview { border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
              display: flex; flex-direction: column; }
   .preview-head { padding: .6rem .9rem; font-size: .85rem; border-bottom: 1px solid var(--line);
@@ -109,16 +127,12 @@ PAGE = r"""<!doctype html>
   .prow:last-child { border-bottom: 0; }
   .prow .desc { font-weight: 500; }
   .prow .meta { opacity: .6; font-size: .78rem; font-variant-numeric: tabular-nums; }
-  .badge { display: inline-block; font-size: .75rem; padding: .1rem .5rem;
-           border-radius: 99px; border: 1px solid var(--line); margin-top: .25rem; }
-  .badge.match { border-color: var(--ok); color: var(--ok); background: #1a7f3711; }
-  .badge.nomatch { border-color: var(--warn); color: var(--warn); background: #8a6d0011; }
   footer { margin-top: 2rem; font-size: .8rem; opacity: .6;
            font-variant-numeric: tabular-nums; }
 </style></head>
 <body>
 <header>
-  <h1>beangulp · plaid <small>ingestion</small></h1>
+  <h1>beangulp · plaid <small>personal finance</small></h1>
   <div class="hdr-actions">
     <div class="envtoggle" id="envtoggle">
       <button data-env="sandbox">sandbox</button>
@@ -126,6 +140,7 @@ PAGE = r"""<!doctype html>
     </div>
     <button class="ghost" onclick="showTab('accounts')">Accounts</button>
     <button class="ghost" onclick="showTab('rules')">Rules</button>
+    <button class="ghost" onclick="showTab('review')" id="hdrReview">Review</button>
     <button class="act" id="hdrSync" onclick="hdrSync()">Sync now</button>
     <span class="status" id="hdrSyncStatus"></span>
   </div>
@@ -135,6 +150,7 @@ PAGE = r"""<!doctype html>
   <button data-tab="dashboard" class="on">Dashboard</button>
   <button data-tab="accounts">Accounts</button>
   <button data-tab="rules">Rules</button>
+  <button data-tab="review">Review</button>
   <button data-tab="sync">Sync</button>
   <button data-tab="ledger">Ledger</button>
 </nav>
@@ -144,38 +160,54 @@ PAGE = r"""<!doctype html>
   <div id="attention" class="attention" hidden></div>
   <div id="dashEmpty" class="card" hidden>
     <h3>Welcome</h3>
-    <p class="kv">No banks connected in <b id="dashEnvName"></b> yet.</p>
+    <p class="kv">No data in <b id="dashEnvName"></b> yet.</p>
     <div class="row">
       <button class="act" onclick="showTab('accounts')">Add your first bank</button>
+      <button class="ghost" onclick="backfill()">Import full history</button>
     </div>
   </div>
   <div id="dashBody" hidden>
-    <div class="card">
-      <div class="row" style="justify-content:space-between">
-        <h3 style="margin:0">Connections</h3>
-        <button class="ghost" onclick="showTab('accounts')">Manage · add a bank</button>
+    <div class="grid2" style="margin-bottom:1rem">
+      <div class="card">
+        <h3>Overview</h3>
+        <div id="dashOverview"></div>
       </div>
-      <div id="dashItems"></div>
+      <div class="card">
+        <h3>Top categories</h3>
+        <div id="dashCategories"></div>
+      </div>
     </div>
     <div class="grid2" style="margin-bottom:1rem">
       <div class="card">
-        <h3>Recent activity</h3>
-        <div id="dashActivity" class="kv"></div>
-        <div class="row" style="margin-top:.7rem">
-          <button class="ghost" onclick="showTab('ledger')">Open ledger</button>
-          <button class="ghost" onclick="showTab('sync')">Sync details</button>
-        </div>
-      </div>
-      <div class="card">
         <div class="row" style="justify-content:space-between">
-          <h3 style="margin:0">Accounts</h3>
-          <div class="row">
-            <button class="mini" onclick="loadAccounts()">refresh</button>
-            <button class="ghost" onclick="showTab('accounts')">Manage</button>
-          </div>
+          <h3 style="margin:0">Recent activity</h3>
+          <button class="ghost" onclick="showTab('ledger')">Ledger</button>
         </div>
-        <div id="dashAccounts"></div>
+        <div id="dashRecent"></div>
       </div>
+      <div>
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <h3 style="margin:0">Needs review</h3>
+            <button class="ghost" onclick="showTab('review')">Open queue</button>
+          </div>
+          <div id="dashReview"></div>
+        </div>
+        <div class="card">
+          <h3>Transfers</h3>
+          <div id="dashTransfers" class="kv"></div>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">Connections &amp; data</h3>
+        <div class="row">
+          <button class="ghost" onclick="showTab('accounts')">Manage</button>
+          <button class="ghost" onclick="showTab('sync')">Pipeline</button>
+        </div>
+      </div>
+      <div id="dashItems" class="kv"></div>
     </div>
   </div>
 </section>
@@ -186,8 +218,8 @@ PAGE = r"""<!doctype html>
     <h3>Your banks</h3>
     <div id="itemsList"></div>
     <p class="muted" style="margin-top:.6rem">Disconnecting a bank clears its stored
-      token, cursor, and account cache (generated files are kept). The item itself
-      is removed in the Plaid dashboard if ever needed.</p>
+      token, cursor, and account cache (the raw log and generated files are kept).
+      The Plaid item itself is removed in the Plaid dashboard if ever needed.</p>
   </div>
   <div class="card" id="addBankCard">
     <h3>Add a bank</h3>
@@ -198,10 +230,9 @@ PAGE = r"""<!doctype html>
       <span class="status" id="startStatus"></span>
     </div>
     <p class="muted">Products: <code>transactions</code> (add <code>investments</code>,
-       <code>liabilities</code> once enabled). The link is single-use and expires in
-       30 minutes. Plaid hosts the login page — your bank credentials never touch
-       this app. You can log into <b>several institutions in one session</b>; each
-       becomes its own connection.</p>
+       <code>liabilities</code> for card and loan accounts). The link is single-use and
+       expires in 30 minutes. Plaid hosts the login page. You can log into
+       <b>several institutions in one session</b>; each becomes its own connection.</p>
     <div id="linkCard" hidden>
       <div class="row" style="margin-top:.5rem">
         <a class="linkbtn" id="linkUrl" target="_blank" rel="noopener">Open Plaid Link</a>
@@ -234,46 +265,57 @@ PAGE = r"""<!doctype html>
       <tbody></tbody>
     </table>
     <p class="muted" id="accountsHint" hidden>✓ All accounts mapped —
-      <a href="#" onclick="showTab('sync');return false">run a sync →</a></p>
+      <a href="#" onclick="showTab('sync');return false">run the pipeline →</a></p>
   </div>
 </section>
 
-<!-- RULES (management + live preview) -->
+<!-- RULES -->
 <section id="tab-rules" class="view">
   <div class="grid2" style="align-items:start">
     <div>
       <div class="card">
-        <h3>Unruled payees (last run)</h3>
-        <p class="muted">These landed in <code>Uncategorized</code>. Click ＋ to draft
-           a rule for one.</p>
-        <div id="unruledChips" class="row">
-          <span class="muted">— no last run recorded —</span>
-        </div>
-      </div>
-      <div class="card">
-        <h3>Rules</h3>
+        <h3>Your rules</h3>
+        <p class="muted" style="margin-top:-.3rem">These win over the bundled
+           defaults (first match wins). Add one when the review queue shows a
+           payee you see often — or just use the queue's one-click button.</p>
         <table id="rulesTable">
-          <thead><tr><th>Name</th><th>Match (regex)</th><th>Account</th><th></th></tr></thead>
+          <thead><tr><th>Name</th><th>Match (regex)</th><th>Account</th><th>Bounds</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
-        <p class="muted" id="rulesEmpty">No rules yet — everything books to
-           <code>Uncategorized</code> until you add some.</p>
+        <p class="muted" id="rulesEmpty">No rules of your own yet — the bundled
+           defaults handle the common cases.</p>
       </div>
       <div class="card">
         <h3>Add a rule</h3>
         <div class="row">
-          <input type="text" id="ruleName" placeholder="name (optional)" style="width:10rem">
+          <input type="text" id="ruleName" placeholder="name (optional)" style="width:9rem">
           <input type="text" id="ruleMatch" placeholder="regex, e.g. (interest paid)"
-                 style="width:15rem">
-          <input type="text" id="ruleAccount" placeholder="e.g. Income:Interest"
                  style="width:13rem">
+          <input type="text" id="ruleAccount" placeholder="e.g. Income:Interest"
+                 style="width:11rem">
           <button class="act" onclick="addRule()">Add</button>
           <span class="status" id="ruleStatus"></span>
         </div>
+        <div class="row" style="margin-top:.5rem">
+          <label class="muted">amount ≤</label>
+          <input type="text" id="ruleLte" placeholder="12.00 (optional)" style="width:7rem">
+          <label class="muted">&gt;</label>
+          <input type="text" id="ruleGt" placeholder="50.00 (optional)" style="width:7rem">
+          <span class="muted">— e.g. gas station ≤ $12 → convenience store</span>
+        </div>
         <p class="muted" style="margin-top:.6rem">First match wins, case-insensitive,
            tested against the full description. The preview on the right updates
-           as you type.</p>
+           as you type (your draft rule is applied with top priority, as it would
+           be after adding).</p>
       </div>
+      <details class="card">
+        <summary style="cursor:pointer"><b>Bundled defaults</b>
+          <span class="muted">(applied after your rules — read-only)</span></summary>
+        <table id="defaultsTable" style="margin-top:.6rem">
+          <thead><tr><th>Name</th><th>Match</th><th>Account</th><th>Bounds</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </details>
     </div>
     <div>
       <div class="preview">
@@ -283,14 +325,13 @@ PAGE = r"""<!doctype html>
         </div>
         <div class="preview-list" id="previewList"></div>
       </div>
-      <p class="muted" style="margin-top:.6rem">Preview matches your current rules —
-         plus the rule you're drafting (it wins, as it would after adding) — against
-         the recent rows from your last sync. The engine's matcher is authoritative
-         at generation time; if a preview looks surprising, test it below before
-         adding.</p>
+      <p class="muted" style="margin-top:.6rem">Matches your current rules — plus
+         the rule you're drafting — against recent rows from the raw log. The
+         server's matcher is authoritative at recompute time.</p>
       <div class="row" style="margin-top:.5rem">
         <input type="text" id="testSample" placeholder="test: paste a description…"
-               style="width:20rem">
+               style="width:16rem">
+        <input type="text" id="testAmount" placeholder="$ (optional)" style="width:6rem">
         <button class="ghost" onclick="testRule()">Server test</button>
         <span class="status" id="testStatus"></span>
       </div>
@@ -298,17 +339,41 @@ PAGE = r"""<!doctype html>
   </div>
 </section>
 
-<!-- SYNC -->
+<!-- REVIEW (the edge-case queue) -->
+<section id="tab-review" class="view">
+  <div class="card">
+    <h3>Uncategorized rows</h3>
+    <p class="muted" style="margin-top:-.3rem">Nothing matched — these book to
+       <code>Uncategorized</code> until you decide. Pick a category and the rule
+       is created and the whole dataset recomputed. <span id="reviewCount"></span></p>
+    <div id="reviewList"></div>
+  </div>
+  <div class="card">
+    <h3>Unpaired transfer legs</h3>
+    <p class="muted" style="margin-top:-.3rem">Transfer rows with no matching
+       partner in your data. Ones with a known destination (card payments,
+       loan payments) post there directly; the rest sit in
+       <code>Assets:InTransit</code> until the partner row appears.</p>
+    <div id="unpairedList"></div>
+  </div>
+</section>
+
+<!-- SYNC / PIPELINE -->
 <section id="tab-sync" class="view">
   <div class="card">
-    <h3>Cursor sync</h3>
+    <h3>Pipeline</h3>
     <div class="row">
       <button class="act" id="syncBtn" onclick="runSync('cursor')">Fetch new rows</button>
+      <button class="ghost" onclick="doRecompute()">Recompute (no API)</button>
+      <button class="ghost" onclick="backfill()">Import full history</button>
       <span class="status" id="syncStatus"></span>
     </div>
-    <p class="muted">Runs across all connected banks. The first sync after linking
-       downloads each bank's full history; later syncs pick up only new (and
-       corrected) rows. A run with nothing new writes no file.</p>
+    <p class="muted">Fetch appends Plaid's response to the <b>raw log</b>
+       (append-only, never modified) and then recomputes. Recompute rebuilds
+       everything — categories, transfer pairs, ledger — from raw log + your
+       rules and account map, with no API calls: that's how a rule change
+       applies to the entire history.</p>
+    <div id="rawStats" class="kv" style="margin-top:.6rem"></div>
     <div id="syncResult" class="kv" style="margin-top:.8rem"></div>
   </div>
   <div class="card">
@@ -318,9 +383,8 @@ PAGE = r"""<!doctype html>
       <button class="act" onclick="runSync('range')">Re-fetch range</button>
       <span class="status" id="rangeStatus"></span>
     </div>
-    <p class="muted">Re-downloads from Plaid and writes a fresh file with your
-       <i>current</i> rules applied — use this after adding payee rules. It does
-       not move the sync cursor.</p>
+    <p class="muted">Re-downloads a range into the raw log and recomputes — use
+       this after adding rules to pick up rows that changed at the bank.</p>
   </div>
   <div class="card">
     <h3>On a schedule</h3>
@@ -336,8 +400,9 @@ PAGE = r"""<!doctype html>
     <ul class="filelist" id="fileList"></ul>
     <p class="muted" id="ledgerFile"></p>
     <pre class="ledger" id="ledgerPre">—</pre>
-    <p class="muted">Validate with: <code>bean-check &lt;file&gt;</code> (beancount 3.x).
-       Bank balances are in the header comments for reconciliation.</p>
+    <p class="muted">The current ledger is recomputed from the raw log; the
+       timestamped files are past snapshots. Validate with
+       <code>bean-check &lt;file&gt;</code> (beancount 3.x).</p>
   </div>
 </section>
 
@@ -346,10 +411,16 @@ PAGE = r"""<!doctype html>
 <script>
 let ENV = 'production';
 let pollTimer = null;
-let STATE = null;      // last /state response (dashboard cache)
-let RULES = [];        // current rule list
-let RECENT = [];       // real recent rows for the live preview
+let STATE = null;
+let USER_RULES = [];
+let RECENT = [];
 const $ = id => document.getElementById(id);
+const fmtMoney = v => {
+  const n = Number(v);
+  return n.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function showTab(name){
   document.querySelectorAll('#tabs button').forEach(b =>
@@ -359,6 +430,7 @@ function showTab(name){
   if (name === 'dashboard') loadDashboard();
   if (name === 'accounts') { loadItems(); loadAccounts(); }
   if (name === 'rules') { loadRules(); loadPreview(); }
+  if (name === 'review') loadReview();
   if (name === 'sync') loadCron();
   if (name === 'ledger') loadFiles();
 }
@@ -370,6 +442,7 @@ function setEnv(env){
   document.querySelectorAll('#envtoggle button').forEach(b =>
     b.classList.toggle('on', b.dataset.env === env));
   poll();
+  if (document.querySelector('section.view.on')?.id === 'tab-dashboard') loadDashboard();
 }
 document.querySelectorAll('#envtoggle button').forEach(b =>
   b.addEventListener('click', () => setEnv(b.dataset.env)));
@@ -384,9 +457,6 @@ async function api(path, body){
   if (!r.ok) throw new Error(j.error || r.status);
   return j;
 }
-const fmtBal = v => v == null ? '—' :
-  Number(v).toLocaleString(undefined, {minimumFractionDigits: 2});
-const fmtDate = s => s ? new Date(s).toLocaleString() : '—';
 
 /* --- state + link-session polling ------------------------------------------- */
 
@@ -468,7 +538,7 @@ async function exchangeManual(){
 
 async function disconnect(item_id){
   if (!confirm('Disconnect this bank (clear its stored token, cursor, ' +
-               'account cache)? Generated files are kept.')) return;
+               'account cache)? The raw log and generated files are kept.')) return;
   try {
     await api('/disconnect', {env: ENV, item_id});
     poll();
@@ -478,86 +548,105 @@ async function disconnect(item_id){
 /* --- dashboard ---------------------------------------------------------------- */
 
 async function loadDashboard(){
-  try {
-    const st = await api(`/state?env=${ENV}`);
-    const files = await api(`/files?env=${ENV}`);
-    STATE = st;
-    $('dashEnvName').textContent = ENV;
-    const items = st.items || [];
-    $('dashEmpty').hidden = items.length > 0;
-    $('dashBody').hidden = items.length === 0;
-    if (!items.length){ loadAttention(st); return; }
+  let d;
+  try { d = await api(`/dashboard?env=${ENV}`); } catch(e){ return; }
+  const s = d.summary || {};
+  const items = d.items || [];
+  $('dashEnvName').textContent = ENV;
+  $('dashEmpty').hidden = !!(d.raw && d.raw.current_rows);
+  $('dashBody').hidden = !(d.raw && d.raw.current_rows);
+  if (!d.raw || !d.raw.current_rows){
+    $('attention').hidden = true;
+    return;
+  }
 
-    // connections
-    const di = $('dashItems');
-    di.innerHTML = '';
-    for (const it of items){
-      const div = document.createElement('div');
-      div.className = 'kv'; div.style.marginBottom = '.35rem';
-      div.innerHTML = `<span class="ok">✓</span> <b>${esc(it.institution || it.item_id)}</b>` +
-        ` <span class="muted">· ${it.accounts} account(s) · linked ${esc(it.linked || '?')}</span>`;
-      di.appendChild(div);
-    }
-
-    // recent activity
-    const ls = st.last_sync;
-    const da = $('dashActivity');
-    if (ls){
-      const unruled = (ls.unruled || []).length;
-      da.innerHTML =
-        `<div><b>${fmtDate(ls.at)}</b> · ${esc(ls.mode)} sync</div>` +
-        `<div>${esc(ls.summary)}</div>` +
-        (ls.file ? `<div>wrote <code>${esc(ls.file)}</code></div>` : '') +
-        (unruled
-          ? `<div class="wait">${unruled} unruled payee(s) — ` +
-            `<a href="#" onclick="showTab('rules');return false">add rules →</a></div>`
-          : '<div class="ok">✓ nothing unruled</div>');
-    } else {
-      da.innerHTML = '<span class="muted">No syncs yet — ' +
-        '<a href="#" onclick="showTab(\'sync\');return false">run the first one →</a></span>';
-    }
-    if (files.files.length)
-      da.innerHTML += `<div class="muted">${files.files.length} generated file(s), ` +
-        `newest ${esc(files.files[0].name)}</div>`;
-
-    // accounts at a glance
-    const da2 = $('dashAccounts');
-    da2.innerHTML = '';
-    const accs = st.accounts || [];
-    if (!accs.length)
-      da2.innerHTML = '<span class="muted">—</span>';
-    for (const a of accs.slice(0, 12)){
-      const div = document.createElement('div');
-      div.className = 'kv'; div.style.marginBottom = '.3rem';
-      const status = a.mapped
-        ? `<span class="muted">${esc(a.path)}</span>`
-        : `<span class="wait">unmapped</span>`;
-      div.innerHTML = `<b>${esc(a.name || a.id)}</b> ` +
-        `<span class="muted">${esc(a.institution || '')} **${esc(a.mask || '')}</span>` +
-        ` <span style="float:right">${fmtBal(a.balance)} ${esc(a.currency || '')} ${status}</span>`;
-      da2.appendChild(div);
-    }
-    if (accs.length > 12)
-      da2.innerHTML += `<div class="muted">+ ${accs.length - 12} more…</div>`;
-
-    loadAttention(st);
-  } catch(e){ /* dashboard is best-effort */ }
-}
-
-function loadAttention(st){
-  const accs = (st.accounts || []);
-  const unmapped = accs.filter(a => !a.mapped).length;
-  const unruled = ((st.last_sync || {}).unruled || []).length;
+  // attention strip
+  const unmapped = (d.accounts || []).filter(a => !a.mapped).length;
   const bits = [];
   if (unmapped) bits.push(`<a href="#" onclick="showTab('accounts');return false">${unmapped} account(s) unmapped →</a>`);
-  if (unruled) bits.push(`<a href="#" onclick="showTab('rules');return false">${unruled} unruled payee(s) →</a>`);
-  if ((st.items || []).length && !st.last_sync)
-    bits.push(`<a href="#" onclick="showTab('sync');return false">no syncs yet →</a>`);
-  const box = $('attention');
+  if (d.review_count) bits.push(`<a href="#" onclick="showTab('review');return false">${d.review_count} row(s) need review →</a>`);
+  if ((d.unpaired_transfers || []).length) bits.push(`<a href="#" onclick="showTab('review');return false">${d.unpaired_transfers.length} unpaired transfer leg(s) →</a>`);
+  const att = $('attention');
   if (bits.length){
-    box.innerHTML = '<b>Needs attention:</b> ' + bits.join(' &nbsp;·&nbsp; ');
-    box.hidden = false;
-  } else box.hidden = true;
+    att.innerHTML = '<b>Needs attention:</b> ' + bits.join(' &nbsp;·&nbsp; ');
+    att.hidden = false;
+  } else att.hidden = true;
+
+  // overview
+  const byCat = d.by_category || {};
+  let spend = 0, income = 0;
+  for (const [k, v] of Object.entries(byCat)){
+    if (k.startsWith('Expenses:')) spend += Number(v);
+    else if (k.startsWith('Income:')) income += Number(v);
+  }
+  $('dashOverview').innerHTML =
+    `<div class="row" style="gap:2rem">` +
+    `<div><div class="muted">spending (all time)</div><div class="big">−$${fmtMoney(spend)}</div></div>` +
+    `<div><div class="muted">income (all time)</div><div class="big ok">+$${fmtMoney(income)}</div></div>` +
+    `<div><div class="muted">rows</div><div class="big">${s.rows ?? 0}</div></div>` +
+    `</div>` +
+    `<div class="muted" style="margin-top:.5rem">` +
+    `${s.posted ?? 0} posted · ${s.pending ?? 0} pending · ` +
+    `${s.transfers_paired ?? 0} paired transfers · ` +
+    `raw log: ${d.raw.batches} batch(es), ${d.raw.raw_rows} raw row(s)</div>` +
+    (d.last_recompute ? `<div class="muted">last recompute ${new Date(d.last_recompute.at).toLocaleString()} (hash ${esc(d.last_recompute.hash)})</div>` : '');
+
+  // top categories
+  const cats = Object.entries(byCat)
+    .filter(([k]) => k.startsWith('Expenses:'))
+    .sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const max = cats.length ? Number(cats[0][1]) : 1;
+  $('dashCategories').innerHTML = cats.length
+    ? cats.map(([k, v]) =>
+        `<div class="catbar"><span title="${esc(k)}">${esc(k.split(':').slice(1).join(':'))}</span>` +
+        `<div class="bar" style="width:${Math.max(2, 100 * Number(v) / max)}%"></div>` +
+        `<span class="amt">$${fmtMoney(v)}</span></div>`).join('')
+    : '<span class="muted">no categorized spending yet</span>';
+
+  // recent
+  $('dashRecent').innerHTML = (d.recent || []).length
+    ? d.recent.slice(0, 15).map(txRow).join('')
+    : '<span class="muted">no rows yet</span>';
+
+  // review
+  const rev = d.review_count || 0;
+  $('dashReview').innerHTML = rev
+    ? `<div class="wait"><b>${rev}</b> row(s) nothing categorized — ` +
+      `<a href="#" onclick="showTab('review');return false">decide the edge cases →</a></div>`
+    : '<div class="ok">✓ everything categorized</div>';
+
+  // transfers
+  const up = d.unpaired_transfers || [];
+  $('dashTransfers').innerHTML =
+    `<div>${s.transfers_paired ?? 0} paired (rendered as direct transfers)` +
+    ` · <b>${up.length}</b> unpaired leg(s)</div>` +
+    up.slice(0, 3).map(t =>
+      `<div class="muted">· ${esc(t.date)} ${esc(t.name)} ${fmtMoney(t.amount)} ` +
+      `(${esc(t.account_path)})</div>`).join('');
+
+  // connections + data
+  const di = $('dashItems');
+  di.innerHTML = (items || []).map(it =>
+    `<span class="ok">✓</span> <b>${esc(it.institution || it.item_id)}</b> ` +
+    `<span class="muted">· ${it.accounts} account(s) · linked ${esc(it.linked || '?')}</span>  `
+  ).join('');
+}
+
+function txRow(r){
+  const amt = Number(r.amount);
+  const label = r.kind === 'transfer-paired' ? 'paired transfer'
+    : r.kind === 'transfer' ? 'transfer'
+    : r.category ? r.category.split(':').slice(1).join(':') : 'Uncategorized';
+  const cls = r.kind === 'transfer-paired' || r.kind === 'transfer' ? 'transfer'
+    : (r.category && r.category.startsWith('Income:')) ? 'income'
+    : r.category ? 'cat' : 'nocat';
+  const src = r.rule_source === 'default' ? ' (default)' : '';
+  return `<div class="txrow">` +
+    `<span class="muted">${esc((r.date || '').slice(0, 10))}</span>` +
+    `<span title="${esc(r.rule || '')}${src}">${esc(r.name || '(no description)')}</span>` +
+    `<span class="badge ${cls}">${esc(label)}</span>` +
+    `<span class="amt">${amt >= 0 ? '−' : '+'}$${fmtMoney(Math.abs(amt))}</span>` +
+    `</div>`;
 }
 
 /* --- accounts ------------------------------------------------------------------- */
@@ -566,7 +655,6 @@ async function loadAccounts(){
   const s = $('accountsStatus');
   try {
     const r = await api(`/accounts?env=${ENV}`);
-    STATE = await api(`/state?env=${ENV}`);
     const unmapped = r.accounts.filter(a => !a.mapped).length;
     s.textContent = r.accounts.length + ' account(s)' +
       (unmapped ? ' · ' + unmapped + ' unmapped' : ' · all mapped');
@@ -580,7 +668,7 @@ async function loadAccounts(){
       tr.innerHTML =
         `<td>${esc(a.name || a.id)}</td><td>${esc(a.institution || '')}</td>` +
         `<td>${esc(a.mask || '')}</td>` +
-        `<td>${esc(a.type || '')}/${esc(a.subtype || '')}</td><td>${fmtBal(a.balance)}</td>` +
+        `<td>${esc(a.type || '')}/${esc(a.subtype || '')}</td><td>${fmtMoney(a.balance)}</td>` +
         `<td><input type="text" id="path-${esc(a.id)}" value="${esc(a.path || '')}" ` +
           `placeholder="${a.mapped ? '' : '(unmapped)'}"></td>` +
         `<td><button class="ghost" onclick="saveMap('${esc(a.id)}')">Save</button></td>`;
@@ -592,8 +680,10 @@ async function loadAccounts(){
 async function saveMap(id){
   const path = $('path-' + id).value.trim();
   if (!path) return;
-  try { await api('/accounts/map', {env: ENV, account_id: id, path}); }
-  catch(e){ alert(e.message); }
+  try {
+    const r = await api('/accounts/map', {env: ENV, account_id: id, path});
+    await api('/recompute', {env: ENV});
+  } catch(e){ alert(e.message); }
 }
 
 async function initMap(){
@@ -609,43 +699,33 @@ async function initMap(){
 async function loadRules(){
   try {
     const r = await api(`/rules?env=${ENV}`);
-    RULES = r.rules;
+    USER_RULES = r.rules.filter(x => x._source === 'user');
+    const defaults = r.rules.filter(x => x._source === 'default');
     const tb = $('rulesTable').querySelector('tbody');
     tb.innerHTML = '';
-    $('rulesEmpty').style.display = RULES.length ? 'none' : 'block';
-    for (const rule of RULES){
+    $('rulesEmpty').style.display = USER_RULES.length ? 'none' : 'block';
+    for (const rule of USER_RULES){
       const tr = document.createElement('tr');
       tr.innerHTML =
         `<td>${esc(rule.name)}</td><td><code>${esc(rule.match)}</code></td>` +
-        `<td>${esc(rule.account)}</td>` +
+        `<td>${esc(rule.account)}</td><td>${boundsTxt(rule)}</td>` +
         `<td><button class="mini" onclick="deleteRule('${esc(rule.name)}')">delete</button></td>`;
       tb.appendChild(tr);
     }
-    const chips = $('unruledChips');
-    chips.innerHTML = '';
-    const unruled = (r.last_sync && r.last_sync.unruled) || [];
-    if (!unruled.length){
-      chips.innerHTML = r.last_sync
-        ? '<span class="muted">✓ nothing unruled in the last run</span>'
-        : '<span class="muted">— no last run recorded —</span>';
-    }
-    for (const payee of unruled){
-      const span = document.createElement('span');
-      span.className = 'chip';
-      span.innerHTML = `<span>${esc(payee)}</span>`;
-      const b = document.createElement('button');
-      b.textContent = '+'; b.title = 'draft a rule for this payee';
-      b.onclick = () => prefillRule(payee);
-      span.appendChild(b);
-      chips.appendChild(span);
+    const dtb = $('defaultsTable').querySelector('tbody');
+    dtb.innerHTML = '';
+    for (const rule of defaults){
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        `<td>${esc(rule.name)}</td><td><code>${esc(rule.match)}</code></td>` +
+        `<td>${esc(rule.account)}</td><td>${boundsTxt(rule)}</td>`;
+      dtb.appendChild(tr);
     }
   } catch(e){ /* non-fatal */ }
 }
-
-function prefillRule(payee){
-  $('ruleMatch').value = payee.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  $('ruleAccount').focus();
-}
+const boundsTxt = r => (r['amount-lte'] ? '≤ ' + esc(r['amount-lte']) : '') +
+                      (r['amount-lte'] && r['amount-gt'] ? ' · ' : '') +
+                      (r['amount-gt'] ? '> ' + esc(r['amount-gt']) : '');
 
 async function addRule(){
   const s = $('ruleStatus');
@@ -653,11 +733,16 @@ async function addRule(){
     name: $('ruleName').value.trim(),
     match: $('ruleMatch').value.trim(),
     account: $('ruleAccount').value.trim()};
+  const lte = $('ruleLte').value.trim(), gt = $('ruleGt').value.trim();
+  if (lte) body['amount-lte'] = lte;
+  if (gt) body['amount-gt'] = gt;
   try {
     const r = await api('/rules/add', body);
-    s.textContent = 'added ' + r.name + ' ✓'; s.className = 'status ok';
-    $('ruleName').value = ''; $('ruleMatch').value = ''; $('ruleAccount').value = '';
-    loadRules(); loadPreview();
+    s.textContent = 'added ✓ · recomputed ' + (r.review ?? '?') + ' now need review';
+    s.className = 'status ok';
+    $('ruleName').value = $('ruleMatch').value = $('ruleAccount').value =
+      $('ruleLte').value = $('ruleGt').value = '';
+    loadRules(); loadPreview(); loadDashboard();
   } catch(e){ s.textContent = e.message; s.className = 'status err'; }
 }
 
@@ -672,11 +757,12 @@ async function testRule(){
   const sample = $('testSample').value.trim();
   if (!sample) return;
   try {
-    const r = await api('/rules/test', {env: ENV, sample});
+    const r = await api('/rules/test',
+      {env: ENV, sample, amount: $('testAmount').value.trim()});
     if (r.matched)
       { s.textContent = '→ ' + r.matched + ' · ' + r.account; s.className = 'status ok'; }
     else
-      { s.textContent = 'no match (would book to Uncategorized)'; s.className = 'status wait'; }
+      { s.textContent = 'no match (would need review)'; s.className = 'status wait'; }
   } catch(e){ s.textContent = e.message; s.className = 'status err'; }
 }
 
@@ -685,30 +771,42 @@ async function testRule(){
 function activeRules(){
   const m = $('ruleMatch').value.trim();
   const a = $('ruleAccount').value.trim();
-  const out = RULES.slice();
+  const lte = $('ruleLte').value.trim();
+  const gt = $('ruleGt').value.trim();
+  const out = [
+    ...USER_RULES.map(r => ({...r, _source: 'user'})),
+    ...loadRulesCache().map(r => ({...r, _source: 'default'})),
+  ];
   if (m && a){
-    try { new RegExp(m, 'i'); out.unshift({name: '(draft)', match: m, account: a}); }
-    catch(e){ /* draft regex not valid yet — ignore in preview */ }
+    try { new RegExp(m, 'i'); out.unshift({name: '(draft)', match: m, account: a,
+      'amount-lte': lte || undefined, 'amount-gt': gt || undefined}); }
+    catch(e){ /* draft regex not valid yet */ }
   }
   return out;
 }
+let DEFAULTS_CACHE = [];
+function loadRulesCache(){ return DEFAULTS_CACHE; }
 
-function matchAny(rules, text){
+function matchAny(rules, text, amount){
   for (const r of rules){
-    try { if (new RegExp(r.match, 'i').test(text)) return r; } catch(e){}
+    try { if (!new RegExp(r.match, 'i').test(text)) continue; } catch(e){ continue; }
+    if (r['amount-lte'] != null && amount != null && amount > Number(r['amount-lte'])) continue;
+    if (r['amount-gt'] != null && amount != null && amount <= Number(r['amount-gt'])) continue;
+    return r;
   }
   return null;
-}
-
-function acctName(id){
-  const a = (STATE && STATE.accounts || []).find(x => x.id === id);
-  return a ? (a.name || a.id) : (id || '');
 }
 
 async function loadPreview(){
   let r;
   try { r = await api(`/recent?env=${ENV}`); } catch(e){ return; }
   RECENT = r.rows;
+  // refresh defaults cache for the preview's matching
+  try {
+    const rr = await api(`/rules?env=${ENV}`);
+    DEFAULTS_CACHE = rr.rules.filter(x => x._source === 'default');
+    if (!USER_RULES.length) loadRules();
+  } catch(e){}
   renderPreview();
 }
 
@@ -717,49 +815,166 @@ function renderPreview(){
   $('previewCount').textContent = RECENT.length ? RECENT.length + ' rows' : '';
   if (!RECENT.length){
     list.innerHTML = '<div class="prow"><span class="muted">No transaction data yet.</span><br>' +
-      'Run a sync to pull recent rows and enable the preview.</div>' +
-      '<div class="prow"><button class="act" onclick="syncForPreview()">Run sync</button></div>';
+      'Run a sync — or <b>Import full history</b> from the Sync tab — and the ' +
+      'preview fills with your real rows.</div>';
     return;
   }
   const rules = activeRules();
   list.innerHTML = '';
   for (const row of RECENT){
     const text = [row.name, row.official_name, row.payee].filter(Boolean).join(' ');
-    const m = matchAny(rules, text);
+    const amt = Math.abs(Number(row.amount));
+    const m = matchAny(rules, text, amt);
     const div = document.createElement('div');
     div.className = 'prow';
     div.innerHTML =
       `<div class="desc">${esc(text || '(no description)')}</div>` +
-      `<div class="meta">${esc(row.date || '')} · ${fmtBal(row.amount)} USD · ` +
-      `${esc(acctName(row.account_id))}${row.pending ? ' · pending' : ''}</div>` +
+      `<div class="meta">${esc(row.date || '')} · $${fmtMoney(amt)} · ` +
+      `${esc(row.account_id || '')}</div>` +
       (m
-        ? `<span class="badge match">→ ${esc(m.name)} · ${esc(m.account)}</span>`
-        : `<span class="badge nomatch">→ Uncategorized</span>`);
+        ? `<span class="badge ${m._source === 'default' ? 'cat default' : 'cat'}">→ ` +
+          `${esc(m.account)}${m._source === 'default' ? ' (default)' : ''}</span>`
+        : `<span class="badge nocat">→ needs review</span>`);
     list.appendChild(div);
   }
 }
 
-for (const id of ['ruleMatch', 'ruleAccount'])
+for (const id of ['ruleMatch', 'ruleAccount', 'ruleLte', 'ruleGt'])
   $(id).addEventListener('input', renderPreview);
 
-async function syncForPreview(){
-  await runSync('cursor');
-  loadPreview();
+/* --- review queue ----------------------------------------------------------------- */
+
+async function loadReview(){
+  let d;
+  try { d = await api(`/review?env=${ENV}`); } catch(e){ return; }
+  $('reviewCount').textContent = d.count
+    ? d.count + ' row(s)' : '— empty, nothing to decide';
+  const knownCats = [...new Set(RECENT.map(r => r.category).filter(Boolean))]
+    .sort();
+  const dl = document.createElement('datalist');
+  dl.id = 'catList';
+  dl.innerHTML = [...new Set([...knownCats,
+    'Expenses:Groceries','Expenses:Gas','Expenses:Convenience',
+    'Expenses:FastFood','Expenses:Restaurants','Expenses:Shopping',
+    'Expenses:Utilities','Expenses:Insurance','Expenses:Phone',
+    'Expenses:Fitness','Expenses:Medical','Expenses:Auto','Expenses:Travel',
+    'Income:Payroll','Income:Interest','Liabilities:CreditCard',
+    'Liabilities:Mortgage','Liabilities:StudentLoan',
+    'Assets:InTransit'])].map(c => `<option value="${esc(c)}">`).join('');
+  $('reviewList').innerHTML = '';
+  if (dl.parentNode) dl.remove();
+  $('reviewList').appendChild(dl);
+  if (!d.rows.length){
+    $('reviewList').innerHTML =
+      '<span class="ok">✓ nothing waiting</span>';
+  }
+  for (const r of d.rows){
+    const div = document.createElement('div');
+    div.style.marginBottom = '.6rem';
+    div.innerHTML =
+      `<div class="txrow" style="border:0">` +
+      `<span class="muted">${esc((r.date || '').slice(0, 10))}</span>` +
+      `<span>${esc(r.name || '(no description)')}</span>` +
+      `<span></span>` +
+      `<span class="amt">−$${fmtMoney(Math.abs(Number(r.amount)))}</span></div>` +
+      `<div class="row" style="margin:-.3rem 0 0 5.2rem">` +
+      `<input list="catList" type="text" placeholder="category, e.g. Expenses:Groceries" ` +
+      `class="revAcct" style="width:18rem" value="">` +
+      `<button class="mini" onclick="assignReview(this)">Categorize</button>` +
+      `<span class="status revStatus"></span></div>`;
+    $('reviewList').appendChild(div);
+  }
+  const ul = $('unpairedList');
+  ul.innerHTML = (d.unpaired_transfers || []).length
+    ? d.unpaired_transfers.map(t =>
+        `<div class="kv" style="margin:.3rem 0">· ${esc(t.date)} ${esc(t.name)} ` +
+        `$${fmtMoney(Math.abs(Number(t.amount)))} — ${esc(t.account_path)}</div>`).join('')
+    : '<span class="muted">none</span>';
 }
 
-/* --- sync ------------------------------------------------------------------------ */
+async function assignReview(btn){
+  // the generated row is: outer div > (.txrow, .row > (input, button, status))
+  const div = btn.parentElement.parentElement;
+  const row = div.querySelector('.txrow');
+  const acct = div.querySelector('.revAcct').value.trim();
+  const status = div.querySelector('.revStatus');
+  if (!acct){ status.textContent = 'pick a category first'; status.className = 'status wait'; return; }
+  const payee = row.children[1].textContent;
+  btn.disabled = true;
+  status.textContent = 'creating rule + recomputing…'; status.className = 'status wait';
+  try {
+    const r = await api('/review/assign', {env: ENV, payee, account: acct});
+    status.textContent = 'done — ' + (r.review ?? '?') + ' left to review';
+    status.className = 'status ok';
+    loadReview(); loadDashboard();
+  } catch(e){
+    status.textContent = e.message; status.className = 'status err';
+    btn.disabled = false;
+  }
+}
+
+/* --- sync / pipeline ----------------------------------------------------------------- */
 
 function loadCron(){
   api(`/state?env=${ENV}`).then(st => {
     $('cronLine').textContent =
-      `30 6 * * * cd ${st.app_dir} && python3 -m beangulp_plaid --env ${ENV} fetch >> out/cron.log 2>&1`;
+      `30 6 * * * cd ${st.app_dir} && python3 -m beangulp_plaid --env ${ENV} fetch >> out/server.log 2>&1`;
+    loadRawStats();
   }).catch(() => {});
+}
+
+async function loadRawStats(){
+  try {
+    const d = await api(`/dashboard?env=${ENV}`);
+    const r = d.raw || {};
+    $('rawStats').innerHTML = r.batches
+      ? `<b>raw log:</b> ${r.batches} batch(es) · ${r.raw_rows} raw row(s) · ` +
+        `${r.current_rows} current row(s) — append-only, never modified. ` +
+        `Derived: ${d.summary?.posted ?? 0} posted, ${d.review_count ?? 0} to review.`
+      : '<span class="muted">raw log is empty — fetch or import full history first.</span>';
+  } catch(e){}
+}
+
+async function doRecompute(){
+  const s = $('syncStatus');
+  s.textContent = 'recomputing…'; s.className = 'status wait';
+  try {
+    const r = await api('/recompute', {env: ENV});
+    s.textContent = `done ✓ ${r.rows} rows, ${r.review} to review, ` +
+      `${r.transfers_paired} paired — ${r.changed ? 'ledger changed' : 'no change'}`;
+    s.className = 'status ok';
+    showPipelineResult(r);
+    loadRawStats(); loadDashboard();
+  } catch(e){ s.textContent = e.message; s.className = 'status err'; }
+}
+
+async function backfill(){
+  const s = $('syncStatus');
+  s.textContent = 'importing full history (this can take a minute)…';
+  s.className = 'status wait';
+  try {
+    const r = await api('/backfill', {env: ENV});
+    s.textContent = `done ✓ ${r.fetched} rows imported — ${r.report}`;
+    s.className = 'status ok';
+    showPipelineResult(r);
+    loadRawStats(); loadDashboard();
+  } catch(e){ s.textContent = e.message; s.className = 'status err'; }
+}
+
+function showPipelineResult(r){
+  $('syncResult').innerHTML =
+    `<div>${esc(r.report || 'no rows')}</div>` +
+    (r.changed === false ? '<div>nothing changed — no rewrite</div>'
+      : `<div>ledger: <code>${esc((r.ledger || '').split('/').pop())}</code></div>`) +
+    (r.review != null ? `<div>${r.review} row(s) need review</div>` : '') +
+    (r.transfers_paired != null ? `<div>${r.transfers_paired} paired transfer(s), ` +
+      `${r.transfers_unpaired} unpaired leg(s)</div>` : '');
 }
 
 async function runSync(mode){
   const s = $(mode === 'range' ? 'rangeStatus' : 'syncStatus');
   const h = $('hdrSyncStatus');
-  const btn = $(mode === 'range' ? null : 'syncBtn');
+  const btn = mode === 'range' ? null : $('syncBtn');
   if (btn) btn.disabled = true;
   s.textContent = 'running…'; s.className = 'status wait';
   h.textContent = 'syncing…'; h.className = 'status wait';
@@ -770,18 +985,8 @@ async function runSync(mode){
     s.textContent = 'done ✓'; s.className = 'status ok';
     h.textContent = 'sync done ✓'; h.className = 'status ok';
     setTimeout(() => { h.textContent = ''; }, 4000);
-    $('syncResult').innerHTML =
-      `<div>${esc(r.report || 'no rows')}</div>` +
-      (r.file ? `<div>wrote <code>${esc(r.file)}</code></div>`
-              : '<div>nothing new — no file written</div>') +
-      (r.count != null ? `<div>${r.count} rows in range</div>` : '') +
-      (r.new != null ? `<div>${r.new} new row(s)</div>` : '') +
-      (r.seen == 0
-        ? '<div class="muted">No rows returned at all — if this is a brand-new ' +
-          'connection, the bank can take a few seconds to report its history. ' +
-          'Try again.</div>'
-        : '');
-    poll();
+    showPipelineResult(r);
+    loadRawStats(); poll(); loadDashboard();
   } catch(e){
     s.textContent = e.message; s.className = 'status err';
     h.textContent = 'sync failed'; h.className = 'status err';
@@ -806,7 +1011,7 @@ async function loadFiles(){
     }
     for (const f of r.files){
       const li = document.createElement('li');
-      li.innerHTML = `<span>${esc(f.name)}</span>` +
+      li.innerHTML = `<span>${esc(f.name)}${f.derived ? ' <span class="badge cat">current</span>' : ''}</span>` +
         `<span class="muted">${new Date(f.mtime*1000).toLocaleString()} · ${Math.max(1, Math.round(f.size/1024))} KB</span>`;
       li.onclick = () => showFile(f.name, li);
       ul.appendChild(li);
@@ -824,9 +1029,6 @@ async function showFile(name, li){
     $('ledgerFile').textContent = r.file;
   } catch(e){ $('ledgerPre').textContent = e.message; }
 }
-
-function esc(s){ return String(s ?? '').replace(/[&<>"']/g,
-  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 // default range start: 90 days ago
 (() => {

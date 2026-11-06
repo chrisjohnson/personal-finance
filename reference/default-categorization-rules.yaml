@@ -1,0 +1,155 @@
+# Default categorization rules (public, Rule-1-safe).
+#
+# These are the out-of-the-box rules the beangulp_plaid rules engine applies
+# after the household's own rules (first match wins, user rules first). They
+# contain only nationally-known merchant names and generic bank/issuer labels
+# — nothing relationship-revealing: no household bank names, no employers, no
+# card issuers the household uses, no personal names, no amounts.
+#
+# Rule schema (same as config/rules.json, plus two optional bounds):
+#   name:         unique label
+#   match:        case-insensitive regex, searched in the full description
+#   account:      beancount path for the offset posting
+#   amount-lte:   only when |amount| <= bound (decimal string)
+#   amount-gt:    only when |amount| >  bound (decimal string)
+#
+# Special target: `Assets:InTransit` marks the row as a transfer between the
+# owner's own accounts with an unknown destination; the pipeline pairs such
+# legs by (amount, date) and renders unmatched ones through the InTransit
+# clearing accounts.
+
+# --- income -----------------------------------------------------------------
+
+- name: interest
+  match: "interest (paid|credited|earned)"
+  account: Income:Interest
+
+- name: payroll
+  match: "\\bpayroll\\b"
+  account: Income:Payroll
+
+- name: tax-refund
+  match: "tax (refund|rebate)|^IRS|state (tax )?refund"
+  account: Income:TaxRefund
+
+# --- internal transfers (paired by the pipeline) -----------------------------
+
+- name: bank-internal-transfer
+  match: "funds transfer|internal transfer|internet transfer|transfer to own|to own account|transfer (to|from) (savings|checking)"
+  account: Assets:InTransit
+
+# --- gas vs. convenience-store (amount-dependent) ----------------------------
+# The same merchant is a gas purchase at the pump and a convenience-store
+# purchase at the shop; the amount is the practical discriminator. Order
+# matters: the small-amount rule must come first.
+
+- name: gas-station-small
+  match: "(marathon|speedway|chevron|exxon|\\bsshell\\b|shell|texaco|circle k|\\b76\\b|pilot|amoco|love's|quiktrip|get go|quicktrip)"
+  account: Expenses:Convenience
+  amount-lte: "12.00"
+
+- name: gas
+  match: "(marathon|speedway|chevron|exxon|\\bsshell\\b|shell|texaco|circle k|\\b76\\b|pilot|amoco|love's|quiktrip|get go|quicktrip)"
+  account: Expenses:Gas
+
+- name: at-the-pump
+  match: "at[ .-]?the[ .-]?pump|atpump"
+  account: Expenses:Gas
+
+# --- groceries & food ---------------------------------------------------------
+
+- name: groceries
+  match: "(\\bkroger\\b|walmart|food lion|giant eagle|hy-?vee|\\bIGA\\b|safeway|albertsons|trader joe|whole foods|publix|k mart|kmart|aldi|costco)"
+  account: Expenses:Groceries
+
+- name: meal-kit
+  match: "hellof?resh|blue apron|factor_|everyplate"
+  account: Expenses:Groceries
+
+- name: food-delivery
+  match: "doordash|uber eats|grubhub|postmates"
+  account: Expenses:Restaurants
+
+- name: fast-food
+  match: "(mcdonald|wendy's|subway|dunkin|raising cane|chipotle|burger king|papa john|domino's|jack in the box|five guys|carls jr|taco bell|kfc|poizon)"
+  account: Expenses:FastFood
+
+- name: convenience-store
+  match: "(dollar general|family dollar|walgreens|\\bcvs\\b|7-eleven|\\b711\\b|quick stop|genuines|crispy?|food 4 less)"
+  account: Expenses:Convenience
+
+- name: shopping
+  match: "(amazon|\\btarget\\b|best buy|home depot|lowe's|office depot|staples|walmart.com)"
+  account: Expenses:Shopping
+
+- name: clothing
+  match: "(\\btorrid\\b|old navy|\\bgap\\b|uniqlo|fasteners?|clothing|apparel)"
+  account: Expenses:Clothing
+
+# --- fixed costs ---------------------------------------------------------------
+
+- name: utilities
+  match: "(gas (of|bill)|electric(ity)?|water (bill|and sewer)|\\bsewer\\b|broadband|internet (service|bill|fee)|utility (bill|payment))"
+  account: Expenses:Utilities
+
+- name: phone
+  match: "(google fi|\\bverizon\\b|\\batt\\b|tmobile|t-mobile|cricket wireless)"
+  account: Expenses:Phone
+
+- name: software
+  match: "(linode|akamai|\\baws\\b|digitalocean|\\bgoogle\\b (one|play|cloud)|microsoft|subscription)"
+  account: Expenses:Software
+
+- name: insurance
+  match: "(insurance|\\bins(urance)? prem|\\bp&c\\b)"
+  account: Expenses:Insurance
+
+- name: mortgage
+  match: "mortgage|fanniemae|freddiemae|home loan"
+  account: Liabilities:Mortgage
+
+- name: student-loan
+  match: "(student (loan|ln|loan pmt)|neloan|sallie mae|\\bneloans\\b|dept education)"
+  account: Liabilities:StudentLoan
+
+# --- credit-card payments: a payment is NOT a new expense ----------------------
+# The expense was booked when the card transaction occurred. A payment moves
+# money from a bank account to the card liability, so it books as a transfer
+# to the (generic) card account; the household refines the target to its own
+# card path with a user rule (issuer names stay private).
+
+- name: credit-card-payment
+  match: "(card (online )?payment|credit card (payment|autopay|pmt)|\\bautopay payment\\b)"
+  account: Liabilities:CreditCard
+
+# --- health & auto ---------------------------------------------------------------
+
+- name: medical
+  match: "(dental|pharmacy|medicare|medical|optical|\\bcvs\\b pharmacy)"
+  account: Expenses:Medical
+
+- name: auto
+  match: "(auto(motive|care)?|oil change|\\btire\\b|brakes?|registration|title (fee|pmt))"
+  account: Expenses:Auto
+
+# --- living ------------------------------------------------------------------------
+
+- name: fitness
+  match: "(planet fitness|\\bymca\\b|equinox|anytime fitness|gold's gym)"
+  account: Expenses:Fitness
+
+- name: dining-out
+  match: "(restaurant|\\bgrill\\b|brewery|winery|\\bbar\\b and |catering)"
+  account: Expenses:Restaurants
+
+- name: travel-lodging
+  match: "(marriott|\\bhilton\\b|home2? suites|airbnb|expedia|booking\\.com|campground|\\bcamp\\b gr)"
+  account: Expenses:Travel
+
+# NOTE: deliberately NOT covered by defaults (they go to the review queue —
+# the "ask me the few edge cases" set):
+#   * P2P payments (zelle/venmo/cashapp) — could be income, expense, or transfer
+#   * Payroll with employer-specific names — the employer name is private
+#   * Anything institution-specific (the household's own bank's internal labels
+#     beyond the generic "funds transfer")
+#   * Ambiguous local merchants

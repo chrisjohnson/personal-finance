@@ -58,25 +58,73 @@ def _description(tx: dict) -> str:
     return " ".join(str(tx.get(k) or "") for k in ("name", "official_name", "payee")).strip()
 
 
-def _match_rule(tx: dict, rules: list[dict]) -> tuple[str, str] | None:
+def _amount_rule_ok(rule: dict, amount: Decimal | None) -> bool:
+    """Optional amount conditions on a rule. Absent condition = no bound."""
+    if amount is None:
+        return True
+    if (low := rule.get("amount-lte")) is not None and amount > Decimal(str(low)):
+        return False
+    if (high := rule.get("amount-gt")) is not None and amount <= Decimal(str(high)):
+        return False
+    return True
+
+
+def _match_rule_full(tx: dict, rules: list[dict]) -> tuple[str, str, str] | None:
+    """(rule_name, account, source) for the first rule whose conditions hold."""
     text = _description(tx)
+    amount = amount_of(tx) if tx.get("amount") is not None else None
     for rule in rules:
         pattern = rule.get("match") or ""
         try:
             if re.search(pattern, text, re.IGNORECASE):
-                return rule.get("name") or pattern, rule["account"]
+                if _amount_rule_ok(rule, amount):
+                    return (rule.get("name") or pattern, rule["account"],
+                            rule.get("_source") or "user")
         except re.error as e:
             raise ValueError(f"rule {rule.get('name')!r}: bad regex {pattern!r}: {e}") from None
     return None
 
 
-def match_payee(rules: list[dict], text: str) -> tuple[str, str] | None:
+def _match_rule(tx: dict, rules: list[dict]) -> tuple[str, str] | None:
+    m = _match_rule_full(tx, rules)
+    return (m[0], m[1]) if m else None
+
+
+def match_payee(rules: list[dict], text: str,
+                amount: str | Decimal | None = None) -> tuple[str, str] | None:
     """Public wrapper: which rule (name, account) matches this description?
 
-    Used by the web UI's rule tester so the UI and the renderer can never
-    drift apart.
+    Used by the web UI's rule tester and the live preview so the UI and the
+    renderer can never drift apart. ``amount`` enables the amount-bound
+    conditions (e.g. gas-station under $12 -> convenience).
     """
-    return _match_rule({"name": text}, rules)
+    tx = {"name": text}
+    if amount is not None:
+        tx["amount"] = str(Decimal(str(amount)).quantize(Decimal("0.01")))
+    return _match_rule(tx, rules)
+
+
+def load_all_rules() -> list[dict]:
+    """User rules (private config) first, then bundled defaults.
+
+    First match wins, so a user rule shadows a default with the same
+    pattern. Each rule is tagged ``_source`` (user|default) for the UI.
+    """
+    import yaml
+    rules = []
+    for r in config.load_rules():
+        r = dict(r)
+        r["_source"] = "user"
+        rules.append(r)
+    try:
+        default_file = config.reference_file("default-categorization-rules.yaml")
+        for r in yaml.safe_load(default_file.read_text()) or []:
+            r = dict(r)
+            r["_source"] = "default"
+            rules.append(r)
+    except (FileNotFoundError, yaml.YAMLError):
+        pass  # defaults are an enhancement, not a dependency
+    return rules
 
 
 def recipe_depository(tx: dict, account_path: str, rules: list[dict]) -> Block:

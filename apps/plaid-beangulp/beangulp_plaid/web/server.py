@@ -36,7 +36,9 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib import parse
 
-from .. import config, engine, plaid, recipes, state
+from decimal import Decimal, InvalidOperation
+
+from .. import config, engine, pipeline, plaid, rawlog, recipes, state
 from ..plaid import PlaidError
 from .ui import PAGE
 
@@ -66,7 +68,10 @@ def log(msg: str) -> None:
             f.write(line)
     except Exception:
         pass
-    print(line, end="", file=sys.stderr)
+    # stderr echo only for interactive runs; when `serve`'s stderr is
+    # redirected into server.log itself, the echo would double every line.
+    if sys.stderr.isatty():
+        print(line, end="", file=sys.stderr)
 
 
 # --- link session lifecycle ------------------------------------------------------
@@ -164,6 +169,31 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log(f"http {self.address_string()} {fmt % args}")
 
+    # -- derived-layer accessors -------------------------------------------------
+
+    def _derived_doc(self, env: str) -> dict:
+        path = config.OUT_DIR / "derived" / env / "categorized.json"
+        if path.exists():
+            try:
+                return json.loads(path.read_text())
+            except (json.JSONDecodeError, OSError):
+                pass
+        return {}
+
+    def _derived_rows(self, env: str) -> list[dict]:
+        rows = [r for r in (self._derived_doc(env).get("rows") or [])
+                if not r.get("pending")]
+        rows.sort(key=lambda r: (r.get("date") or ""), reverse=True)
+        return rows[:200]
+
+    def _legacy_files(self, env: str) -> list[dict]:
+        files = list(config.OUT_DIR.glob(f"sync-{env}-*.bean")) \
+            + list(config.OUT_DIR.glob(f"transactions-{env}-*.bean"))
+        listing = [{"name": p.name, "size": p.stat().st_size,
+                    "mtime": int(p.stat().st_mtime)} for p in files]
+        listing.sort(key=lambda f: f["mtime"], reverse=True)
+        return listing
+
     # -- GET --------------------------------------------------------------------
 
     def do_GET(self):
@@ -210,47 +240,70 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(st)
             elif path == "/rules":
                 self._json({
-                    "rules": config.load_rules(),
+                    "rules": recipes.load_all_rules(),
                     "last_sync": state.load_state(env).get("last_sync"),
                 })
             elif path == "/recent":
-                st = state.load_state(env)
-                rows = st.get("recent") or []
+                rows = self._derived_rows(env)
                 self._json({
                     "rows": rows,
                     "count": len(rows),
-                    "has_sync": bool(st.get("last_sync")),
+                    "has_sync": bool(rows),
+                })
+            elif path == "/review":
+                doc = self._derived_doc(env)
+                rows = [r for r in (doc.get("rows") or []) if r["kind"] == "review"]
+                rows.sort(key=lambda r: (r.get("date") or ""), reverse=True)
+                self._json({
+                    "rows": rows,
+                    "count": len(rows),
+                    "unpaired_transfers": doc.get("unpaired_transfers") or [],
+                })
+            elif path == "/dashboard":
+                doc = self._derived_doc(env)
+                st = engine.status(env)
+                raw = rawlog.log_stats(env)
+                files = self._legacy_files(env)
+                rows = [r for r in (doc.get("rows") or []) if r["kind"] != "pending"]
+                rows.sort(key=lambda r: (r.get("date") or ""), reverse=True)
+                self._json({
+                    "items": st["items"],
+                    "accounts": st["accounts"],
+                    "summary": doc.get("summary") or {},
+                    "by_category": doc.get("summary", {}).get("by_category") or {},
+                    "recent": rows[:50],
+                    "review_count": len([r for r in (doc.get("rows") or [])
+                                         if r["kind"] == "review"]),
+                    "unpaired_transfers": doc.get("unpaired_transfers") or [],
+                    "raw": raw,
+                    "last_sync": state.load_state(env).get("last_sync"),
+                    "last_recompute": state.load_state(env).get("last_recompute"),
+                    "files": len(files),
                 })
             elif path == "/files":
-                env_dir = config.OUT_DIR
-                files = [
-                    *env_dir.glob(f"sync-{env}-*.bean"),
-                    *env_dir.glob(f"transactions-{env}-*.bean"),
-                ]
-                listing = [
-                    {"name": p.name, "size": p.stat().st_size,
-                     "mtime": int(p.stat().st_mtime)}
-                    for p in files
-                ]
-                listing.sort(key=lambda f: f["mtime"], reverse=True)
+                listing = self._legacy_files(env)
+                derived = config.OUT_DIR / "derived" / env / "ledger.bean"
+                if derived.exists():
+                    listing.insert(0, {"name": "ledger.bean", "derived": True,
+                                       "size": derived.stat().st_size,
+                                       "mtime": int(derived.stat().st_mtime)})
                 self._json({"files": listing})
             elif path == "/ledger":
-                env_dir = config.OUT_DIR
                 wanted = os.path.basename(qs.get("file") or "")  # no traversal
-                files = [
-                    *env_dir.glob(f"sync-{env}-*.bean"),
-                    *env_dir.glob(f"transactions-{env}-*.bean"),
-                ]
-                if not files:
-                    self._json({"file": None, "text": None}, 404)
-                    return
-                if wanted:
-                    target = next((p for p in files if p.name == wanted), None)
-                    if not target:
-                        self._json({"error": "no such file"}, 404)
+                derived = config.OUT_DIR / "derived" / env / "ledger.bean"
+                if not wanted or wanted == "ledger.bean":
+                    if not derived.exists():
+                        self._json({"file": None, "text": None}, 404)
                         return
-                else:
-                    target = max(files, key=lambda p: p.stat().st_mtime)
+                    self._json({"file": "ledger.bean",
+                                "text": derived.read_text()})
+                    return
+                files = list(config.OUT_DIR.glob(f"sync-{env}-*.bean")) \
+                    + list(config.OUT_DIR.glob(f"transactions-{env}-*.bean"))
+                target = next((p for p in files if p.name == wanted), None)
+                if not target:
+                    self._json({"error": "no such file"}, 404)
+                    return
                 self._json({"file": target.name, "text": target.read_text()})
             else:
                 self._json({"error": "not found"}, 404)
@@ -291,9 +344,15 @@ class Handler(BaseHTTPRequestHandler):
                 mappings = config.load_account_map()
                 changed = 0
                 for acct_id, brief in briefs.items():
-                    # Stale first-generation drafts (Assets:TODO:*) are
-                    # unreviewed placeholders — safe to re-draft.
-                    stale = str(mappings.get(acct_id) or "").startswith("Assets:TODO:")
+                    # Stale drafts are safe to re-draft: the first-generation
+                    # Assets:TODO:* placeholders, and any path the app's own
+                    # validator rejects (such drafts predate the current
+                    # beancount-3 grammar and can never have been a
+                    # user-validated choice). User-edited, valid paths are
+                    # never touched.
+                    cur = str(mappings.get(acct_id) or "")
+                    stale = cur.startswith("Assets:TODO:") \
+                        or (bool(cur) and not config.valid_account_path(cur))
                     if acct_id not in mappings or stale:
                         mappings[acct_id] = config.draft_account_path(
                             brief.get("name"), brief.get("institution"))
@@ -325,6 +384,33 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     summary = engine.fetch(env)
                 self._json(summary)
+            elif path == "/recompute":
+                result = pipeline.recompute(env)
+                self._json(result)
+            elif path == "/backfill":
+                result = engine.backfill(env)
+                self._json(result)
+            elif path == "/review/assign":
+                payee = str(body.get("payee") or "").strip()
+                account = str(body.get("account") or "").strip()
+                if not payee or not account:
+                    self._json({"error": "payee and account required"}, 400)
+                    return
+                if not config.valid_account_path(account):
+                    self._json({"error": f"not a valid beancount path: {account!r}"}, 400)
+                    return
+                pattern = re.escape(payee)
+                name = "review:" + config._slugify(payee)[:40]
+                rules = config.load_rules()
+                if any(r.get("name") == name for r in rules):
+                    self._json({"error": f"a rule named {name!r} already exists — "
+                                         "edit the rules instead"}, 409)
+                    return
+                rules.append({"name": name, "match": pattern, "account": account})
+                config.save_rules(rules)
+                log(f"[{env}] review assign: {name!r} -> {account}")
+                result = pipeline.recompute(env)
+                self._json({"ok": True, "name": name, **result})
             elif path == "/rules/add":
                 name = str(body.get("name") or "").strip()
                 pattern = str(body.get("match") or "").strip()
@@ -337,16 +423,28 @@ class Handler(BaseHTTPRequestHandler):
                 except re.error as e:
                     self._json({"error": f"bad regex: {e}"}, 400)
                     return
+                rule = {"name": name, "match": pattern, "account": account}
+                for bound in ("amount-lte", "amount-gt"):
+                    v = str(body.get(bound) or "").strip()
+                    if v:
+                        try:
+                            Decimal(v)
+                            rule[bound] = v
+                        except InvalidOperation:
+                            self._json({"error": f"{bound} must be a decimal"}, 400)
+                            return
                 rules = config.load_rules()
                 if not name:
                     name = f"rule-{len(rules) + 1}"
+                    rule["name"] = name
                 if any(r.get("name") == name for r in rules):
                     self._json({"error": f"a rule named {name!r} already exists"}, 400)
                     return
-                rules.append({"name": name, "match": pattern, "account": account})
+                rules.append(rule)
                 config.save_rules(rules)
                 log(f"[{env}] rule added: {name} /{pattern}/ -> {account}")
-                self._json({"ok": True, "name": name})
+                result = pipeline.recompute(env)
+                self._json({"ok": True, "name": name, **result})
             elif path == "/rules/delete":
                 name = str(body.get("name") or "").strip()
                 rules = config.load_rules()
@@ -356,10 +454,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 config.save_rules(kept)
                 log(f"[{env}] rule deleted: {name}")
-                self._json({"ok": True})
+                result = pipeline.recompute(env)
+                self._json({"ok": True, **result})
             elif path == "/rules/test":
                 sample = str(body.get("sample") or "").strip()
-                matched = recipes.match_payee(config.load_rules(), sample)
+                amount = str(body.get("amount") or "").strip() or None
+                matched = recipes.match_payee(recipes.load_all_rules(), sample,
+                                              amount=amount)
                 self._json({
                     "matched": matched[0] if matched else None,
                     "account": matched[1] if matched else None,

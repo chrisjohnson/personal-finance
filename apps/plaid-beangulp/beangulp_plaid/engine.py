@@ -17,10 +17,10 @@ cursor is only saved after the .bean is written.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config, plaid, render, state
+from . import config, plaid, pipeline, rawlog, state
 from .plaid import PlaidError
 
 
@@ -76,7 +76,7 @@ def _balances(briefs: dict[str, dict], mappings: dict[str, str]) -> dict:
     out = {}
     for acct_id, brief in briefs.items():
         path = mappings.get(acct_id) or (
-            f"Assets:Unmapped:{brief.get('type') or 'unknown'}-{brief.get('mask') or '??????'}"
+            config.unmapped_path(brief.get("type"), brief.get("mask"))
         )
         out[acct_id] = (path, brief.get("balance"), brief.get("currency"))
     return out
@@ -86,50 +86,27 @@ def _item_ids(st: dict) -> str:
     return ",".join(sorted(state.items(st)))
 
 
-RECENT_CAP = 200
-
-
-def _recent_rows(transactions: list[dict]) -> list[dict]:
-    """The newest rows, compacted for the UI's rule-preview panel.
-
-    Cached in state (0600, gitignored — same tier as out/*.bean) so the
-    preview works offline and without extra API calls.
-    """
-    rows = sorted(transactions, key=lambda t: t.get("date") or "",
-                  reverse=True)
-    return [{
-        "id": str(t.get("transaction_id")),
-        "date": t.get("date"),
-        "name": t.get("name"),
-        "official_name": t.get("official_name"),
-        "payee": t.get("payee"),
-        "amount": str(t.get("amount")),
-        "account_id": t.get("account_id"),
-        "pending": bool(t.get("pending")),
-    } for t in rows[:RECENT_CAP]]
-
-
 def fetch(env: str, out_dir: Path | None = None) -> dict:
-    """One cursor-sync run across all connected items. Returns a summary."""
+    """One cursor-sync run across all connected items. Returns a summary.
+
+    The sync is an *ingestion* step only: every page is appended to the
+    immutable raw log. All transformation (categorization, transfer
+    pairing, ledger) happens in pipeline.recompute, which rebuilds the
+    derived layer from raw + config — so a run with nothing new produces
+    no changes and no rewrite, and a config change can be applied to the
+    whole history by recomputing.
+    """
     st = state.require_state(env)
-    out_dir = out_dir or config.OUT_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     briefs, info = refresh_accounts(env)
-    mappings = config.load_account_map()
-    rules = config.load_rules()
 
-    collected: dict[str, dict] = {}
-    removed_ids: set[str] = set()
-    seen: dict[str, set[str]] = {}
+    fetched = 0
+    new = 0
+    removed = 0
     pages = 0
-    cursors: dict[str, str] = {}
     for item_id, item in state.items(st).items():
         start_cursor = item.get("cursor") or ""
         cursor = start_cursor
         restarts = 0
-        payload: dict = {}
-        item_ids: set[str] = set()
         while True:
             try:
                 payload = plaid.transactions_sync(env, item["access_token"], cursor)
@@ -144,124 +121,155 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
                     cursor = start_cursor
                     continue
                 raise
-            for key in ("added", "modified"):
-                for tx in payload.get(key) or []:
-                    tid = str(tx["transaction_id"])
-                    collected[tid] = tx
-                    item_ids.add(tid)
             pages += 1
+            fetched += len(payload.get("added") or []) \
+                + len(payload.get("modified") or [])
+            new += len(payload.get("added") or [])
+            removed += len(payload.get("removed") or [])
+            rawlog.append_batch(env, item_id, payload,
+                                endpoint="transactions/sync",
+                                cursor_start=cursor,
+                                cursor_end=payload.get("next_cursor") or "")
+            cursor = payload.get("next_cursor") or ""
             if not payload.get("has_more") or pages >= 25:
                 break
-            cursor = payload["next_cursor"]
-        removed_ids |= {str(r["transaction_id"])
-                        for r in payload.get("removed") or []}
-        cursors[item_id] = payload.get("next_cursor") or cursor
-        known = set(item.get("seen") or [])
-        seen[item_id] = (known | item_ids) - removed_ids
+        item["cursor"] = cursor
 
-    transactions = [t for t in collected.values()
-                    if t["transaction_id"] not in removed_ids]
-    # Only genuinely new rows count as "there is something to post": an item
-    # whose history fits in one sync page can never advance its cursor, so
-    # without this filter every cron run would re-write the same file.
-    new_ids: set[str] = set()
-    for item_id, it in state.items(st).items():
-        new_ids |= seen[item_id] - set(it.get("seen") or [])
-    transactions_new = [t for t in transactions
-                        if str(t["transaction_id"]) in new_ids]
+    state.save_state(env, st)
+    result = pipeline.recompute(env)
 
     summary: dict = {
         "env": env,
         "items": info,
         "pages": pages,
-        "seen": len(transactions),
-        "new": len(transactions_new),
-        "removed": len(removed_ids),
-        "file": None,
+        "seen": result["rows"],
+        "new": new,
+        "removed": removed,
+        "file": result["ledger"] if result["changed"] else None,
+        "report": result["report"],
     }
-
-    last = {
-        "at": _now(), "mode": "cursor", "file": None,
-        "summary": f"{len(transactions)} rows seen, nothing new to post",
+    summary.update({k: result[k] for k in
+                    ("rows", "posted", "pending", "review",
+                     "transfers_paired", "transfers_unpaired", "changed")})
+    st["last_sync"] = {
+        "at": _now(), "mode": "cursor",
+        "file": result["ledger"].split("/")[-1] if result["changed"] else None,
+        "summary": result["report"],
         "unruled": [],
     }
-    posted = [t for t in transactions_new if not t.get("pending")]
-    if posted:
-        meta = {
-            "endpoint": "transactions/sync",
-            "item_id": _item_ids(st),
-            "env": env,
-            "start": min(t["date"] for t in posted),
-            "end": date.today().isoformat(),
-            "fetched_at": _now(),
-        }
-        text, report = render.render_bean(
-            transactions_new, briefs, mappings, rules,
-            _balances(briefs, mappings), meta,
-        )
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = out_dir / f"sync-{env}-{stamp}.bean"
-        path.write_text(text)
-        summary["file"] = str(path)
-        summary["report"] = report.summary()
-        last = {
-            "at": _now(), "mode": "cursor", "file": path.name,
-            "summary": report.summary(), "unruled": report.unrulled,
-        }
-
-    for item_id in state.items(st):
-        st["items"][item_id]["cursor"] = cursors.get(item_id, "")
-        st["items"][item_id]["seen"] = sorted(seen[item_id])
-    st["last_sync"] = last
-    st["recent"] = _recent_rows(transactions)
     state.save_state(env, st)
     return summary
 
 
+def _transactions_get_pages(env: str, token: str, start: str, end: str):
+    """Yield (page_n, payload) for every page of /transactions/get.
+
+    /transactions/get is paginated: keep following ``next_cursor`` until it
+    comes back equal to the cursor we sent (Plaid's end-of-range signal).
+    Callers append one raw-log batch per page.
+    """
+    cursor = ""
+    for page_n in range(1, 1001):
+        payload = plaid.transactions_get(env, token, start, end,
+                                         start_cursor=cursor or None)
+        yield page_n, payload, cursor
+        next_cursor = payload.get("next_cursor") or ""
+        if not next_cursor or next_cursor == cursor:
+            return
+        cursor = next_cursor
+
+
 def history(env: str, start: str, end: str, account: str | None = None,
             out_dir: Path | None = None) -> dict:
-    """/transactions/get over a date range, merged across all items."""
+    """/transactions/get over a date range. The rows enter the raw log (as
+    ``added`` — replay dedupes by id), then the derived layer is rebuilt,
+    so the range re-fetch applies the CURRENT rules to the whole dataset."""
     st = state.require_state(env)
-    out_dir = out_dir or config.OUT_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for item_id, item in state.items(st).items():
+        for page_n, payload, cursor_sent in _transactions_get_pages(
+                env, item["access_token"], start, end):
+            txs = payload.get("transactions") or []
+            if account:
+                txs = [t for t in txs if t.get("account_id") == account]
+            if not txs:
+                continue
+            batch = {"request_id": payload.get("request_id") or "",
+                     "added": txs, "modified": [], "removed": []}
+            rawlog.append_batch(env, item_id, batch,
+                                endpoint=f"transactions/get {start}..{end} page {page_n}",
+                                cursor_start=cursor_sent,
+                                cursor_end=payload.get("next_cursor") or "")
+            count += len(txs)
 
-    transactions: list[dict] = []
-    for item in state.items(st).values():
-        payload = plaid.transactions_get(env, item["access_token"], start, end)
-        transactions.extend(payload.get("transactions") or [])
-    if account:
-        transactions = [t for t in transactions
-                        if t.get("account_id") == account]
-
-    briefs, info = refresh_accounts(env)
-    mappings = config.load_account_map()
-    rules = config.load_rules()
-    meta = {
-        "endpoint": "transactions/get",
-        "item_id": _item_ids(st),
-        "env": env,
-        "start": start,
-        "end": end,
-        "fetched_at": _now(),
-    }
-    text, report = render.render_bean(
-        transactions, briefs, mappings, rules,
-        _balances(briefs, mappings), meta,
-    )
-    path = out_dir / f"transactions-{env}-{start}..{end}.bean"
-    path.write_text(text)
+    refresh_accounts(env)
+    result = pipeline.recompute(env)
+    st = state.load_state(env)
     st["last_sync"] = {
-        "at": _now(), "mode": "range", "file": path.name,
-        "summary": report.summary(), "unruled": report.unrulled,
+        "at": _now(), "mode": "range",
+        "file": result["ledger"].split("/")[-1] if result["changed"] else None,
+        "summary": result["report"], "unruled": [],
     }
-    st["recent"] = _recent_rows(transactions)
     state.save_state(env, st)
     return {
         "env": env,
-        "file": str(path),
-        "count": len(transactions),
-        "report": report.summary(),
+        "file": result["ledger"] if result["changed"] else None,
+        "count": count,
+        "report": result["report"],
+        "changed": result["changed"],
     }
+
+
+def backfill(env: str) -> dict:
+    """One-time (or re-run) full-history import, into the raw log, then
+    recompute.
+
+    Uses /transactions/sync from the FIRST (empty) cursor — the same full
+    initial sync the very first connect performs. /transactions/get
+    deliberately returns less history for freshly-linked items (the bank's
+    history is still being assembled), which makes it the wrong tool for a
+    backfill. Each page is appended as its own raw-log batch; replay dedupes
+    by transaction id, so re-running is idempotent and only ever adds rows.
+
+    After the run, each item's cursor sits at the end of its full history,
+    so subsequent cursor-syncs pick up exactly where the backfill stopped.
+    """
+    st = state.require_state(env)
+    count = 0
+    for item_id, item in state.items(st).items():
+        cursor = ""
+        pages = 0
+        while True:
+            try:
+                payload = plaid.transactions_sync(env, item["access_token"],
+                                                  cursor)
+            except PlaidError as e:
+                if "MUTATION_DURING_PAGINATION" not in (e.code or "").upper():
+                    raise
+                cursor = ""  # restart the full walk once
+            pages += 1
+            rawlog.append_batch(
+                env, item_id, payload,
+                endpoint="transactions/sync (backfill from first cursor)",
+                cursor_start=cursor,
+                cursor_end=payload.get("next_cursor") or "")
+            count += len(payload.get("added") or [])
+            cursor = payload.get("next_cursor") or ""
+            if not payload.get("has_more") or pages >= 25:
+                break
+        item["cursor"] = cursor
+    state.save_state(env, st)
+    refresh_accounts(env)
+    result = pipeline.recompute(env)
+    st = state.load_state(env)
+    st["last_sync"] = {
+        "at": _now(), "mode": "backfill",
+        "file": result["ledger"].split("/")[-1] if result["changed"] else None,
+        "summary": f"backfilled {count} rows; {result['report']}",
+        "unruled": [],
+    }
+    state.save_state(env, st)
+    return {**result, "fetched": count}
 
 
 def disconnect_item(env: str, item_id: str) -> bool:

@@ -117,8 +117,12 @@ def _save_json(path: Path, obj: dict) -> None:
 # Beancount account path: colon-separated segments of [A-Za-z0-9_-+.],
 # each starting with an alphanumeric. No spaces — "Assets:Bank:Checking
 # Account" would produce a .bean file that does not parse.
+# beancount 3.x account grammar, verified against the parser: every segment
+# starts with an UPPERCASE letter; the rest is letters, digits, hyphens.
+# (Underscores, dots and plus signs are NOT accepted by beancount 3.x, and
+# lowercase-leading segments are a syntax error.)
 ACCOUNT_PATH_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_\-+.]*(?::[A-Za-z0-9][A-Za-z0-9_\-+.]*)*$"
+    r"^[A-Z][A-Za-z0-9-]*(?::[A-Z][A-Za-z0-9-]*)*$"
 )
 
 
@@ -127,8 +131,25 @@ def valid_account_path(path: str) -> bool:
 
 
 def _slugify(text: str) -> str:
-    """Lowercase + hyphenate: 'Shared Spending Old' -> 'shared-spending-old'."""
+    """Lowercase + hyphenate (for rule names, not account paths).
+
+    'Shared Spending Old' -> 'shared-spending-old'
+    """
     return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+
+
+def _path_segment(text: str) -> str:
+    """Beancount-3-safe path segment from a human name.
+
+    The words are used verbatim — only the separators become hyphens and
+    each word is capitalized, because beancount 3.x requires every account
+    segment to start with an uppercase letter:
+
+        'Shared Spending Old' -> 'Shared-Spending-Old'
+        'Example Bank'        -> 'Example-Bank'
+    """
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", (text or "").strip()) if w]
+    return "-".join(w[:1].upper() + w[1:] for w in words)
 
 
 def draft_account_path(name: str, institution: str | None) -> str:
@@ -136,18 +157,31 @@ def draft_account_path(name: str, institution: str | None) -> str:
 
     The institution becomes its own segment; a leading '<institution> -'
     prefix on the name is dropped as redundant (the name is otherwise used
-    verbatim, only lowercased and hyphenated):
+    verbatim, hyphenated and capitalized to satisfy beancount 3.x):
 
-        ('USAA - Shared Spending Old', 'USAA') -> 'Assets:Bank:usaa:shared-spending-old'
+        ('Example Bank - Shared Savings Old', 'Example Bank')
+            -> 'Assets:Bank:Example-Bank:Shared-Savings-Old'
 
     Drafts are starting points to edit to taste — they never claim to be
     the household's chart of accounts.
     """
-    inst = _slugify(institution) or "bank"
+    inst = _path_segment(institution) or "Bank"
     label = (name or "").strip()
     if institution and label.lower().startswith(institution.strip().lower()):
         label = label[len(institution.strip()):].lstrip(" -–—")
-    return f"Assets:Bank:{inst}:{_slugify(label) or 'account'}"
+    return f"Assets:Bank:{inst}:{_path_segment(label) or 'Account'}"
+
+
+def unmapped_path(acct_type: str | None, mask: str | None) -> str:
+    """Fallback path for an account with no mapping yet.
+
+    Always a valid beancount-3 path, always visibly a placeholder:
+        ('depository', '3058') -> 'Assets:Unmapped:Depository-3058'
+        (None, None)           -> 'Assets:Unmapped:Account'
+    """
+    t = _path_segment(acct_type) or "Account"
+    m = str(mask or "")
+    return f"Assets:Unmapped:{t}" + (f"-{m}" if m else "")
 
 
 def load_account_map() -> dict[str, str]:

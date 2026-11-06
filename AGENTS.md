@@ -17,6 +17,34 @@ separate **private** repository. The private repository never gets a remote on
 any third-party host — if it has one at all, it is a bare repo on the household
 NAS. Never push data anywhere else.
 
+## Operating protocol — how agents drive the software
+
+The applications in this repository (e.g. `apps/plaid-beangulp`) **own their
+own data**: config files, state stores, ingested records, generated ledgers,
+raw logs. An agent working on or with the software follows a strict three-tier
+change policy:
+
+1. **Change by changing the code, always when you can.** If the right fix is
+   a behavior, default, or interface change, fix it in the source, test it,
+   and let the running software pick it up. The code is the durable
+   expression of intent.
+2. **Change by using the app, when you must.** Configuration and state are
+   changed only through the application's own interfaces — its web UI, its
+   HTTP API, or its CLI. The app validates, persists, and (where it
+   recomputes) regenerates downstream artifacts consistently.
+3. **Never hand-edit an app's data stores.** No direct writes to a
+   configuration file, state file, raw log, generated ledger, or any other
+   artifact the application owns — not even "temporarily", not even to
+   unblock a test. Inspect them freely (reading is how you diagnose),
+   modify them only through tier 1 or 2. If a test needs isolated data,
+   point the app at a temporary directory via its supported configuration,
+   don't repoint or rewrite the real one.
+
+Why: the software layer must be able to **fully recompute** its derived data
+any time the logic or configuration changes (rules engine, account maps,
+rendering). Hand-edited stores break that invariant silently — a byte that
+no code path wrote is a byte no recompute can explain.
+
 ## Rule 1 — no personal data, ever
 
 Nothing personal may enter this repository, in **any** file: code, comments,

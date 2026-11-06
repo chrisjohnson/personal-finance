@@ -38,7 +38,13 @@ def intransit_account(tx: dict) -> str:
     ref = transfer_ref(tx)
     if ref:
         # Reference numbers may contain characters that are unsafe in a
-        # beancount account path; sanitize conservatively.
-        safe = "".join(c if (c.isalnum() or c in "-_") else "-" for c in ref)
+        # beancount account path; sanitize to the beancount-3 segment
+        # charset ([A-Za-z0-9-], uppercase-leading) conservatively.
+        safe = "".join(c if (c.isalnum() or c == "-") else "-" for c in ref)
+        safe = safe.strip("-")
+        if safe:
+            safe = safe[:1].upper() + safe[1:]
+        else:
+            safe = "Ref"
         return f"{INTRANSIT}:{safe}"
     return UNMATCHED

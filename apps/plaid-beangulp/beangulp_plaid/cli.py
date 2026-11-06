@@ -90,15 +90,43 @@ def cmd_transactions(args) -> None:
     if start > end:
         raise SystemExit(f"start {start} is after end {end}")
     r = engine.history(args.env, start, end, account=args.account)
-    print(f"wrote {r['file']}  ({r['count']} rows: {r['report']})")
+    if r["file"]:
+        print(f"range fetch({args.env}): {r['count']} rows into the raw log; "
+              f"recomputed ledger {r['file']}  ({r['report']})")
+    else:
+        print(f"range fetch({args.env}): {r['count']} rows; nothing changed "
+              f"({r['report']})")
 
 
 def cmd_fetch(args) -> None:
     r = engine.fetch(args.env)
     if r["file"]:
-        print(f"fetch({args.env}): wrote {r['file']}  ({r['report']})")
+        print(f"fetch({args.env}): +{r['new']} new row(s); "
+              f"recomputed ledger {r['file']}  ({r['report']})")
     else:
-        print(f"fetch({args.env}): no new posted transactions (cursor advanced)")
+        print(f"fetch({args.env}): +{r['new']} new row(s); nothing changed "
+              f"({r['report']})")
+
+
+def cmd_recompute(args) -> None:
+    from . import pipeline
+    r = pipeline.recompute(args.env)
+    print(f"recompute({args.env}): {r['rows']} rows, "
+          f"{r['posted']} posted, {r['pending']} pending, "
+          f"{r['review']} to review, "
+          f"{r['transfers_paired']} paired transfers, "
+          f"{r['transfers_unpaired']} unpaired legs; "
+          f"{'changed' if r['changed'] else 'no change'} "
+          f"(hash {r['hash']})")
+    print(f"  ledger: {r['ledger']}")
+
+
+def cmd_backfill(args) -> None:
+    r = engine.backfill(args.env)
+    print(f"backfill({args.env}): {r['fetched']} rows fetched; "
+          f"{r['rows']} total, {r['posted']} posted, {r['review']} to review; "
+          f"{'changed' if r['changed'] else 'no change'}")
+    print(f"  ledger: {r['ledger']}")
 
 
 def cmd_status(args) -> None:
@@ -191,8 +219,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--account", default=None, help="only this Plaid account id")
     s.set_defaults(func=cmd_transactions)
 
-    s = sub.add_parser("fetch", help="cron-friendly cursor sync; writes out/sync-<env>-<stamp>.bean")
+    s = sub.add_parser("fetch", help="cron-friendly cursor sync; appends to the raw log and recomputes")
     s.set_defaults(func=cmd_fetch)
+
+    s = sub.add_parser("recompute", help="rebuild the derived layer + ledger from the raw log (no API calls)")
+    s.set_defaults(func=cmd_recompute)
+
+    s = sub.add_parser("backfill", help="one-time full-history import (first-cursor sync) into the raw log")
+    s.set_defaults(func=cmd_backfill)
 
     s = sub.add_parser("status", help="show stored state for the environment")
     s.set_defaults(func=cmd_status)

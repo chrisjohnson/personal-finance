@@ -1,9 +1,11 @@
 # plaid-beangulp
 
-The ingestion front end for this repository's new direction: **Plaid →
-beancount ledger**, with no middle pipeline. A bank connection is made once
-(Plaid Link), transactions stream in on a cursor, and each run writes a
-self-contained `.bean` file you can `bean-check` on its own.
+The ingestion front end for this repository: **Plaid → beancount ledger**,
+with a small, re-runnable transformation pipeline in between. Connect a bank
+once (Plaid Link); every sync appends the bank's raw answer to an
+append-only log; everything else — categories, transfer pairs, the ledger —
+is **recomputed from that log plus your configuration**, any time, with no
+API calls.
 
 Written in plain terms because accounting is not a prerequisite:
 
@@ -15,6 +17,28 @@ Written in plain terms because accounting is not a prerequisite:
   real bank.
 - **Cursor sync** — Plaid remembers "where we last got to" and only sends
   new rows (plus any corrections to old rows). Safe to run on a schedule.
+
+## The pipeline in one paragraph
+
+1. **Ingest** (`fetch` / `backfill`): every Plaid response is appended,
+   verbatim, to an **append-only raw log**
+   (`out/raw/<env>/<item_id>/sync-<timestamp>.jsonl`). Nothing in the log is
+   ever modified, rewritten, or deleted.
+2. **Replay**: the log is folded into the current set of rows — `added`
+   inserts, `modified` replaces, `removed` deletes. The fold is
+   deterministic: batches replay in (timestamp, sequence) order, so the same
+   log always yields the same rows.
+3. **Recompute** (`recompute`): rules are applied, transfers are paired, and
+   the derived layer is rewritten from scratch —
+   `out/derived/<env>/categorized.json` (the dashboard's data source) and
+   `out/derived/<env>/ledger.bean`. No API calls.
+4. **No-op detection**: if the new ledger is byte-identical to the last
+   one, nothing is rewritten and the run reports `no change`.
+
+The consequence you get from this: **change a rule, a category, or an
+account mapping, and the entire history re-categorizes itself** on the next
+recompute. The raw data is never touched, so the recompute is always
+available — that is the whole point.
 
 ## What you need
 
@@ -42,25 +66,36 @@ Written in plain terms because accounting is not a prerequisite:
    python3 -m beangulp_plaid --env sandbox sandbox-item
    ```
 
-   This creates a sandbox item at the test bank `ins_109508`
-   ("First Platypus Bank", a public Plaid test institution) with the
+   This creates a sandbox item at a Plaid test institution with a
    `user_transactions_dynamic` login, which has realistic history.
 
-3. Map the accounts to beancount paths:
+3. Import the full history into the raw log:
+
+   ```
+   python3 -m beangulp_plaid --env sandbox backfill
+   ```
+
+   `backfill` runs `/transactions/sync` from the first cursor for every
+   connected item (this is how you get the bank's complete history — plain
+   `/transactions/get` returns less for freshly linked items), appends each
+   page as a raw batch, saves the ending cursor, and recomputes.
+
+4. Map the accounts to beancount paths:
 
    ```
    python3 -m beangulp_plaid --env sandbox accounts --init-map
    ```
 
    Drafts `Assets:Bank:<bank>:<account>` paths into `config/accounts.json`
-   (gitignored) — lowercased and hyphenated from each account's own name
-   (e.g. `Assets:Bank:usaa:shared-spending`); edit them to taste.
+   (gitignored) from each account's own name — words verbatim, hyphen-joined
+   (`Shared Spending (Old)` → `Assets:Bank:<Bank>:Shared-Spending-Old`).
+   Adjust in the web app's Accounts tab if you like.
 
-4. Generate a ledger and check it:
+5. Check the derived ledger:
 
    ```
-   python3 -m beangulp_plaid --env sandbox transactions --days 90
-   ../../.venv/bin/bean-check out/transactions-sandbox-*.bean
+   python3 -m beangulp_plaid --env sandbox recompute
+   ../../.venv/bin/bean-check out/derived/sandbox/ledger.bean
    ```
 
 ## The web app
@@ -70,37 +105,102 @@ python3 -m beangulp_plaid serve --port 8899
 ```
 
 Binds `0.0.0.0` by default (the standing setup for this box; reach it over
-the SSH tunnel, or pass `--bind 127.0.0.1`). The whole flow is driven from
-this page — a banner at the top always says which step you're on:
+the LAN, or pass `--bind 127.0.0.1`). Tabs:
 
-- **1 · Connect** — starts a Plaid **Hosted Link** session: you get a
-  `secure.plaid.com/hl/…` URL, open it, log in to your bank. This page
-  auto-detects the finish and stores the access token. A manual
-  public-token paste is kept as a fallback. **Several institutions can be
-  added in one session** (Plaid offers "add another account" after the
-  first login); each becomes its own connection, listed under *Your
-  connections* with a per-bank **Disconnect** (clears that bank's token,
-  cursor, and account cache; generated files are kept).
-- **2 · Accounts** — the item's accounts with their current balances and
-  the beancount path for each (edit and save per row, or draft all at once).
-- **3 · Rules** — payee → account recipes, managed in the browser. After a
-  run, the payees that landed in `Uncategorized` are listed as chips; click
-  ＋ to draft a rule for one. A tester shows which rule a sample
-  description would match before you commit it. Rules live in
-  `config/rules.json` (gitignored); first match wins.
-- **4 · Sync** — *Fetch new rows* runs the cursor sync across **all
-  connected banks** and writes one merged file (first run after linking
-  downloads each bank's full history; later runs pick up only new or
-  corrected rows — a run with nothing new writes no file). *Re-fetch a
-  date range* re-downloads a range and writes a fresh file with the
-  **current** rules — that's how you apply new rules to older rows. The
-  cron line for this machine is printed on the tab.
-- **Ledger** — lists every generated `.bean` for the environment; click one
-  to read it.
+- **Dashboard** — the overview card (spending, income, row counts, raw-log
+  stats, last recompute hash), top categories, recent activity with category
+  badges, the needs-review count, the transfer pair status, and your
+  connections.
+- **Accounts** — your banks (connect, disconnect), and the Plaid account →
+  beancount path mapping (edit per row, or draft paths for unmapped
+  accounts).
+- **Rules** — your rules (add/delete with optional **amount bounds**, e.g.
+  "gas station ≤ $12 → Convenience, > $12 → Gas") above the bundled
+  read-only defaults, plus a **live preview** that applies your in-progress
+  draft rule to your real recent rows as you type, and a server-side test
+  box.
+- **Review** — the queue of rows nothing matched ("the edge cases"). Pick a
+  category on any row and one click creates a rule for that payee and
+  recomputes the whole dataset. Below it: the unpaired transfer legs.
+- **Sync** — *Fetch new rows* (cursor sync, appends to the raw log),
+  *Recompute (no API)*, *Import full history* (backfill), raw-log stats,
+  and the cron line for this machine.
+- **Ledger** — the derived `ledger.bean` (marked *current*) plus any older
+  generated files; click to read.
+
+Connect a new bank with **Start Plaid Link**: this starts a Plaid
+**Hosted Link** session — you get a `secure.plaid.com/hl/…` URL, open it,
+log in to your bank. This page auto-detects the finish and stores the access
+token. A manual public-token paste is kept as a fallback. **Several
+institutions can be added in one session** (Plaid offers "add another
+account" after the first login); each becomes its own connection.
+Disconnecting a bank clears its stored token, cursor, and account cache —
+the raw log and derived files are kept.
 
 Why Hosted Link: a home box behind NAT has no public HTTPS hostname, so
 Plaid hosts the login page itself. No redirect to register, no JS SDK to
 bundle, and the bank credentials never touch this app.
+
+## The rules engine
+
+Rules are regexes tested case-insensitively against the full transaction
+description. **First match wins**, and your rules (in
+`config/rules.json`, gitignored) are tried before the bundled defaults
+(`reference/default-categorization-rules.yaml`, part of the code,
+read-only in the UI). A rule may carry amount bounds:
+
+```yaml
+- name: gas-or-convenience
+  match: "(shell|chevron|exxon|bp |sunoco|amoco|citgo)"
+  account: Expenses:Gas
+  amount-gt: "12"          # only when the amount is > $12
+```
+
+The design goal: **the code self-categorizes almost everything out of the
+box, and you only decide the edge cases** — the review queue is where those
+few land. The one-click assign in that queue writes a normal user rule
+(named `review:<payee-slug>`), so the decision is durable and re-computable
+like any other.
+
+Unmatched depository outflows book to `Expenses:Uncategorized` and appear in
+the review queue; inflows to `Income:Uncategorized`.
+
+## How it books a transaction
+
+- **Sign convention**: Plaid positive = money out. The primary posting is
+  `-plaid_amount`; the offset is its mirror. (The sign note is in every file
+  header.) Verified for both assets and liabilities, both directions.
+- **Credit cards** (when you connect one with the `liabilities` product): a
+  card *purchase* books the expense (ruled or `Uncategorized`) against the
+  card liability account; a card *payment* is a **transfer** out of the
+  paying account into that liability — paying the card is never an expense.
+- **Transfers**: two rows with the same exact amount within two days are
+  treated as the two legs of one transfer and rendered as a single
+  two-posting transaction (no clearing account, nets to zero). A transfer
+  row whose partner never arrived (external account, not yet synced) posts
+  to its known destination if a rule names one (e.g. a card payment, a
+  student-loan payment); otherwise it sits in `Assets:InTransit:<reference>`
+  and is listed in the review tab until the partner row shows up.
+  Internal bank-to-bank transfers ("funds transfer", "internet transfer")
+  are recognized by the default rules and pair automatically.
+- **Account path grammar**: beancount 3.x account segments must start with
+  an uppercase letter and contain only letters, digits, and hyphens — no
+  underscores, dots, or lowercase leads. The path draftee, the
+  `Assets:InTransit` builder, and the `Assets:Unmapped` fallback all enforce
+  this, so generated paths are always parser-valid.
+- **Investment accounts** are classified by the shared
+  `reference/plaid-investment-kinds.yaml` map (6 kinds, 45 subtypes).
+  Cash movements book to their income/expense/clearing account; buys and
+  sells book position postings on `Assets:Investments:Positions:<SYMBOL>`.
+  Realized gains are deliberately *not* computed here — lots and gains come
+  from the 1099-B via the tax record. Kinds the map marks as "don't guess"
+  (cancel, ambiguous, non-cash changes, basis reductions) are skipped and
+  listed in the report instead.
+- **Provenance**: every transaction carries its Plaid id as the
+  `plaid-txn-id` key (and a `^plaid-<id>` link when the id allows). Fetch
+  provenance (timestamps, cursors, request ids) lives in the state file and
+  the raw-log batch envelopes — **never in the derived content**, which is
+  why a recompute over unchanged data is byte-identical.
 
 ## CLI reference
 
@@ -111,14 +211,16 @@ sandbox-item    (sandbox) create a test item and save its token
 link            production (or sandbox) attach via Hosted Link; polls until done
 accounts        list the item's accounts          [--init-map]
 map <id> <path> set a beancount path for a Plaid account id
-transactions    fetch a date range → .bean        [--days 90] [--start] [--end] [--account]
-fetch           cursor sync → out/sync-<env>-<stamp>.bean  (cron-friendly)
-status          show stored state (item, cursor, account mapping)
+fetch           cursor sync → append raw log → recompute   (cron-friendly)
+backfill        full history via first-cursor sync → append raw log → recompute
+transactions    fetch a date range into the raw log → recompute  [--start] [--end]
+recompute       rebuild the derived layer from raw log + config (no API calls)
+status          show stored state (items, cursors, account mapping)
 serve           run the web app                   [--port 8899] [--bind 0.0.0.0]
 ```
 
 Every command is idempotent and safe to re-run. `fetch` with nothing new
-advances nothing and writes no file.
+appends an empty batch, advances the cursor, and reports `no change`.
 
 ## On a schedule
 
@@ -128,31 +230,16 @@ Example cron (every day at 06:30):
 30 6 * * * cd /path/to/repo/apps/plaid-beangulp && /usr/bin/python3 -m beangulp_plaid --env production fetch >> out/cron.log 2>&1
 ```
 
-## How it books a transaction
+## Tests
 
-- **Sign convention**: Plaid positive = money out. The primary posting is
-  `-plaid_amount`; the offset is its mirror. (The sign note is in every file
-  header.)
-- **Depository accounts**: outflows default to `Expenses:Uncategorized`,
-  inflows to `Income:Uncategorized`, until a payee rule says otherwise
-  (managed in the web app's Rules tab; stored in `config/rules.json`,
-  gitignored, first regex match wins).
-  Card *payments* (debt going down) go to `Assets:Clearing:Plaid`, not
-  income; card *charges* accrue to `Expenses:Interest` until ruled.
-- **Transfers** (`TRANSFER` type) offset to `Assets:InTransit:<reference>`
-  when both sides carry the same `payment_reference_number` — the pair nets
-  to zero. A one-sided transfer is flagged in the run report.
-- **Investment accounts** are classified by the shared
-  `reference/plaid-investment-kinds.yaml` map (6 kinds, 45 subtypes).
-  Cash movements book to their income/expense/clearing account; buys and
-  sells book position postings on `Assets:Investments:Positions:<SYMBOL>`.
-  Realized gains are deliberately *not* computed here — lots and gains come
-  from the 1099-B via the tax record. Kinds the map marks as "don't guess"
-  (cancel, ambiguous, non-cash changes, basis reductions) are skipped and
-  listed in the report instead.
-- **Provenance**: every transaction carries its Plaid id as the
-  `plaid-txn-id` key (and a `^plaid-<id>` link when the id allows), and the
-  file header records the endpoint, item, request id, and cursor movement.
+`python3 -m unittest discover -s tests` — 85 tests, all passing. The
+pipeline tests run against temporary `OUT`/`STATE`/`CONFIG` directories (a
+test must never touch a real data store) and cover: replay semantics
+(append/modify/remove, determinism, torn-write safety), recompute
+determinism and no-op detection, rule priority and amount bounds, transfer
+pairing (including the "unpairable debit must not block its amount group"
+regression), credit-card purchase-vs-payment booking, and the account path
+grammar.
 
 ## What is private, what is public
 
@@ -164,21 +251,23 @@ in any committed file**. The gitignored parts of this app:
 | `.env` | Plaid credentials |
 | `config/accounts.json` | maps your real account ids to your chart of accounts |
 | `config/rules.json` | payee rules embed payee names |
-| `state/*.json` | access tokens per bank (0600) + sync cursors + seen-row ids |
-| `out/*.bean` | your actual transactions |
+| `state/*.json` | access tokens per bank (0600) + sync cursors + recompute hash |
+| `out/` | the raw log and derived files — your actual transactions |
 
-`config.example.json` shows both config shapes with invented ids only.
+`config.example.json` shows both config shapes with invented ids only. The
+bundled default rules in `reference/` stay generic: they name national
+retail chains and service categories, never your household's specific
+employers, payees, or institutions.
 
 ## Status & known limits
 
-- Both environments are exercised end-to-end: sandbox (connect, accounts,
-  90-day backfill, cursor sync) and production (real bank link via Hosted
-  Link, account mapping, first cursor sync, `bean-check` clean output).
+- Both environments are exercised end-to-end: sandbox (connect, backfill,
+  cursor sync) and production (real bank links via Hosted Link, full-history
+  backfill, account mapping, review workflow, `bean-check` clean output).
 - The investment path is unit-tested with synthetic data only; mark it
   "unverified against live data" until an investment item is connected.
-- Balance assertions are off by default: each file is a *slice* of history,
+- Balance assertions are off by default: the ledger is a *slice* of history,
   so the totals won't match the bank's current balance. The bank-stated
-  balances are included as a comment for manual reconciliation; pass
-  `assert_balances` in the render meta to opt in for a full-history import.
+  balances are included as a comment for manual reconciliation.
 - Single-user, home-network tool: no auth of its own, no TLS of its own.
-  Reach it over the SSH tunnel.
+  Keep it on your LAN.
