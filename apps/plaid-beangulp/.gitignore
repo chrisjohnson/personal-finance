@@ -1,0 +1,10 @@
+# Private data — Rule 1: none of this may ever be committed.
+# .env holds Plaid credentials; config/ holds account mappings and payee
+# rules (relationship-revealing); state/ holds access tokens (0600);
+# out/ holds generated ledgers with the household's actual transactions.
+.env
+config/
+state/
+out/
+__pycache__/
+*.pyc

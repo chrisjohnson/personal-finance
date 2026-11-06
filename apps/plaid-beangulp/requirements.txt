@@ -1,0 +1,7 @@
+# Runtime dependencies for apps/plaid-beangulp.
+#
+# Deliberately minimal: stdlib for everything except reading the shared
+# reference/plaid-investment-kinds.yaml map. bean-check (to validate the
+# generated .bean) uses the repository-root .venv (beancount 3.x), not a
+# dependency of this app.
+PyYAML>=6.0,<7

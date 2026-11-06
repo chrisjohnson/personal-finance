@@ -62,3 +62,12 @@ sk-proj-syntheticnotarealkey0123456789
 # A card-authorization token inside a synthetic merchant description, used to
 # prove the normalized form strips it while the raw form keeps it verbatim (§8).
 1006222401134
+
+# --- apps/plaid-beangulp: argument pass-throughs, not credential values --------
+# The scanner's secret-assignment shape matches any `password = <12+ chars>`;
+# these two are variable/argument names on the right-hand side, never a value.
+# `password=args.password` is the CLI forwarding its --password flag (a Plaid
+# sandbox test login, public test credential), and `secret = config.credentials`
+# is a tuple unpack of the (client_id, secret) pair loaded from the env file.
+password=args.password
+secret = config.credentials

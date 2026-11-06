@@ -1,0 +1,130 @@
+"""Paths, secrets, and private configuration.
+
+Public repository vs. private data
+----------------------------------
+This package is public code. Everything that identifies *this household's*
+money is private and lives in gitignored files next to the app:
+
+    .env                 PLAID_CLIENT_ID / PLAID_*_SECRET  (credentials)
+    config/accounts.json plaid account id -> beancount path (relationship-revealing)
+    config/rules.json    payee -> account recipes (payee names)
+    state/               access tokens, item ids, cursors      (0600)
+    out/                 generated .bean files
+
+None of those files may ever be committed (Rule 1). The app directory's
+.gitignore enforces this; ``scripts/leakcheck.py`` is the backstop.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent.parent  # apps/plaid-beangulp/
+
+ENV_FILE = APP_DIR / ".env"
+CONFIG_DIR = APP_DIR / "config"
+STATE_DIR = APP_DIR / "state"
+OUT_DIR = APP_DIR / "out"
+ACCOUNTS_MAP_FILE = CONFIG_DIR / "accounts.json"
+RULES_FILE = CONFIG_DIR / "rules.json"
+
+BASE_URLS = {
+    "sandbox": "https://sandbox.plaid.com",
+    "production": "https://production.plaid.com",
+}
+SECRET_KEYS = {
+    "sandbox": "PLAID_SANDBOX_SECRET",
+    "production": "PLAID_PRODUCTION_SECRET",
+}
+
+TIMEOUT = 30  # seconds, per Plaid request
+
+
+def repo_root() -> Path:
+    """Walk up from the app to the repository root (portability, Rule 6)."""
+    for parent in [APP_DIR, *APP_DIR.parents]:
+        if (parent / "reference").is_dir() and (parent / "src").is_dir():
+            return parent
+    raise FileNotFoundError(
+        f"cannot locate repository root above {APP_DIR} (need reference/ + src/)"
+    )
+
+
+def reference_file(name: str) -> Path:
+    """A shared format-knowledge file from reference/ (single source of truth)."""
+    return repo_root() / "reference" / name
+
+
+# --- secrets -------------------------------------------------------------------
+
+
+def load_env_file() -> dict[str, str]:
+    """Parse .env as KEY=VALUE lines. Never executed, only read."""
+    values: dict[str, str] = {}
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
+def credentials(env: str) -> tuple[str, str]:
+    """(client_id, secret) for env. Process environment wins over .env."""
+    if env not in BASE_URLS:
+        raise ValueError(f"unknown environment {env!r} (want one of {sorted(BASE_URLS)})")
+    env_values = load_env_file()
+
+    def pick(key: str) -> str:
+        return os.environ.get(key) or env_values.get(key) or ""
+
+    client_id = pick("PLAID_CLIENT_ID")
+    secret = pick(SECRET_KEYS[env])
+    missing = []
+    if not client_id:
+        missing.append("PLAID_CLIENT_ID")
+    if not secret:
+        missing.append(SECRET_KEYS[env])
+    if missing:
+        raise SystemExit(
+            f"missing credential(s): {', '.join(missing)}.\n"
+            f"Add them to {ENV_FILE} (gitignored) — never to a committed file."
+        )
+    return client_id, secret
+
+
+# --- private configuration -------------------------------------------------------
+
+
+def _load_json(path: Path) -> dict:
+    if path.exists():
+        return json.loads(path.read_text())
+    return {}
+
+
+def _save_json(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=2) + "\n")
+    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # 0600: payee names are private
+
+
+def load_account_map() -> dict[str, str]:
+    """plaid account id -> beancount path."""
+    return dict(_load_json(ACCOUNTS_MAP_FILE).get("accounts") or {})
+
+
+def save_account_map(accounts: dict[str, str]) -> None:
+    _save_json(ACCOUNTS_MAP_FILE, {"version": 1, "accounts": accounts})
+
+
+def load_rules() -> list[dict]:
+    """Payee recipes: [{"name": ..., "match": <regex>, "account": ...}, ...].
+
+    First match wins (applied to the concatenated description fields).
+    """
+    return list(_load_json(RULES_FILE).get("rules") or [])

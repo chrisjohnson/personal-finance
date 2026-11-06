@@ -1,0 +1,208 @@
+"""Command line entry point:  python3 -m beangulp_plaid …
+
+Commands:
+    sandbox-item   (sandbox) create a test item and save its token
+    link           (production, or sandbox) attach an account via Plaid Link
+    accounts       list the item's accounts
+    map            set the beancount path for a plaid account id
+    transactions   fetch a date range and render a .bean file
+    fetch          cron-friendly cursor sync; writes out/sync-<env>-<stamp>.bean
+    status         show stored state for an environment
+    serve          run the web app (login flow, accounts, sync, ledger)
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import date, timedelta
+
+from . import config, engine, plaid, state
+from .plaid import PlaidError
+
+
+def cmd_sandbox_item(args) -> None:
+    if args.env != "sandbox":
+        raise SystemExit("`sandbox-item` is a sandbox-only command (use `link` elsewhere).")
+    print(f"creating sandbox item at {args.institution} …")
+    payload = plaid.create_sandbox_item(
+        args.env, args.institution,
+        username=args.username, password=args.password,
+        products=["transactions"],
+    )
+    st = state.load_state(args.env)
+    if st.get("access_token") and not args.reset:
+        print(f"note: replacing existing sandbox token for item {st.get('item_id')}")
+    engine.connect(args.env, payload)
+    print(f"connected. item_id={payload.get('item_id')} "
+          f"(token saved to {state.state_path(args.env)}, 0600)")
+    briefs, _ = engine.refresh_accounts(args.env)
+    _show_accounts(args.env, briefs)
+    print("\nnext:  python3 -m beangulp_plaid accounts")
+    print("       python3 -m beangulp_plaid transactions")
+
+
+def _show_accounts(env: str, briefs: dict[str, dict]) -> None:
+    st = state.load_state(env)
+    mappings = config.load_account_map()
+    print(f"{env} item {st.get('item_id') or '?'} — {len(briefs)} account(s):")
+    for acct_id, brief in sorted(briefs.items()):
+        path = mappings.get(acct_id)
+        mapping = path or f"(unmapped → {brief.get('type')}-{brief.get('mask')})"
+        bal = brief.get("balance")
+        print(f"  {acct_id}")
+        print(f"    {brief.get('name')}  **{brief.get('mask')}  "
+              f"{brief.get('type')}/{brief.get('subtype')}  {bal} {brief.get('currency') or ''}".rstrip())
+        print(f"    beancount: {mapping}")
+
+
+def cmd_accounts(args) -> None:
+    briefs, _ = engine.refresh_accounts(args.env)
+    _show_accounts(args.env, briefs)
+    if args.init_map:
+        mappings = config.load_account_map()
+        for acct_id, brief in briefs.items():
+            if acct_id not in mappings:
+                subtype = (brief.get("subtype") or "account").replace(" ", "-")
+                mappings[acct_id] = f"Assets:TODO:{subtype}"
+        config.save_account_map(mappings)
+        print(f"\nwrote draft {config.ACCOUNTS_MAP_FILE} (gitignored) — edit the paths to taste.")
+
+
+def cmd_map(args) -> None:
+    mappings = config.load_account_map()
+    mappings[args.account_id] = args.path
+    config.save_account_map(mappings)
+    print(f"{args.account_id} -> {args.path}  (saved to {config.ACCOUNTS_MAP_FILE})")
+
+
+def cmd_transactions(args) -> None:
+    end = args.end or date.today().isoformat()
+    start = args.start or (date.today() - timedelta(days=args.days)).isoformat()
+    if start > end:
+        raise SystemExit(f"start {start} is after end {end}")
+    r = engine.history(args.env, start, end, account=args.account)
+    print(f"wrote {r['file']}  ({r['count']} rows: {r['report']})")
+
+
+def cmd_fetch(args) -> None:
+    r = engine.fetch(args.env)
+    if r["file"]:
+        print(f"fetch({args.env}): wrote {r['file']}  ({r['report']})")
+    else:
+        print(f"fetch({args.env}): no new posted transactions (cursor advanced)")
+
+
+def cmd_status(args) -> None:
+    st = engine.status(args.env)
+    print(f"{args.env}: linked={st['linked']} item={st['item_id']} "
+          f"cursor={st['cursor']} token={'yes' if st['has_token'] else 'no'}")
+    for a in st["accounts"]:
+        print(f"  {a['id']}  {a.get('name')}  **{a.get('mask')}  "
+              f"{'mapped: ' + a['path'] if a['mapped'] else 'UNMAPPED'}")
+
+
+def cmd_link(args) -> None:
+    import time
+
+    products = [p.strip() for p in args.products.split(",") if p.strip()]
+    if args.public_token:
+        payload = plaid.exchange_public_token(args.env, args.public_token)
+        st = engine.connect(args.env, payload)
+        print(f"connected. item_id={st.get('item_id')}")
+        return
+
+    info = plaid.create_link_token(args.env, products,
+                                   client_name=args.client_name)
+    print("\nOpen this URL in a browser and log in (valid ~30 minutes):\n")
+    print(f"  {info['link_url']}\n")
+    if info.get("expiration"):
+        print(f"token expires: {info['expiration']}")
+    print("Waiting for the login to complete (polling)…")
+
+    deadline = time.time() + 1800  # 30 minutes, matching the token lifetime
+    while time.time() < deadline:
+        time.sleep(3)
+        status, token, err = plaid.poll_link_token(args.env, info["link_token"])
+        if status == "ready" and token:
+            payload = plaid.exchange_public_token(args.env, token)
+            st = engine.connect(args.env, payload)
+            print(f"connected. item_id={st.get('item_id')}")
+            return
+        if status == "expired":
+            raise SystemExit("link session expired — run `link` again.")
+        if status == "error":
+            raise SystemExit(f"link session error: {err}")
+    raise SystemExit("timed out waiting for the link session.")
+
+
+def cmd_serve(args) -> None:
+    from .web import server
+    server.serve(port=args.port, bind=args.bind)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(
+        prog="beangulp_plaid",
+        description="Plaid + beangulp ingestion front end (sandbox and production).",
+    )
+    p.add_argument("--env", choices=sorted(config.BASE_URLS),
+                   default="sandbox", help="Plaid environment (default: sandbox)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("sandbox-item", help="(sandbox) create a test item and save its token")
+    s.add_argument("--institution", default="ins_109508",
+                   help="sandbox institution id (default ins_109508, 'First Platypus Bank')")
+    s.add_argument("--username", default=None,
+                   help="sandbox test username (user_transactions_dynamic has realistic history)")
+    s.add_argument("--password", default=None, help="sandbox test password")
+    s.add_argument("--reset", action="store_true", help="replace an existing sandbox item")
+    s.set_defaults(func=cmd_sandbox_item)
+
+    s = sub.add_parser("accounts", help="list the item's accounts")
+    s.add_argument("--init-map", action="store_true", help="write draft beancount paths")
+    s.set_defaults(func=cmd_accounts)
+
+    s = sub.add_parser("map", help="set the beancount path for a plaid account id")
+    s.add_argument("account_id")
+    s.add_argument("path", help='e.g. "Assets:Bank:Checking"')
+    s.set_defaults(func=cmd_map)
+
+    s = sub.add_parser("transactions", help="fetch a date range and render a .bean file")
+    s.add_argument("--start", default=None, help="YYYY-MM-DD (default: --days ago)")
+    s.add_argument("--end", default=None, help="YYYY-MM-DD (default: today)")
+    s.add_argument("--days", type=int, default=90, help="lookback when --start is omitted")
+    s.add_argument("--account", default=None, help="only this Plaid account id")
+    s.set_defaults(func=cmd_transactions)
+
+    s = sub.add_parser("fetch", help="cron-friendly cursor sync; writes out/sync-<env>-<stamp>.bean")
+    s.set_defaults(func=cmd_fetch)
+
+    s = sub.add_parser("status", help="show stored state for the environment")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("link", help="attach an account via Plaid Link (server-side poll)")
+    s.add_argument("--products", default="transactions",
+                   help="comma-separated: transactions,investments,liabilities")
+    s.add_argument("--client-name", default="Personal Finance")
+    s.add_argument("--public-token", default=None,
+                   help="skip the prompt and exchange this token directly")
+    s.set_defaults(func=cmd_link)
+
+    s = sub.add_parser("serve", help="run the web app")
+    s.add_argument("--port", type=int, default=8899)
+    s.add_argument("--bind", default="0.0.0.0",
+                   help="bind address (default 0.0.0.0, per the standing setup; "
+                        "use 127.0.0.1 to keep it loopback-only)")
+    s.set_defaults(func=cmd_serve)
+
+    args = p.parse_args(argv)
+    try:
+        args.func(args)
+    except PlaidError as e:
+        print(f"plaid error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

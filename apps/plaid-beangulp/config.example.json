@@ -1,0 +1,33 @@
+{
+  "comment": [
+    "Example ONLY — shows the shapes of the two private config files.",
+    "Copy the relevant part into config/accounts.json or config/rules.json",
+    "(both gitignored) and replace every value with your own.",
+    "The ids below are invented; real plaid account ids look like",
+    "'FbGdWc0k1xQpLm3nTz6vHs9yJr4uBw2aEo5t'.",
+  ],
+  "accounts.json": {
+    "version": 1,
+    "accounts": {
+      "example-checking-id": "Assets:Bank:Checking",
+      "example-savings-id": "Assets:Bank:Savings",
+      "example-card-id": "Liabilities:CreditCard",
+      "example-brokerage-id": "Assets:Investments:Brokerage"
+    }
+  },
+  "rules.json": {
+    "version": 1,
+    "rules": [
+      {
+        "name": "groceries",
+        "match": "(whole foods|kroger|safeway|trader joe)",
+        "account": "Expenses:Groceries"
+      },
+      {
+        "name": "payroll",
+        "match": "(payroll|pay check|paycheck)",
+        "account": "Income:Payroll"
+      }
+    ]
+  }
+}
