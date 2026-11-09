@@ -143,6 +143,7 @@ def exchange_manual(env: str, public_token: str) -> str:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "beangulp-plaid/0.1"
+    _head_only = False
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
         self.send_response(code)
@@ -150,7 +151,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        # RFC 9110 §9.3: a HEAD response is identical to GET minus the
+        # body. Content-Length stays at the GET length on purpose.
+        if not self._head_only:
+            self.wfile.write(body)
 
     def _json(self, obj: dict, code: int = 200) -> None:
         self._send(code, json.dumps(obj).encode(), "application/json")
@@ -312,6 +316,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             log(f"unhandled GET {path}:\n" + traceback.format_exc())
             self._json({"error": "internal error"}, 500)
+
+    def do_HEAD(self):
+        # Same status/headers as GET, no body (RFC 9110 §9.3). Proxies and
+        # monitors use HEAD; without this the handler 501s.
+        self._head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self._head_only = False
 
     # -- POST -------------------------------------------------------------------
 
