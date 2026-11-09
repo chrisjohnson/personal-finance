@@ -119,6 +119,55 @@ def _write_snapshots(env: str) -> int:
     return written
 
 
+# Overlap for the investments date window: institutions date their
+# investment transactions with some lag, so re-fetch the last week of
+# history on every run. Dedup happens in the raw-log fold by
+# investment_transaction_id, so overlap is safe.
+INVESTMENTS_OVERLAP_DAYS = 7
+INVESTMENTS_HISTORY_START = "2015-01-01"
+
+
+def sync_investments(env: str) -> int:
+    """Fetch /investments/transactions for every item with investment
+    accounts and append them to the raw log. Returns the number of raw
+    records appended.
+
+    The investments product has no cursor sync, so this is date-windowed:
+    from the item's last-synced max date minus the overlap (or the history
+    start on first run) to today.
+    """
+    st = state.require_state(env)
+    today = date.today().isoformat()
+    written = 0
+    for item_id, item in state.items(st).items():
+        has_inv = any(brief.get("type") == "investment"
+                      for brief in (item.get("accounts") or {}).values())
+        if not has_inv:
+            continue
+        inv_state = item.setdefault("investments", {})
+        last_max = inv_state.get("last_max_date")
+        if last_max:
+            start = (date.fromisoformat(last_max)
+                     - timedelta(days=INVESTMENTS_OVERLAP_DAYS)).isoformat()
+        else:
+            start = INVESTMENTS_HISTORY_START
+        payload = plaid.investments_transactions(
+            env, item["access_token"], start, today)
+        txs = payload.get("investment_transactions") or []
+        if txs:
+            rawlog.append_batch(env, item_id, {},
+                                endpoint="investments/transactions",
+                                investment_transactions=txs)
+            written += len(txs)
+            dates = [t.get("date") for t in txs if t.get("date")]
+            if dates:
+                inv_state["last_max_date"] = max(
+                    last_max or "", max(dates))
+        inv_state["last_sync"] = _now()
+    state.save_state(env, st)
+    return written
+
+
 def fetch(env: str, out_dir: Path | None = None) -> dict:
     """One cursor-sync run across all connected items. Returns a summary.
 
@@ -169,6 +218,7 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
         item["cursor"] = cursor
 
     state.save_state(env, st)
+    sync_investments(env)
     _write_snapshots(env)
     result = pipeline.recompute(env)
 
@@ -294,6 +344,7 @@ def backfill(env: str) -> dict:
         item["cursor"] = cursor
     state.save_state(env, st)
     refresh_accounts(env)
+    sync_investments(env)
     _write_snapshots(env)
     result = pipeline.recompute(env)
     st = state.load_state(env)

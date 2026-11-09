@@ -511,6 +511,8 @@ function renderItems(items){
       ` <span class="muted">· item ${esc(it.item_id)} · linked ${esc(it.linked || '?')} · ` +
       `${it.accounts} account(s) · cursor ${it.has_cursor ? 'set' : '—'}</span>` +
       ` <button class="mini" style="margin-left:.5rem" ` +
+      `onclick="startUpdateLink('${esc(it.item_id)}')">add investments</button>` +
+      ` <button class="mini" style="margin-left:.5rem" ` +
       `onclick="disconnect('${esc(it.item_id)}')">disconnect</button>`;
     box.appendChild(div);
   }
@@ -523,6 +525,18 @@ async function startLink(){
     await api('/link/start',
       {env: ENV, products: $('products').value.trim() || 'transactions'});
     s.textContent = 'ready — open the link below'; s.className = 'status ok';
+    poll();
+  } catch(e){ s.textContent = e.message; s.className = 'status err'; }
+}
+
+async function startUpdateLink(item_id){
+  const s = $('startStatus');
+  s.textContent = 'creating update session…'; s.className = 'status wait';
+  try {
+    await api('/link/start',
+      {env: ENV, item_id: item_id, additional_products: 'investments'});
+    s.textContent = 'ready — open the link below (add investments to this bank)';
+    s.className = 'status ok';
     poll();
   } catch(e){ s.textContent = e.message; s.className = 'status err'; }
 }

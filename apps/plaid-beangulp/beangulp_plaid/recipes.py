@@ -174,11 +174,14 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
 
         if kind.kind in kinds.POSITION_KINDS:
             # purchase: cash out, position up. sale: cash in, position down.
+            # Positions live under the account path (the documented tree:
+            # positions + cash per account), so each account's total is
+            # cash + positions and net worth counts it once.
             primary = -amount_of(tx)
             pos = q if kind.kind == "purchase" else -q
             return Block(postings=[
                 Posting(account_path, primary),
-                Posting(f"Assets:Investments:Positions:{symbol}", None,
+                Posting(f"{account_path}:Positions:{symbol}", None,
                         units=f"{_qty(pos)} {symbol} @ {price:g} USD"),
             ], kind=kind.kind)
 
@@ -187,7 +190,7 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
             # the income leg is the value of the shares received.
             value = (q * Decimal(str(price))).quantize(Decimal("0.01"))
             return Block(postings=[
-                Posting(f"Assets:Investments:Positions:{symbol}", None,
+                Posting(f"{account_path}:Positions:{symbol}", None,
                         units=f"{_qty(q)} {symbol} @ {price:g} USD"),
                 Posting("Income:Investments:Dividends", -value),
             ], kind=kind.kind)

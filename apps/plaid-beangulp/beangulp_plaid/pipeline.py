@@ -60,13 +60,46 @@ def _is_transfer_row(tx: dict, rule_account: str | None) -> bool:
     return transfers.is_transfer(tx) or rule_account == transfers.INTRANSIT
 
 
-def categorize_all(rows: dict[str, dict], briefs: dict[str, dict],
+def _investment_tx(inv: dict) -> dict:
+    """Canonical wrapper for a raw /investments/transactions object.
+
+    The raw object is the canonical record (raw boundary); this adapter
+    gives it the transaction-row shape the rest of the pipeline expects.
+    Sign: Plaid's ``proceeds`` is cash-in-positive, so the outflow-positive
+    amount is ``-proceeds`` (a buy: proceeds -100 -> amount +100; a
+    dividend: proceeds +100 -> amount -100).
+    """
+    units = inv.get("units") or {}
+    proceeds = inv.get("proceeds")
+    return {
+        "transaction_id": str(inv.get("investment_transaction_id")),
+        "date": inv.get("date") or "",
+        "name": (inv.get("name") or units.get("name")
+                 or "investment transaction"),
+        "amount": str(-Decimal(str(proceeds))) if proceeds is not None else "0",
+        "account_id": str(inv.get("account_id")),
+        "iso_currency_code": inv.get("currency") or "USD",
+        "investments": [{
+            "symbol": units.get("ticker") or units.get("cusip") or "UNKNOWN",
+            "quantity": inv.get("quantity"),
+            "price": inv.get("price"),
+        }],
+        "type": inv.get("type") or "",
+        "subtype": inv.get("subtype"),
+    }
+
+
+def categorize_all(rows: dict[str, dict], inv_rows: dict[str, dict],
+                   briefs: dict[str, dict],
                    mappings: dict[str, str],
                    rules: list[dict]) -> list[Categorized]:
     """Classify every canonical row. Deterministic order: date, then id."""
+    merged = {**rows}
+    for iid, inv in inv_rows.items():
+        merged[iid] = _investment_tx(inv)
     out: list[Categorized] = []
-    for tid in sorted(rows, key=lambda t: (rows[t].get("date") or "", t)):
-        tx = rows[tid]
+    for tid in sorted(merged, key=lambda t: (merged[t].get("date") or "", t)):
+        tx = merged[tid]
         acct_id = str(tx.get("account_id"))
         brief = briefs.get(acct_id, {})
         path = mappings.get(acct_id) or config.unmapped_path(
@@ -378,8 +411,8 @@ def recompute(env: str) -> dict:
     mappings = config.load_account_map()
     rules = recipes.load_all_rules()
 
-    rows, snapshots = rawlog._fold(env)
-    cats = categorize_all(rows, briefs, mappings, rules)
+    rows, inv_rows, snapshots = rawlog._fold(env)
+    cats = categorize_all(rows, inv_rows, briefs, mappings, rules)
     cats, pairs, unpaired = pair_transfers(cats)
 
     # NOTE: no wall-clock values may enter the derived content — the ledger

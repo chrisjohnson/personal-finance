@@ -77,11 +77,16 @@ def log(msg: str) -> None:
 # --- link session lifecycle ------------------------------------------------------
 
 
-def start_link(env: str, products: list[str]) -> dict:
-    info = plaid.create_link_token(env, products, client_user_id=CLIENT_USER_ID)
+def start_link(env: str, products: list[str],
+               access_token: str | None = None,
+               additional_products: list[str] | None = None) -> dict:
+    info = plaid.create_link_token(env, products, client_user_id=CLIENT_USER_ID,
+                                   access_token=access_token,
+                                   additional_products=additional_products)
     with _lock:
         _session(env).update(state="waiting", error=None, item_id=None, **info)
-    log(f"[{env}] link session started (expires {info.get('expiration')})")
+    log(f"[{env}] link session started (expires {info.get('expiration')})"
+        + (" (update mode)" if access_token else ""))
     return info
 
 
@@ -343,7 +348,24 @@ class Handler(BaseHTTPRequestHandler):
                 products = [p.strip() for p in
                             str(body.get("products") or "transactions").split(",")
                             if p.strip()]
-                info = start_link(env, products)
+                access_token = None
+                additional = None
+                item_id = str(body.get("item_id") or "").strip()
+                if item_id:
+                    # update mode: add products to an existing item. The
+                    # access token is resolved server-side from state and
+                    # never crosses the wire.
+                    st = state.load_state(env)
+                    item = st["items"].get(item_id)
+                    if not item:
+                        self._json({"error": f"unknown item {item_id}"}, 404)
+                        return
+                    access_token = item["access_token"]
+                    additional = [p.strip() for p in
+                                  str(body.get("additional_products") or "").split(",")
+                                  if p.strip()]
+                info = start_link(env, products, access_token=access_token,
+                                  additional_products=additional)
                 self._json({"link_url": info["link_url"],
                             "expiration": info.get("expiration")})
             elif path == "/link/exchange":

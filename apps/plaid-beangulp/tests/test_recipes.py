@@ -107,7 +107,9 @@ class InvestmentTests(unittest.TestCase):
         b = recipes.recipe_investment(t, self.ACCT, [])
         self.assertEqual(b.kind, "purchase")
         self.assertEqual(b.postings[0].amount, Decimal("-1500.00"))
-        self.assertEqual(b.postings[1].account, "Assets:Investments:Positions:AIXF")
+        # positions live under the account path (positions + cash per
+        # account, per the documented account tree)
+        self.assertEqual(b.postings[1].account, "Assets:Investments:B:Positions:AIXF")
         self.assertEqual(b.postings[1].units, "10 AIXF @ 150 USD")
 
     def test_sale_books_negative_position(self):

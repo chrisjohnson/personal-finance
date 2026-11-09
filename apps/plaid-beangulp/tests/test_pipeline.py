@@ -60,6 +60,15 @@ class PipelineIsolated(unittest.TestCase):
          config.ACCOUNTS_MAP_FILE, config.RULES_FILE) = self._old
         self._tmp.cleanup()
 
+    def _acct_total(self, path):
+        """Algebraic sum of all postings to ``path`` in the ledger."""
+        total = Decimal(0)
+        for line in self._ledger().splitlines():
+            m = re.match(rf"^\s+{re.escape(path)}\s+(-?[\d.]+) USD$", line)
+            if m:
+                total += Decimal(m.group(1))
+        return total
+
     def _seed(self, *txs, user_rules=()):
         config.save_rules(list(user_rules))
         rawlog.append_batch("sandbox", "itemA",
@@ -243,16 +252,6 @@ class OpeningBalanceTests(PipelineIsolated):
                                 "fetched_at": ts,
                             }])
 
-    def _acct_total(self, path):
-        """Algebraic sum of all postings to ``path`` in the ledger."""
-        from decimal import Decimal
-        total = Decimal(0)
-        for line in self._ledger().splitlines():
-            m = re.match(rf"^\s+{re.escape(path)}\s+(-?[\d.]+) USD$", line)
-            if m:
-                total += Decimal(m.group(1))
-        return total
-
     def test_opening_derived_and_reconciles_asset(self):
         self._seed(_tx("t1", "2026-11-01", "Kroger", "85.20", "acc1"),
                    _tx("t2", "2026-11-02", "ACME CORP PAYROLL", "-2500.00", "acc1"))
@@ -384,3 +383,91 @@ class LiabilityFallbackTests(PipelineIsolated):
                    _tx("b1", "2026-11-02", "DEPOSIT", "-100.00", "acc1"))
         r = pipeline.recompute("sandbox")
         self.assertEqual(r["transfers_paired"], 0)
+
+
+class InvestmentPipelineTests(PipelineIsolated):
+    """Raw /investments/transactions records -> canonical rows -> ledger.
+
+    Positions book under the account path (positions + cash per account);
+    cash movements book to their kind offset; unknown types fail hard."""
+
+    def setUp(self):
+        super().setUp()
+        st = state.load_state("sandbox")
+        st["items"]["itemA"]["accounts"]["inv1"] = {
+            "name": "Test Broker - IRA", "type": "investment",
+            "subtype": "roth", "mask": "4444",
+            "balance": "10000.00", "currency": "USD"}
+        state.save_state("sandbox", st)
+        config.save_account_map({
+            "acc1": "Assets:Bank:test:checking",
+            "acc2": "Assets:Bank:test:savings",
+            "card1": "Liabilities:CreditCard:test",
+            "inv1": "Assets:Investments:Test:Roth",
+        })
+
+    def _inv(self, iid, date, type_, subtype=None, proceeds=0,
+             quantity=None, price=None, symbol="AIXF"):
+        rawlog.append_batch("sandbox", "itemA", {},
+                            endpoint="investments/transactions",
+                            investment_transactions=[{
+                                "investment_transaction_id": iid,
+                                "account_id": "inv1",
+                                "date": date,
+                                "type": type_,
+                                "subtype": subtype,
+                                "proceeds": proceeds,
+                                "quantity": quantity,
+                                "price": price,
+                                "currency": "USD",
+                                "units": {"ticker": symbol,
+                                          "name": f"{symbol} Fund"},
+                            }])
+
+    def test_purchase_books_position_under_account(self):
+        self._inv("i1", "2026-10-01", "buy", "buy",
+                  proceeds=-1500.0, quantity=10, price=150.0)
+        r = pipeline.recompute("sandbox")
+        led = self._ledger()
+        self.assertIn("Assets:Investments:Test:Roth:Positions:AIXF", led)
+        self.assertIn("10 AIXF @ 150 USD", led)
+        # cash leg: 1500 out of the account
+        self.assertEqual(self._acct_total("Assets:Investments:Test:Roth"),
+                         Decimal("-1500.00"))
+        # deterministic with investment rows present
+        r2 = pipeline.recompute("sandbox")
+        self.assertEqual(r["hash"], r2["hash"])
+
+    def test_dividend_books_income(self):
+        self._inv("i2", "2026-10-15", "cash", "dividend", proceeds=50.0)
+        pipeline.recompute("sandbox")
+        led = self._ledger()
+        self.assertIn("Income:Investments:Dividends", led)
+        self.assertEqual(self._acct_total("Assets:Investments:Test:Roth"),
+                         Decimal("50.00"))
+
+    def test_contribution_goes_to_clearing(self):
+        self._inv("i3", "2026-09-01", "cash", "deposit", proceeds=1000.0)
+        pipeline.recompute("sandbox")
+        self.assertIn("Assets:Clearing:Plaid", self._ledger())
+
+    def test_unknown_type_fails_hard(self):
+        self._inv("i4", "2026-10-01", "wibble")
+        from beangulp_plaid import kinds
+        with self.assertRaises(kinds.UnknownTransaction):
+            pipeline.recompute("sandbox")
+
+    def test_nopost_kind_skipped_not_guessed(self):
+        self._inv("i5", "2026-10-01", "transfer", "split")
+        r = pipeline.recompute("sandbox")
+        self.assertNotIn("AIXF", self._ledger())
+        self.assertEqual(len(r.get("openings", [])), 0)  # no phantom activity
+
+    def test_overlap_dedup(self):
+        # the same record in two batches (overlapping date windows) must
+        # not book twice
+        self._inv("i6", "2026-10-01", "cash", "dividend", proceeds=25.0)
+        self._inv("i6", "2026-10-01", "cash", "dividend", proceeds=25.0)
+        pipeline.recompute("sandbox")
+        self.assertEqual(self._acct_total("Assets:Investments:Test:Roth"),
+                         Decimal("25.00"))

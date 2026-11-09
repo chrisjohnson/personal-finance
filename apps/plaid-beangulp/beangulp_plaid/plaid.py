@@ -124,16 +124,48 @@ def transactions_sync(env: str, access_token: str, cursor: str) -> dict:
                       {"access_token": access_token, "cursor": cursor})
 
 
+def investments_transactions(env: str, access_token: str,
+                             start: str, end: str) -> dict:
+    """/investments/transactions for a date range.
+
+    Not cursor-based (the investments product has no sync endpoint on the
+    current trial); date-windowed with overlap, de-duplicated downstream
+    by investment_transaction_id in the raw-log fold.
+    """
+    return plaid_post(env, "/investments/transactions",
+                      {"access_token": access_token,
+                       "start_date": start, "end_date": end})
+
+
+def add_products(env: str, item_id: str, products: list[str]) -> dict:
+    """/items/add — enable extra products on an existing item.
+
+    Used when an item was linked with fewer products than the app needs
+    (e.g. transactions-only, later adding investments). No user
+    interaction: the item and its token already exist.
+    """
+    return plaid_post(env, "/items/add",
+                      {"item_id": item_id, "products": products})
+
+
 # --- connecting: link tokens and sandbox items ------------------------------------
 
 
 def create_link_token(env: str, products: list[str],
                       client_name: str = "Personal Finance",
-                      client_user_id: str = "home-user-1") -> dict:
+                      client_user_id: str = "home-user-1",
+                      access_token: str | None = None,
+                      additional_products: list[str] | None = None) -> dict:
     """/link/token/create with Hosted Link. Returns {link_token, link_url, expiration}.
 
     `user.client_user_id` is required by the current API; it is an opaque
     search key for Plaid's logs, not PII.
+
+    Update mode: pass the item's `access_token` (plus
+    `additional_products` for consented products such as investments) to
+    launch a streamlined update session for that existing item — the
+    current Items API has no server-side product-adding route, so this is
+    the only way to add a product after the initial link.
 
     Why Hosted Link: the classic flow embeds Plaid's JS SDK in your own
     frontend, and the old URL-based flow (plaid.com/link#/linkToken=…) is
@@ -146,10 +178,17 @@ def create_link_token(env: str, products: list[str],
         "client_name": client_name,
         "language": "en",
         "country_codes": ["US"],
-        "products": products,
         "user": {"client_user_id": client_user_id},
         "hosted_link": {},
     }
+    if access_token:
+        # update mode: no `products` array (that is for credit products on
+        # new items); additional consented products go in their own field
+        fields["access_token"] = access_token
+        if additional_products:
+            fields["additional_consented_products"] = list(additional_products)
+    else:
+        fields["products"] = products
     payload = plaid_post(env, "/link/token/create", fields)
     return {
         "link_token": payload["link_token"],
