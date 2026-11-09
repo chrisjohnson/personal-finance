@@ -699,7 +699,7 @@ async function loadDashboard(){
       `<span class="muted">${esc(last.date)} · ${last.accounts} account(s)</span></div>` +
       `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" ` +
       `style="margin-top:.4rem"><path d="${path}" fill="none" ` +
-      `stroke="var(--pos,#3a7)" stroke-width="2"/></svg>` +
+      `style="stroke:#2e7d32" stroke-width="2"/></svg>` +
       `<div class="muted" style="font-size:.8em">${nw.length} reported-balance point(s) since first sync</div>`;
   } else {
     $('dashNetworth').innerHTML =
