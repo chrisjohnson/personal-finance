@@ -17,6 +17,21 @@ separate **private** repository. The private repository never gets a remote on
 any third-party host — if it has one at all, it is a bare repo on the household
 NAS. Never push data anywhere else.
 
+Two software efforts coexist in this repository:
+
+- `src/personal_finance` — the original document-driven pipeline (raw
+  documents → registry → `ledger/generated/`), the subject of
+  `DATA_ARCHITECTURE.md`. Treated as a **reference**: its concepts
+  (content-addressed provenance, invariants, tier discipline) are good
+  input, its implementation details are not gospel.
+- `apps/plaid-beangulp` — the active, standalone live-feed app (Plaid →
+  append-only raw log → recompute pipeline → dashboard). **Before adding a
+  new data source** (credit card, investments, CSV imports, …), read
+  `apps/plaid-beangulp/DATA_SOURCES.md`: it records the provenance
+  strategy, the canonical record/identity/dedup decisions, the account
+  tree, and the phase plan. Update its decisions log when a decision
+  changes.
+
 ## Operating protocol — how agents drive the software
 
 The applications in this repository (e.g. `apps/plaid-beangulp`) **own their

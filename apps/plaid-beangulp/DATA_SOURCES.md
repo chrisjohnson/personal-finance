@@ -1,0 +1,107 @@
+# Data sources plan (plaid-beangulp)
+
+The plan for growing this app from "two checking accounts via Plaid" into a
+single re-runnable pipeline covering credit cards, retirement accounts, and
+net worth. This document records the **decisions**; implementation details
+belong in the code and may change. Specific institution names are
+deliberately absent (Rule 1) — sources are referred to by role.
+
+## Invariants (unchanged from the recompute pipeline)
+
+- The raw layer is append-only and immutable; every derived artifact is a
+  pure function of (raw log, config).
+- No wall-clock values in derived content; recompute over unchanged inputs
+  is byte-identical (no-op detection).
+- Amounts are exact decimals. Sign convention is Plaid-style:
+  **positive = outflow**.
+- **Format flexibility**: each source keeps its native format in the
+  verbatim payload; importers normalize to the canonical record *at the raw
+  boundary*. A future institution format change is therefore a raw-boundary
+  change only — nothing downstream moves.
+
+## Source coverage
+
+Verified 2026-11-09 against the live Plaid production API (read-only
+`/institutions/search` via the app's own client):
+
+| Role | Plaid products | Status |
+|---|---|---|
+| Checking/savings (2 institutions) | transactions | live, full history backfilled |
+| Credit card (1 issuer) | transactions, liabilities | supported; purchase-vs-payment semantics to validate on live data |
+| Retirement: 401k/HSA (1 broker) | investments | supported; 401k-platform depth unverified until connected |
+| Retirement: IRA (1 broker) | investments | supported |
+
+Re-verify coverage any time with the same read-only API call. The free
+trial tier allows 10 production items; 5 are planned.
+
+**When Plaid can't (or stops being able to):** a manual CSV export from the
+institution is a *first-class source type in the same raw layer*, not a
+special case. CSVs are also the route to full historical depth beyond
+Plaid's window, and the escape hatch if a source is ever dropped.
+
+## Provenance strategy
+
+- Raw batch: `out/raw/<env>/<source_id>/<batch>.jsonl`, append-only,
+  where `source_id` = `plaid:<item_id>` or `csv:<source>:<label>`.
+- Envelope: `source`, `fetched_at`, `records`, plus the **verbatim payload**
+  — provenance is "what the institution actually said."
+- Canonical record, produced at the raw boundary: `record_id`, `date`,
+  `amount` (signed decimal, outflow-positive), `description`, `account`
+  (source-native id), `kind` (cash transaction | investment trade | balance
+  snapshot).
+- **Stable identity**: the source's own id when it has one (e.g. Plaid
+  `transaction_id`); otherwise a deterministic
+  `source + hash(date, amount, normalized description)`. Every derived row
+  carries `(source_id, record_id)` — that is the whole provenance chain.
+- **Cross-source dedup**: the same real event arriving from two sources
+  matches on the dedup key (date, amount, normalized description);
+  **Plaid wins over CSV**, always. Conflicts are flagged in the report,
+  never silently merged. The precedence policy is per-source and
+  configurable.
+- Deliberately *not* adopted: the document registry and tax machinery from
+  the predecessor pipeline. Identity + verbatim envelope + report flags is
+  the entire system.
+
+## Account tree
+
+```
+Assets:Bank:<Institution>:<Account>      (existing)
+Assets:Investments:<Broker>:<Account>    (positions + cash per account)
+Liabilities:CreditCard:<Issuer>          (card balance accrues)
+```
+
+## Phases
+
+1. **Credit card** — connect, backfill, validate purchase-vs-payment
+   semantics on live data (a purchase books the expense against the card
+   liability; a payment is a transfer, never an expense), reconcile the
+   ledger's card balance against the institution-reported balance.
+2. **Investments** — connect both brokers; discovery dump first (see what
+   live payloads actually look like); validate the investment kinds map
+   (`reference/plaid-investment-kinds.yaml`, currently synthetic-tested
+   only) against real data; book trades to positions + cash, and
+   contributions/withdrawals as transfers from the depository accounts.
+3. **Cash flow + net worth** — two pure derived views: cash flow = ledger
+   aggregation by month/category; net worth = balance snapshots over time.
+   Prerequisite, started immediately: record structured **balance
+   snapshots into the raw log on every sync**, so net-worth history
+   accumulates from day one of each new source.
+4. **CSV fallback importer** — same raw layer, same canonical records,
+   same replay/recompute.
+
+## Explicitly deferred
+
+- Tax data (statements, returns) — re-evaluate later.
+- Merging with the `src/personal_finance` document pipeline. If this app
+  proves itself, the integration question is "app ledger becomes an
+  ingestion source for the larger pipeline" — decided later, on evidence.
+
+## Decisions log
+
+- 2026-11-09: sign convention = Plaid-style outflow-positive across all
+  sources; per-source normalization at the raw boundary (flexible to
+  whatever format any institution uses).
+- 2026-11-09: account tree as above.
+- 2026-11-09: cross-source dedup precedence Plaid > CSV, policy
+  per-source and configurable.
+- 2026-11-09: tax data and the src-pipeline merge deferred.
