@@ -201,6 +201,20 @@ def replay_securities(env: str) -> dict[str, dict]:
     return _fold(env)[3]
 
 
+def all_snapshots(env: str) -> list[dict]:
+    """Every balance snapshot record, in replay order (no folding).
+
+    The time series of reported balances — the input for the net-worth
+    view. Unlike replay_snapshots (latest per account), nothing is
+    dropped: a snapshot that is superseded is still history.
+    """
+    out: list[dict] = []
+    for path in batch_files(env):
+        record = json.loads(path.read_text())
+        out.extend(record.get("snapshots") or [])
+    return out
+
+
 def log_stats(env: str) -> dict:
     """Small summary for the UI: batches, raw row count, current row count."""
     files = batch_files(env)

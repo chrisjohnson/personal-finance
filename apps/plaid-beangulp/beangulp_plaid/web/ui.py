@@ -203,6 +203,16 @@ PAGE = r"""<!doctype html>
         </div>
       </div>
     </div>
+    <div class="grid2" style="margin-bottom:1rem">
+      <div class="card">
+        <h3>Cash flow (monthly)</h3>
+        <div id="dashCashflow" class="kv"></div>
+      </div>
+      <div class="card">
+        <h3>Net worth</h3>
+        <div id="dashNetworth" class="kv"></div>
+      </div>
+    </div>
     <div class="card">
       <div class="row" style="justify-content:space-between">
         <h3 style="margin:0">Connections &amp; data</h3>
@@ -651,6 +661,50 @@ async function loadDashboard(){
         `<div class="muted">· ${esc(o.path)} opening ${fmtMoney(o.amount)} @ ${esc(o.date)} (reported ${fmtMoney(o.reported)})</div>`).join('') +
       (oWarn.length ? `<div class="err">⚠ ${oWarn.length} implausible opening(s) — check the report</div>` : '')
     : '<div class="muted">no balance snapshots yet (run a sync)</div>';
+
+  // cash flow by month (newest last, so the latest month is at the bottom)
+  const cf = d.cashflow || {};
+  const cfMonths = Object.keys(cf).sort().slice(-6);
+  $('dashCashflow').innerHTML = cfMonths.length
+    ? cfMonths.map(m => {
+        const row = cf[m];
+        const inc = Number(row.income), exp = Number(row.expense_total);
+        const net = Number(row.net);
+        const top = Object.entries(row.expenses || []).slice(0, 2)
+          .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
+        return `<div class="row" style="justify-content:space-between">` +
+          `<div><b>${esc(m)}</b><div class="muted" style="font-size:.8em">${top}</div></div>` +
+          `<div style="text-align:right">` +
+          `<span class="income">+$${fmtMoney(inc)}</span> ` +
+          `<span style="color:var(--neg,#c66)">−$${fmtMoney(exp)}</span>` +
+          `<div class="muted" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
+      }).join('')
+    : '<div class="muted">no categorized activity yet</div>';
+
+  // net worth: latest point + sparkline of the reported-balance series
+  const nw = d.networth || [];
+  if (nw.length) {
+    const last = nw[nw.length - 1];
+    const pts = nw.slice(-60);
+    const vals = pts.map(p => Number(p.total));
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    const span = (hi - lo) || 1;
+    const W = 280, H = 48;
+    const path = vals.map((v, i) =>
+      `${i ? 'L' : 'M'}${(W * i / (vals.length - 1 || 1)).toFixed(1)},` +
+      `${(H - 4 - (H - 8) * (v - lo) / span).toFixed(1)}`).join(' ');
+    $('dashNetworth').innerHTML =
+      `<div class="row" style="justify-content:space-between;align-items:baseline">` +
+      `<b style="font-size:1.3em">$${fmtMoney(Number(last.total))}</b>` +
+      `<span class="muted">${esc(last.date)} · ${last.accounts} account(s)</span></div>` +
+      `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" ` +
+      `style="margin-top:.4rem"><path d="${path}" fill="none" ` +
+      `stroke="var(--pos,#3a7)" stroke-width="2"/></svg>` +
+      `<div class="muted" style="font-size:.8em">${nw.length} reported-balance point(s) since first sync</div>`;
+  } else {
+    $('dashNetworth').innerHTML =
+      '<div class="muted">no balance snapshots yet (run a sync)</div>';
+  }
 
   // connections + data
   const di = $('dashItems');

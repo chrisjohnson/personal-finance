@@ -38,7 +38,8 @@ from urllib import parse
 
 from decimal import Decimal, InvalidOperation
 
-from .. import config, engine, pipeline, plaid, rawlog, recipes, state
+from .. import (config, engine, pipeline, plaid, rawlog,
+                  recipes, state, views)
 from ..plaid import PlaidError
 from .ui import PAGE
 
@@ -285,6 +286,12 @@ class Handler(BaseHTTPRequestHandler):
                                          if r["kind"] == "review"]),
                     "unpaired_transfers": doc.get("unpaired_transfers") or [],
                     "openings": doc.get("openings") or [],
+                    "cashflow": dict(list(
+                        views.cashflow_by_month(
+                            doc.get("rows") or []).items())[-12:]),
+                    "networth": views.networth_series(
+                        rawlog.all_snapshots(env),
+                        config.load_account_map()),
                     "raw": raw,
                     "last_sync": state.load_state(env).get("last_sync"),
                     "last_recompute": state.load_state(env).get("last_recompute"),

@@ -196,3 +196,12 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   reported balance is written as a balance-snapshot record, so the
   opening-balance policy applies to CSV windows exactly as to Plaid
   windows.
+- 2026-11-09: **cash flow + net worth views (phase 3).** Both are pure
+  functions of derived data: cash flow aggregates categorized rows by
+  month (expenses by top category on Expenses: paths, income on
+  Income: paths; transfers, review, and pending rows excluded); net
+  worth walks the raw balance snapshots in replay order, carrying each
+  account's latest balance forward, summing mapped accounts with
+  liability paths subtracting. The net-worth series accumulates from
+  the first sync of each source — no backfill needed, no wall clock in
+  the derived bytes.
