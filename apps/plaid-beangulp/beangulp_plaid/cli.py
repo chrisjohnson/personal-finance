@@ -8,6 +8,7 @@ Commands:
     transactions   fetch a date range and render a .bean file
     fetch          cron-friendly cursor sync; writes out/sync-<env>-<stamp>.bean
     status         show stored state for an environment
+    csv-import     import an institution CSV export (synthetic item, row-hash ids)
     serve          run the web app (login flow, accounts, sync, ledger)
 """
 
@@ -180,6 +181,27 @@ def cmd_link(args) -> None:
     raise SystemExit("timed out waiting for the link session.")
 
 
+def cmd_csv_import(args) -> None:
+    from decimal import Decimal
+    from . import csvimport, pipeline
+    try:
+        mapping = csvimport.load_mapping(args.mapping)
+        n = csvimport.import_csv(
+            args.env, args.file, args.item, args.account, args.name,
+            args.account_type, mapping,
+            opening_balance=(Decimal(args.opening_balance)
+                             if args.opening_balance else None))
+    except csvimport.CsvImportError as e:
+        raise SystemExit(f"csv import failed: {e}")
+    print(f"csv-import({args.env}): {n} row(s) into {args.item}/{args.account}")
+    r = pipeline.recompute(args.env)
+    print(f"recompute({args.env}): {r['rows']} rows, {r['posted']} posted, "
+          f"{r['review']} to review; "
+          f"{'changed' if r['changed'] else 'no change'} (hash {r['hash']})")
+    print("next: map the account, e.g.  "
+          f"python3 -m beangulp_plaid --env {args.env} map {args.account} \"Assets:…\"")
+
+
 def cmd_serve(args) -> None:
     from .web import server
     server.serve(port=args.port, bind=args.bind)
@@ -238,6 +260,25 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--public-token", default=None,
                    help="skip the prompt and exchange this token directly")
     s.set_defaults(func=cmd_link)
+
+    s = sub.add_parser("csv-import",
+                       help="import an institution CSV export into the raw log "
+                            "(synthetic item; idempotent by row hash)")
+    s.add_argument("file", help="the CSV export file")
+    s.add_argument("--item", required=True,
+                   help='synthetic item id, e.g. "csv-some-broker"')
+    s.add_argument("--account", required=True,
+                   help="account slug within the item, e.g. 401k")
+    s.add_argument("--name", required=True, help="account display name")
+    s.add_argument("--type", dest="account_type", required=True,
+                   choices=("investment", "depository"),
+                   help="account type (drives the pipeline path)")
+    s.add_argument("--map", dest="mapping", required=True,
+                   help="path to the column/type mapping JSON (private config)")
+    s.add_argument("--opening-balance", default=None,
+                   help="reported balance as of the export date; written as a "
+                        "balance snapshot so the opening is derived (optional)")
+    s.set_defaults(func=cmd_csv_import)
 
     s = sub.add_parser("serve", help="run the web app")
     s.add_argument("--port", type=int, default=8899)

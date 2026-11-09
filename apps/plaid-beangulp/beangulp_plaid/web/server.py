@@ -360,6 +360,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not item:
                         self._json({"error": f"unknown item {item_id}"}, 404)
                         return
+                    if not item.get("access_token"):
+                        self._json({"error": "that source has no Plaid "
+                                             "connection to update"}, 400)
+                        return
                     access_token = item["access_token"]
                     additional = [p.strip() for p in
                                   str(body.get("additional_products") or "").split(",")

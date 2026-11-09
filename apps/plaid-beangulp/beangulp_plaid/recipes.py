@@ -193,7 +193,9 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
         ], kind=kind.kind)
 
     if quantity is not None and price is not None:
-        q = Decimal(str(quantity)).quantize(Decimal("0.0001"))
+        # Magnitude: institutions may send signed quantities; the KIND
+        # decides the direction (purchase up, sale down), so take abs.
+        q = abs(Decimal(str(quantity))).quantize(Decimal("0.0001"))
 
         if kind.kind in kinds.POSITION_KINDS:
             # purchase: cash out, position up. sale: cash in, position down.

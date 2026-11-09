@@ -50,6 +50,8 @@ def refresh_accounts(env: str) -> tuple[dict[str, dict], list[dict]]:
     merged: dict[str, dict] = {}
     info: list[dict] = []
     for item_id, item in state.items(st).items():
+        if not item.get("access_token"):
+            continue  # CSV source: no Plaid token, nothing to refresh
         accounts, api_item_id, institution = plaid.fetch_accounts(
             env, item["access_token"])
         item["accounts"] = {}
@@ -140,6 +142,8 @@ def sync_investments(env: str) -> int:
     today = date.today().isoformat()
     written = 0
     for item_id, item in state.items(st).items():
+        if not item.get("access_token"):
+            continue  # CSV source: no Plaid token, nothing to sync
         has_inv = any(brief.get("type") == "investment"
                       for brief in (item.get("accounts") or {}).values())
         if not has_inv:
@@ -196,6 +200,8 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
     removed = 0
     pages = 0
     for item_id, item in state.items(st).items():
+        if not item.get("access_token"):
+            continue  # CSV source: no Plaid token, nothing to sync
         start_cursor = item.get("cursor") or ""
         cursor = start_cursor
         restarts = 0
@@ -281,6 +287,8 @@ def history(env: str, start: str, end: str, account: str | None = None,
     st = state.require_state(env)
     count = 0
     for item_id, item in state.items(st).items():
+        if not item.get("access_token"):
+            continue  # CSV source: no Plaid token, nothing to sync
         for page_n, payload, cursor_sent in _transactions_get_pages(
                 env, item["access_token"], start, end):
             txs = payload.get("transactions") or []
@@ -331,6 +339,8 @@ def backfill(env: str) -> dict:
     st = state.require_state(env)
     count = 0
     for item_id, item in state.items(st).items():
+        if not item.get("access_token"):
+            continue  # CSV source: no Plaid token, nothing to sync
         cursor = ""
         pages = 0
         while True:

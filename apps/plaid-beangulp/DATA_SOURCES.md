@@ -72,22 +72,24 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
 
 ## Phases
 
-1. **Credit card** — connect, backfill, validate purchase-vs-payment
-   semantics on live data (a purchase books the expense against the card
-   liability; a payment is a transfer, never an expense), reconcile the
-   ledger's card balance against the institution-reported balance.
-2. **Investments** — connect both brokers; discovery dump first (see what
-   live payloads actually look like); validate the investment kinds map
-   (`reference/plaid-investment-kinds.yaml`, currently synthetic-tested
-   only) against real data; book trades to positions + cash, and
-   contributions/withdrawals as transfers from the depository accounts.
-3. **Cash flow + net worth** — two pure derived views: cash flow = ledger
-   aggregation by month/category; net worth = balance snapshots over time.
-   Prerequisite, started immediately: record structured **balance
-   snapshots into the raw log on every sync**, so net-worth history
-   accumulates from day one of each new source.
-4. **CSV fallback importer** — same raw layer, same canonical records,
-   same replay/recompute.
+1. **Credit card — done.** Connected, backfilled, purchase-vs-payment
+   semantics validated on live data (a purchase books the expense against
+   the card liability; a payment is a transfer, never an expense), ledger
+   reconciled against the institution-reported balance via the
+   opening-balance policy.
+2. **Investments — one broker done, second pending.** First broker
+   connected, synced from 2015-onward history, kinds map
+   (`reference/plaid-investment-kinds.yaml`) validated against live data
+   (DRIPs, sweeps, conversions, effective-price cost basis — see decisions
+   log), trades booked to positions + cash per account. Second broker's
+   Link has been flaking; its path is the CSV fallback (phase 4).
+3. **Cash flow + net worth — prerequisite done, views pending.** Balance
+   snapshots are recorded into the raw log on every sync, so net-worth
+   history accumulates from day one. The two derived views (cash flow by
+   month/category; net worth over time) are not built yet.
+4. **CSV fallback importer — in progress.** Same raw layer, same
+   canonical records, same replay/recompute; a synthetic item per source
+   file set, row-hash identity (CSV rows have no stable id).
 
 ## Explicitly deferred
 
@@ -176,3 +178,21 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   deeper backfill (later Plaid history, CSV import, or a new link)
   shrinks it automatically on recompute. The sanity warning on
   investment accounts is expected until the window deepens.
+- 2026-11-09: **CSV import design (phase 4).** A CSV export enters the
+  pipeline the same way Plaid data does: canonical records appended to
+  the append-only raw log under a synthetic item (source "csv", no Plaid
+  token; the engine's sync loops skip tokenless items). CSV rows have no
+  stable id, so identity is derived — the row hash (source-scoped sha256
+  of the normalized row) is the transaction id, which makes re-importing
+  the same file idempotent (the fold de-duplicates). The column/type
+  mapping is private config (institution vocabulary embeds
+  relationships, so it stays in the gitignored config directory); unknown
+  transaction types are a hard error, same fail-loud policy as the
+  investment kinds map. Amount sign is normalized at the raw boundary
+  per the mapping's declared institution convention. Investment rows
+  reference a security by a deterministic slug and the batch carries a
+  securities reference (name = description) — the same raw mechanism
+  Plaid sync uses, so position booking is unchanged. An optional
+  reported balance is written as a balance-snapshot record, so the
+  opening-balance policy applies to CSV windows exactly as to Plaid
+  windows.

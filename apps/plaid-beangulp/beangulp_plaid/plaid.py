@@ -154,15 +154,9 @@ def investments_holdings(env: str, access_token: str) -> dict:
                       {"access_token": access_token})
 
 
-def add_products(env: str, item_id: str, products: list[str]) -> dict:
-    """/items/add — enable extra products on an existing item.
-
-    Used when an item was linked with fewer products than the app needs
-    (e.g. transactions-only, later adding investments). No user
-    interaction: the item and its token already exist.
-    """
-    return plaid_post(env, "/items/add",
-                      {"item_id": item_id, "products": products})
+# (There is deliberately no /items/add client here: the current Items API
+# has no server-side product-adding route. Adding a product to an existing
+# item goes through Link update mode — see create_link_token.)
 
 
 # --- connecting: link tokens and sandbox items ------------------------------------
