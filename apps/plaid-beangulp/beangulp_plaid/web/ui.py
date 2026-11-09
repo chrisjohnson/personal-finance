@@ -197,6 +197,10 @@ PAGE = r"""<!doctype html>
           <h3>Transfers</h3>
           <div id="dashTransfers" class="kv"></div>
         </div>
+        <div class="card">
+          <h3>Reconciliation</h3>
+          <div id="dashRecon" class="kv"></div>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -623,6 +627,16 @@ async function loadDashboard(){
     up.slice(0, 3).map(t =>
       `<div class="muted">· ${esc(t.date)} ${esc(t.name)} ${fmtMoney(t.amount)} ` +
       `(${esc(t.account_path)})</div>`).join('');
+
+  // reconciliation: derived opening balances (ledger vs reported balance)
+  const opens = d.openings || [];
+  const oWarn = opens.filter(o => o.warning);
+  $('dashRecon').innerHTML = opens.length
+    ? `<div><b>${opens.length}</b> account(s) reconciled to reported balance via derived opening(s)</div>` +
+      opens.slice(0, 3).map(o =>
+        `<div class="muted">· ${esc(o.path)} opening ${fmtMoney(o.amount)} @ ${esc(o.date)} (reported ${fmtMoney(o.reported)})</div>`).join('') +
+      (oWarn.length ? `<div class="err">⚠ ${oWarn.length} implausible opening(s) — check the report</div>` : '')
+    : '<div class="muted">no balance snapshots yet (run a sync)</div>';
 
   // connections + data
   const di = $('dashItems');

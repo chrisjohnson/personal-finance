@@ -279,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                     "review_count": len([r for r in (doc.get("rows") or [])
                                          if r["kind"] == "review"]),
                     "unpaired_transfers": doc.get("unpaired_transfers") or [],
+                    "openings": doc.get("openings") or [],
                     "raw": raw,
                     "last_sync": state.load_state(env).get("last_sync"),
                     "last_recompute": state.load_state(env).get("last_recompute"),

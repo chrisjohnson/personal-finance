@@ -23,7 +23,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import config, kinds, rawlog, recipes, render, state, transfers
@@ -91,10 +91,18 @@ def categorize_all(rows: dict[str, dict], briefs: dict[str, dict],
         elif c.category:
             c.kind = _class_kind(c.category)
         elif path.startswith("Liabilities:"):
-            c.kind = "transfer"
-            c.category = ("Assets:Clearing:Plaid"
-                          if Decimal(str(tx["amount"])) < 0
-                          else "Expenses:Interest")
+            # Inflow to a liability (negative) is a payment: a transfer leg.
+            # Outflow (positive) with no matching rule is a purchase or fee
+            # we don't know yet: it goes to the review queue as
+            # Expenses:Uncategorized — NOT a transfer, and NOT "interest"
+            # (real interest charges get their own rule, assigned once from
+            # the review queue).
+            if Decimal(str(tx["amount"])) < 0:
+                c.kind = "transfer"
+                c.category = "Assets:Clearing:Plaid"
+            else:
+                c.kind = "review"
+                c.category = "Expenses:Uncategorized"
         else:
             c.kind = "review"
             c.category = ("Income:Uncategorized"
@@ -164,14 +172,23 @@ def _day_gap(a: str | None, b: str | None) -> int:
 # --- rendering -------------------------------------------------------------------
 
 
-def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Categorized]],
-                  balances: dict[str, tuple[str, object, str | None]],
-                  meta: dict) -> tuple[str, render.Report]:
-    """Build the .bean from categorized rows + paired transfers."""
+def build_blocks(cats: list[Categorized],
+                 pairs: list[tuple[Categorized, Categorized]]
+                 ) -> tuple[list[list[str]], set[str], dict[str, Decimal], render.Report]:
+    """Build the transaction blocks for every posted row.
+
+    Returns (blocks, accounts, nets, report) where ``nets`` is the
+    algebraic net posting per account path — the same numbers the ledger
+    will contain, which the opening-balance derivation needs.
+    """
     report = render.Report()
     blocks: list[list[str]] = []
     accounts: set[str] = set()
+    nets: dict[str, Decimal] = {}
     intransit_net: dict[str, Decimal] = {}
+
+    def net(path: str, amount: Decimal) -> None:
+        nets[path] = nets.get(path, Decimal(0)) + amount
 
     # paired transfers: one transaction, two account postings, no clearing
     for d, c in pairs:
@@ -191,6 +208,8 @@ def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Catego
         lines.append("")
         blocks.append(lines)
         accounts.update({d.account_path, c.account_path})
+        net(d.account_path, -amt)
+        net(c.account_path, amt)
         report.posted += 1
 
     for c in cats:
@@ -219,6 +238,8 @@ def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Catego
                 report.kinds[block.kind] = report.kinds.get(block.kind, 0) + 1
             for p in block.postings:
                 accounts.add(p.account)
+                if p.amount is not None:
+                    net(p.account, p.amount)
             blocks.append(render._transaction_block(tx, block, cur))
             continue
 
@@ -239,6 +260,8 @@ def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Catego
             ], intransit=offset if offset.startswith("Assets:InTransit") else None)
             blocks.append(render._transaction_block(tx, block, cur))
             accounts.update({c.account_path, offset})
+            net(c.account_path, primary)
+            net(offset, -primary)
             continue
 
         # expense / income / review / transfer-to-known-account
@@ -252,12 +275,84 @@ def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Catego
             report.unrulled.append(tx.get("name") or tx.get("official_name") or "?")
         blocks.append(render._transaction_block(tx, block, cur))
         accounts.update({c.account_path, offset})
+        net(c.account_path, primary)
+        net(offset, -primary)
 
-    report.one_sided_transfers = sorted(a for a, net in intransit_net.items()
-                                        if net != 0)
+    report.one_sided_transfers = sorted(a for a, net_ in intransit_net.items()
+                                        if net_ != 0)
     report.accounts = sorted(accounts)
+    return blocks, accounts, nets, report
+
+
+def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Categorized]],
+                  balances: dict[str, tuple[str, object, str | None]],
+                  meta: dict) -> tuple[str, render.Report]:
+    """Build the .bean from categorized rows + paired transfers."""
+    blocks, accounts, _nets, report = build_blocks(cats, pairs)
     text = render.assemble_bean(blocks, accounts, balances, meta, report)
     return text, report
+
+
+# --- opening balances ---------------------------------------------------------------
+
+# A derived opening larger than this multiple of the account's total
+# window activity (or $1, whichever is greater) is implausible: it
+# signals missing data or a sign-convention bug, and the report says so.
+OPENING_SANITY_MULT = Decimal(10)
+
+
+def _derive_openings(snapshots: dict[str, dict], cats: list[Categorized],
+                     mappings: dict[str, str],
+                     nets: dict[str, Decimal]) -> list[dict]:
+    """Derive the opening balance for each mapped account with a snapshot.
+
+    ``opening = reported_balance - net window activity`` — the exact
+    posting that makes the account's ledger total equal the
+    institution-reported balance. It is a pure function of raw data (the
+    snapshot record + the activity rows), so a backfill that extends the
+    window simply re-derives a smaller opening; nothing is ever entered
+    by hand. Mapped accounts only: an unmapped placeholder is not a real
+    account.
+    """
+    out: list[dict] = []
+    for acct_id in sorted(snapshots):
+        snap = snapshots[acct_id]
+        path = mappings.get(acct_id)
+        if not path:
+            continue
+        try:
+            reported = Decimal(str(snap.get("balance")))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        # Beancount's algebraic balance for a liability is the NEGATIVE of
+        # the amount owed (a purchase posts negative, a payment positive).
+        # Assets are debit-positive as-is.
+        target = -reported if path.startswith("Liabilities:") else reported
+        activity = nets.get(path, Decimal(0))
+        opening = target - activity
+        if abs(opening) < Decimal("0.005"):
+            continue  # already reconciles: nothing to derive
+        # Window start = the account's first activity date; for an
+        # account with no activity in the window, the snapshot's own date.
+        dates = [c.tx.get("date") for c in cats
+                 if c.account_path == path and c.tx.get("date")]
+        date_ = (min(dates) if dates
+                 else (str(snap.get("fetched_at") or "")[:10] or "1970-01-01"))
+        warning = None
+        if abs(opening) > OPENING_SANITY_MULT * max(abs(activity), Decimal(1)):
+            warning = (f"implausible opening {path}: {opening} vs window "
+                       f"activity {activity} — check for missing data")
+        out.append({
+            "path": path,
+            "date": date_,
+            "amount": str(render._money(opening)),
+            "currency": snap.get("currency") or "USD",
+            "reported": str(reported),
+            "activity": str(activity),
+            "snapshot_id": str(snap.get("snapshot_id") or ""),
+            "warning": warning,
+        })
+    return out
 
 
 # --- recompute ---------------------------------------------------------------------
@@ -283,7 +378,7 @@ def recompute(env: str) -> dict:
     mappings = config.load_account_map()
     rules = recipes.load_all_rules()
 
-    rows = rawlog.replay(env)
+    rows, snapshots = rawlog._fold(env)
     cats = categorize_all(rows, briefs, mappings, rules)
     cats, pairs, unpaired = pair_transfers(cats)
 
@@ -303,7 +398,22 @@ def recompute(env: str) -> dict:
     }
     balances = _balances(briefs, mappings)
 
-    text, report = render_ledger(cats, pairs, balances, meta)
+    blocks, accounts, nets, report = build_blocks(cats, pairs)
+
+    # Derived opening balances: for each mapped account with a raw balance
+    # snapshot, post the exact delta that reconciles the ledger total to
+    # the reported balance. Pure function of (raw log, config); a
+    # backfill re-derives them, it never edits them.
+    openings = _derive_openings(snapshots, cats, mappings, nets)
+    for e in openings:
+        blocks.append(render.opening_block(e))
+        accounts.update({e["path"], "Equity:Opening-Balance"})
+        report.openings.append(f'{e["path"]} {e["amount"]} {e["currency"]} @ {e["date"]}')
+        if e["warning"]:
+            report.opening_warnings.append(e["warning"])
+    report.accounts = sorted(accounts)
+
+    text = render.assemble_bean(blocks, accounts, balances, meta, report)
 
     # categorized.json — the machine-readable derived layer for the dashboard
     by_cat: dict[str, Decimal] = {}
@@ -344,6 +454,11 @@ def recompute(env: str) -> dict:
              "name": c.tx.get("name"), "amount": str(recipes.amount_of(c.tx)),
              "account_path": c.account_path} for c in unpaired
         ],
+        "openings": [
+            {k: v for k, v in e.items() if k != "warning"} |
+            ({"warning": e["warning"]} if e["warning"] else {})
+            for e in openings
+        ],
     }
 
     ddir = derived_dir(env)
@@ -372,6 +487,8 @@ def recompute(env: str) -> dict:
         "transfers_paired": len(pairs),
         "transfers_unpaired": len(unpaired),
         "one_sided": report.one_sided_transfers,
+        "openings": openings,
+        "opening_warnings": report.opening_warnings,
         "ledger": str(ledger_path),
         "changed": changed,
         "hash": digest,

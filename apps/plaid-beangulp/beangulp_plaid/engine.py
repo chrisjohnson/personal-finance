@@ -86,6 +86,39 @@ def _item_ids(st: dict) -> str:
     return ",".join(sorted(state.items(st)))
 
 
+def _write_snapshots(env: str) -> int:
+    """Append one balance-snapshot batch per item to the raw log.
+
+    The snapshots are the institution-reported balances from the
+    /accounts/get briefs we just fetched, stored as raw data. They are the
+    anchor the derived layer uses for opening balances, so a recompute
+    stays a pure function of (raw log, config). Returns the number of
+    snapshot records written.
+    """
+    st = state.require_state(env)
+    written = 0
+    for item_id, item in state.items(st).items():
+        ts = _now()
+        snaps = []
+        for acct_id, brief in (item.get("accounts") or {}).items():
+            if brief.get("balance") is None:
+                continue
+            snaps.append({
+                "record_type": "balance_snapshot",
+                "snapshot_id": f"snap-{acct_id}-{ts}",
+                "account_id": acct_id,
+                "balance": str(brief["balance"]),
+                "currency": brief.get("currency") or "USD",
+                "fetched_at": ts,
+            })
+        if snaps:
+            rawlog.append_batch(env, item_id, {},
+                                endpoint="accounts/get (balance snapshots)",
+                                snapshots=snaps)
+            written += len(snaps)
+    return written
+
+
 def fetch(env: str, out_dir: Path | None = None) -> dict:
     """One cursor-sync run across all connected items. Returns a summary.
 
@@ -136,6 +169,7 @@ def fetch(env: str, out_dir: Path | None = None) -> dict:
         item["cursor"] = cursor
 
     state.save_state(env, st)
+    _write_snapshots(env)
     result = pipeline.recompute(env)
 
     summary: dict = {
@@ -260,6 +294,7 @@ def backfill(env: str) -> dict:
         item["cursor"] = cursor
     state.save_state(env, st)
     refresh_accounts(env)
+    _write_snapshots(env)
     result = pipeline.recompute(env)
     st = state.load_state(env)
     st["last_sync"] = {

@@ -26,9 +26,9 @@ from decimal import Decimal, InvalidOperation
 
 from . import config, recipes
 
-SIGN_NOTE = ("plaid: positive=outflow -> primary posting = -plaid_amount; "
-             "transfers offset to Assets:InTransit, unmatched payees to "
-             "Uncategorized, liability accruals to Expenses:Interest")
+SIGN_NOTE = ("plaid: positive=outflow -> primary posting = -plaid_amount; "             "transfers offset to Assets:InTransit, unmatched payees to "
+             "Uncategorized; opening balances derived from raw balance "
+             "snapshots post to Equity:Opening-Balance")
 
 
 @dataclass
@@ -40,6 +40,8 @@ class Report:
     unrulled: list[str] = field(default_factory=list)
     kinds: dict[str, int] = field(default_factory=dict)
     skipped_kinds: list[str] = field(default_factory=list)  # no-post kinds, txn id (kind)
+    openings: list[str] = field(default_factory=list)
+    opening_warnings: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         parts = [f"{self.posted} posted", f"{self.pending} pending skipped"]
@@ -49,11 +51,41 @@ class Report:
             parts.append(f"{len(self.unrulled)} unrulled payee(s)")
         if self.skipped_kinds:
             parts.append(f"{len(self.skipped_kinds)} no-post kind(s)")
+        if self.openings:
+            parts.append(f"{len(self.openings)} opening balance(s)")
+        if self.opening_warnings:
+            parts.append(f"WARNING: {len(self.opening_warnings)} implausible opening(s)")
         return ", ".join(parts)
 
 
 def _bean_str(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _money(value: Decimal) -> str:
+    """Exact decimal, 2-place quantized, for a plain (unitless) posting."""
+    return str(value.quantize(Decimal("0.01")))
+
+
+def opening_block(entry: dict) -> list[str]:
+    """Render one derived opening-balance transaction.
+
+    ``entry`` = {path, date, amount, currency, reported, activity,
+    snapshot_id}. The amount is the exact delta that makes the account's
+    ledger total equal the institution-reported balance; the counterpart
+    is Equity:Opening-Balance, which is what pre-window history is.
+    """
+    amt = Decimal(str(entry["amount"]))
+    return [
+        f'{entry["date"]} * "opening balance (derived) {entry["path"]}"',
+        '  opening: "derived"',
+        f'  balance-snapshot: "{entry["snapshot_id"]}"',
+        f'  reported-balance: "{_money(Decimal(str(entry["reported"])))}"',
+        f'  window-activity: "{_money(Decimal(str(entry["activity"])))}"',
+        f'  {entry["path"]}  {_money(amt)} {entry["currency"]}',
+        f'  Equity:Opening-Balance  {_money(-amt)} {entry["currency"]}',
+        "",
+    ]
 
 
 def _link_safe(token: str) -> bool:

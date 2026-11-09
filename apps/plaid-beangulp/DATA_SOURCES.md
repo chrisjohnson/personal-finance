@@ -105,3 +105,25 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
 - 2026-11-09: cross-source dedup precedence Plaid > CSV, policy
   per-source and configurable.
 - 2026-11-09: tax data and the src-pipeline merge deferred.
+- 2026-11-09: **opening-balance policy.** Every finite history window
+  starts mid-life, so each mapped account's ledger total differs from the
+  institution-reported balance by exactly the pre-window history. That
+  delta is *derived, never entered*: each sync appends the reported
+  balances to the raw log as balance-snapshot records (stable
+  `snapshot_id`, latest per account wins), and recompute posts one
+  opening transaction per account —
+  `opening = reported − net window activity` (negated for liabilities,
+  whose beancount algebraic balance is the negative of the amount owed) —
+  against `Equity:Opening-Balance`, dated at the window start, carrying
+  the snapshot id and both component values as metadata. A backfill that
+  extends the window re-derives a smaller opening automatically; the
+  ledger reconciles to the latest snapshot by construction. An opening
+  larger than 10x the window's total activity raises a data-quality
+  warning in the report (typical for quiet savings accounts — by design
+  loud, never silently absorbed).
+- 2026-11-09: unmatched outflow on a liability account (a card purchase
+  with no rule) is a *review* row against `Expenses:Uncategorized` — not
+  a transfer, and not `Expenses:Interest`. Real interest/fee rows get
+  their own rule, assigned once from the review queue. (Fixes a bundled
+  fallback that had been routing every unmatched card purchase to
+  `Expenses:Interest`.)
