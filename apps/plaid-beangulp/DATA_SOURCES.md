@@ -127,3 +127,52 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   their own rule, assigned once from the review queue. (Fixes a bundled
   fallback that had been routing every unmatched card purchase to
   `Expenses:Interest`.)
+- 2026-11-09: **investments sync design.** The investments product has
+  no cursor sync on the current API, so sync is date-windowed: full
+  history on first run, then last-synced max date minus a 7-day overlap
+  to today. Raw investment records are verbatim /investments/transactions/get
+  objects carrying their own identity namespace (investment_transaction_id,
+  de-duplicated in the fold, which makes overlapping windows safe). The
+  2026 payload uses `amount` (already outflow-positive — live-verified),
+  `security_id` (opaque; no inline ticker), and `iso_currency_code`.
+- 2026-11-09: **securities reference is raw data.** Investment
+  transactions reference securities by opaque `security_id`; the only
+  name resolution is the /investments/holdings/get `securities` list
+  (some institutions provide symbols, the test one provides only fund
+  names). Each sync appends that list to the raw log (verbatim, latest
+  wins per security_id) so the derived layer stays a pure function of
+  the raw log. Position accounts key on the sanitized fund name
+  (hyphens for the account path segment); the units line serializes the
+  same symbol as an all-uppercase underscore token, because beancount 3
+  unquoted unit symbols reject mixed case and hyphens.
+- 2026-11-09: **position cost = effective price.** Custodians round
+  share counts (3 decimals), so quantity x reported price does not equal
+  the cash. Purchases/sales/reinvested dividends book the position at
+  cash/shares (4 decimals) so every transaction balances exactly and
+  the price records the true average cost.
+- 2026-11-09: **live-verified Vanguard quirks** (added to the reference
+  kinds map, institution_quirks group): DRIPs arrive as buy/buy named
+  "Reinvestment" (remapped to a reinvested dividend — no cash leg);
+  "Sweep in/out" are cash/withdrawal and cash/deposit (remapped to
+  sweep-in/out, booked as internal cash<->money-market-position
+  transfers netting to zero); "Conversion (incoming/outgoing)" are
+  cash/deposit and cash/withdrawal (real transfers between the
+  household's own investment accounts, routed through the clearing
+  account, which nets to zero). A reinvestment whose share quantity is
+  missing from the payload is skipped with a report reason, not
+  guessed.
+- 2026-11-09: **adding a product to an existing item = Link update
+  mode.** The current Items API has no server-side route to add
+  products (only /item/get, /item/remove, /item/webhook/update,
+  /item/public_token/exchange, /item/access_token/invalidate). The only
+  path is a /link/token/create update-mode session (the item's
+  access_token + additional_consented_products, no products array);
+  the user completes it in Hosted Link, the exchange returns a
+  refreshed token for the same item id, and the upsert stores it. The
+  access token is resolved server-side and never crosses the wire.
+- 2026-11-09: **trial history depth is finite** (a few months, not
+  2015). The opening-balance policy absorbs the gap exactly as
+  designed: the derived opening carries the pre-history balance, and a
+  deeper backfill (later Plaid history, CSV import, or a new link)
+  shrinks it automatically on recompute. The sanity warning on
+  investment accounts is expected until the window deepens.

@@ -115,7 +115,13 @@ def _quirk_for(data: dict, tx_type: str, subtype: str | None,
             names = observed.get("names")
             if names and want_name not in {_normalize(n) for n in names}:
                 continue
-            return Kind(kind=quirk["means"], source="quirk")
+            # Optional kind attributes may ride on the quirk entry itself
+            # (e.g. reinvested: true for a DRIP the institution reports
+            # as a plain buy).
+            return Kind(kind=quirk["means"],
+                        reinvested=bool(quirk.get("reinvested", False)),
+                        tax_character=quirk.get("tax-character"),
+                        source="quirk")
     return None
 
 

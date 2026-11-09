@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -60,27 +61,43 @@ def _is_transfer_row(tx: dict, rule_account: str | None) -> bool:
     return transfers.is_transfer(tx) or rule_account == transfers.INTRANSIT
 
 
-def _investment_tx(inv: dict) -> dict:
-    """Canonical wrapper for a raw /investments/transactions object.
+def _sanitize_symbol(text: str) -> str:
+    """A fund name into a beancount-safe position segment.
+
+    Segments are [A-Z][A-Za-z0-9-]*: uppercase first letter, spaces to
+    hyphens, everything else dropped.
+    """
+    text = re.sub(r"[^A-Za-z0-9 ]", "", str(text or "")).strip()
+    if not text:
+        return ""
+    return text[0].upper() + re.sub(r"\s+", "-", text[1:])
+
+
+def _investment_tx(inv: dict, securities: dict[str, dict]) -> dict:
+    """Canonical wrapper for a raw /investments/transactions/get object.
 
     The raw object is the canonical record (raw boundary); this adapter
     gives it the transaction-row shape the rest of the pipeline expects.
-    Sign: Plaid's ``proceeds`` is cash-in-positive, so the outflow-positive
-    amount is ``-proceeds`` (a buy: proceeds -100 -> amount +100; a
-    dividend: proceeds +100 -> amount -100).
+    Sign: the record's ``amount`` is already outflow-positive (live-verified
+    2026-11: buys +, dividends/contributions/sweep-outs -), so it is used
+    as-is. Securities are referenced by opaque ``security_id``; the name
+    (when the institution provides one — some provide only names, no
+    symbols) comes from the raw securities reference, sanitized into a
+    position-account segment.
     """
-    units = inv.get("units") or {}
-    proceeds = inv.get("proceeds")
+    sec = securities.get(str(inv.get("security_id") or "")) or {}
+    symbol = _sanitize_symbol(sec.get("symbol") or sec.get("name")) \
+        or str(inv.get("security_id") or "UNKNOWN")
+    amount = inv.get("amount")
     return {
         "transaction_id": str(inv.get("investment_transaction_id")),
         "date": inv.get("date") or "",
-        "name": (inv.get("name") or units.get("name")
-                 or "investment transaction"),
-        "amount": str(-Decimal(str(proceeds))) if proceeds is not None else "0",
+        "name": inv.get("name") or "investment transaction",
+        "amount": str(Decimal(str(amount))) if amount is not None else "0",
         "account_id": str(inv.get("account_id")),
-        "iso_currency_code": inv.get("currency") or "USD",
+        "iso_currency_code": inv.get("iso_currency_code") or "USD",
         "investments": [{
-            "symbol": units.get("ticker") or units.get("cusip") or "UNKNOWN",
+            "symbol": symbol,
             "quantity": inv.get("quantity"),
             "price": inv.get("price"),
         }],
@@ -90,13 +107,14 @@ def _investment_tx(inv: dict) -> dict:
 
 
 def categorize_all(rows: dict[str, dict], inv_rows: dict[str, dict],
+                   securities: dict[str, dict],
                    briefs: dict[str, dict],
                    mappings: dict[str, str],
                    rules: list[dict]) -> list[Categorized]:
     """Classify every canonical row. Deterministic order: date, then id."""
     merged = {**rows}
     for iid, inv in inv_rows.items():
-        merged[iid] = _investment_tx(inv)
+        merged[iid] = _investment_tx(inv, securities)
     out: list[Categorized] = []
     for tid in sorted(merged, key=lambda t: (merged[t].get("date") or "", t)):
         tx = merged[tid]
@@ -411,8 +429,8 @@ def recompute(env: str) -> dict:
     mappings = config.load_account_map()
     rules = recipes.load_all_rules()
 
-    rows, inv_rows, snapshots = rawlog._fold(env)
-    cats = categorize_all(rows, inv_rows, briefs, mappings, rules)
+    rows, inv_rows, snapshots, securities = rawlog._fold(env)
+    cats = categorize_all(rows, inv_rows, securities, briefs, mappings, rules)
     cats, pairs, unpaired = pair_transfers(cats)
 
     # NOTE: no wall-clock values may enter the derived content — the ledger

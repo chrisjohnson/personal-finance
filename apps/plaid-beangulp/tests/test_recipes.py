@@ -148,5 +148,62 @@ class InvestmentTests(unittest.TestCase):
         self.assertIsNone(b2.kind)
 
 
+class InvestmentLiveShapeTests(unittest.TestCase):
+    """Live-verified Vanguard shapes (2026-11): sweeps and DRIPs."""
+    ACCT = "Assets:Investments:V:Roth"
+
+    def test_sweep_in_books_cash_to_position(self):
+        # sweep in: cash out of the cash balance into the MMF position;
+        # payload reports quantity 0, price 1, amount = cash
+        t = tx("269.00", name="Sweep in", type="cash", subtype="withdrawal",
+               investments=[{"symbol": "Fed-Money-Mkt-Fd",
+                             "quantity": 0, "price": 1}])
+        b = recipes.recipe_investment(t, self.ACCT, [])
+        self.assertEqual(b.kind, "sweep-in")
+        self.assertEqual(b.postings[0].account, self.ACCT)
+        self.assertEqual(b.postings[0].amount, Decimal("-269.00"))
+        self.assertEqual(b.postings[1].units, "269 FED_MONEY_MKT_FD @ 1 USD")
+
+    def test_sweep_out_books_position_to_cash(self):
+        t = tx("-539.12", name="Sweep out", type="cash", subtype="deposit",
+               investments=[{"symbol": "Fed-Money-Mkt-Fd",
+                             "quantity": 0, "price": 1}])
+        b = recipes.recipe_investment(t, self.ACCT, [])
+        self.assertEqual(b.kind, "sweep-out")
+        self.assertEqual(b.postings[0].amount, Decimal("539.12"))
+        self.assertEqual(b.postings[1].units,
+                         "-539.12 FED_MONEY_MKT_FD @ 1 USD")
+
+    def test_drip_books_no_cash_leg(self):
+        # Vanguard reports a DRIP as buy/buy named "Reinvestment"; the quirk
+        # remaps it to a reinvested dividend: position up, income leg, no
+        # cash posting (no cash moved).
+        t = tx("5.97", name="Reinvestment", type="buy", subtype="buy",
+               investments=[{"symbol": "Vanguard-Total-Intl-Stk",
+                             "quantity": 0.315, "price": 18.94}])
+        b = recipes.recipe_investment(t, self.ACCT, [])
+        self.assertEqual(b.kind, "income-dividend")
+        accounts = [p.account for p in b.postings]
+        self.assertNotIn(self.ACCT, accounts)
+        self.assertEqual(b.postings[1].account, "Income:Investments:Dividends")
+        self.assertEqual(b.postings[1].amount, Decimal("-5.97"))
+
+    def test_conversion_in_out_go_to_clearing(self):
+        tin = recipes.recipe_investment(
+            tx("-538.65", name="Conversion (incoming)",
+               type="cash", subtype="deposit",
+               investments=[{"symbol": "X", "quantity": 0, "price": 1}]),
+            self.ACCT, [])
+        tout = recipes.recipe_investment(
+            tx("538.65", name="Conversion (outgoing)",
+               type="cash", subtype="withdrawal",
+               investments=[{"symbol": "X", "quantity": 0, "price": 1}]),
+            "Assets:Investments:V:Rollover", [])
+        self.assertEqual(tin.kind, "contribution")
+        self.assertEqual(tout.kind, "withdrawal")
+        for b in (tin, tout):
+            self.assertEqual(b.postings[1].account, "Assets:Clearing:Plaid")
+
+
 if __name__ == "__main__":
     unittest.main()

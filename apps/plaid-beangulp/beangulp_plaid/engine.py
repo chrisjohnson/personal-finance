@@ -154,10 +154,20 @@ def sync_investments(env: str) -> int:
         payload = plaid.investments_transactions(
             env, item["access_token"], start, today)
         txs = payload.get("investment_transactions") or []
-        if txs:
+        # The securities reference resolves security_id -> name; it is
+        # fetched on every run (cheap) and stored as raw data so the
+        # derived layer stays a pure function of the raw log.
+        secs = []
+        try:
+            secs = plaid.investments_holdings(
+                env, item["access_token"]).get("securities") or []
+        except PlaidError:
+            pass  # holdings unavailable: names fall back to security_id
+        if txs or secs:
             rawlog.append_batch(env, item_id, {},
-                                endpoint="investments/transactions",
-                                investment_transactions=txs)
+                                endpoint="investments/transactions/get",
+                                investment_transactions=txs,
+                                securities=secs)
             written += len(txs)
             dates = [t.get("date") for t in txs if t.get("date")]
             if dates:

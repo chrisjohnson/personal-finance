@@ -149,8 +149,9 @@ def render_bean(
         path = mappings.get(acct_id) or config.unmapped_path(brief.get("type"), brief.get("mask"))
         block = recipes.recipe_for(tx, path, brief.get("type"), rules)
         if block.skip:
+            reason = f" ({block.skip_reason})" if block.skip_reason else ""
             report.skipped_kinds.append(
-                f"{tx.get('transaction_id')} ({block.kind})"
+                f"{tx.get('transaction_id')} ({block.kind}{reason})"
             )
             continue
         report.posted += 1

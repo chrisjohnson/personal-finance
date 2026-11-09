@@ -406,31 +406,40 @@ class InvestmentPipelineTests(PipelineIsolated):
             "inv1": "Assets:Investments:Test:Roth",
         })
 
-    def _inv(self, iid, date, type_, subtype=None, proceeds=0,
-             quantity=None, price=None, symbol="AIXF"):
+    def _inv(self, iid, date, type_, subtype=None, amount=0,
+             quantity=None, price=None, security="sec1"):
         rawlog.append_batch("sandbox", "itemA", {},
-                            endpoint="investments/transactions",
+                            endpoint="investments/transactions/get",
                             investment_transactions=[{
                                 "investment_transaction_id": iid,
                                 "account_id": "inv1",
                                 "date": date,
                                 "type": type_,
                                 "subtype": subtype,
-                                "proceeds": proceeds,
+                                "amount": amount,
                                 "quantity": quantity,
                                 "price": price,
-                                "currency": "USD",
-                                "units": {"ticker": symbol,
-                                          "name": f"{symbol} Fund"},
+                                "iso_currency_code": "USD",
+                                "security_id": security,
+                            }])
+        self._securities()
+
+    def _securities(self):
+        rawlog.append_batch("sandbox", "itemA", {},
+                            endpoint="investments/holdings/get",
+                            securities=[{
+                                "security_id": "sec1",
+                                "symbol": None,
+                                "name": "Test Index Fund",
                             }])
 
     def test_purchase_books_position_under_account(self):
         self._inv("i1", "2026-10-01", "buy", "buy",
-                  proceeds=-1500.0, quantity=10, price=150.0)
+                  amount=1500.0, quantity=10, price=150.0)
         r = pipeline.recompute("sandbox")
         led = self._ledger()
-        self.assertIn("Assets:Investments:Test:Roth:Positions:AIXF", led)
-        self.assertIn("10 AIXF @ 150 USD", led)
+        self.assertIn("Assets:Investments:Test:Roth:Positions:Test-Index-Fund", led)
+        self.assertIn("10 TEST_INDEX_FUND @ 150 USD", led)
         # cash leg: 1500 out of the account
         self.assertEqual(self._acct_total("Assets:Investments:Test:Roth"),
                          Decimal("-1500.00"))
@@ -439,7 +448,7 @@ class InvestmentPipelineTests(PipelineIsolated):
         self.assertEqual(r["hash"], r2["hash"])
 
     def test_dividend_books_income(self):
-        self._inv("i2", "2026-10-15", "cash", "dividend", proceeds=50.0)
+        self._inv("i2", "2026-10-15", "cash", "dividend", amount=-50.0)
         pipeline.recompute("sandbox")
         led = self._ledger()
         self.assertIn("Income:Investments:Dividends", led)
@@ -447,7 +456,7 @@ class InvestmentPipelineTests(PipelineIsolated):
                          Decimal("50.00"))
 
     def test_contribution_goes_to_clearing(self):
-        self._inv("i3", "2026-09-01", "cash", "deposit", proceeds=1000.0)
+        self._inv("i3", "2026-09-01", "cash", "deposit", amount=-1000.0)
         pipeline.recompute("sandbox")
         self.assertIn("Assets:Clearing:Plaid", self._ledger())
 
@@ -466,8 +475,8 @@ class InvestmentPipelineTests(PipelineIsolated):
     def test_overlap_dedup(self):
         # the same record in two batches (overlapping date windows) must
         # not book twice
-        self._inv("i6", "2026-10-01", "cash", "dividend", proceeds=25.0)
-        self._inv("i6", "2026-10-01", "cash", "dividend", proceeds=25.0)
+        self._inv("i6", "2026-10-01", "cash", "dividend", amount=-25.0)
+        self._inv("i6", "2026-10-01", "cash", "dividend", amount=-25.0)
         pipeline.recompute("sandbox")
         self.assertEqual(self._acct_total("Assets:Investments:Test:Roth"),
                          Decimal("25.00"))

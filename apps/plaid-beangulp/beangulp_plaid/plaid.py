@@ -9,6 +9,9 @@ API notes learned the hard way (2026-11):
   * Account type/subtype are top-level strings; balances is a dict with
     current/available — both shapes are tolerated in account_brief().
   * Error bodies carry error_code + error_message (NOT "message").
+  * Routes that 404 as "invalid route" on the 2026 API: /items/add (no
+    server-side product-adding; use Link update mode) and
+    /investments/transactions (now /investments/transactions/get).
 """
 
 from __future__ import annotations
@@ -126,15 +129,29 @@ def transactions_sync(env: str, access_token: str, cursor: str) -> dict:
 
 def investments_transactions(env: str, access_token: str,
                              start: str, end: str) -> dict:
-    """/investments/transactions for a date range.
+    """/investments/transactions/get for a date range.
 
+    (The current API routes it with the /get suffix, like
+    /accounts/get — the old /investments/transactions route is gone.)
     Not cursor-based (the investments product has no sync endpoint on the
     current trial); date-windowed with overlap, de-duplicated downstream
     by investment_transaction_id in the raw-log fold.
     """
-    return plaid_post(env, "/investments/transactions",
+    return plaid_post(env, "/investments/transactions/get",
                       {"access_token": access_token,
                        "start_date": start, "end_date": end})
+
+
+def investments_holdings(env: str, access_token: str) -> dict:
+    """/investments/holdings/get.
+
+    Used for its ``securities`` reference: investment transactions
+    reference securities by opaque ``security_id``, and the securities
+    list is the only place Plaid resolves the name (some institutions
+    provide symbols, some only fund names).
+    """
+    return plaid_post(env, "/investments/holdings/get",
+                      {"access_token": access_token})
 
 
 def add_products(env: str, item_id: str, products: list[str]) -> dict:

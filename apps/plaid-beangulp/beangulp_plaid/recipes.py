@@ -42,6 +42,7 @@ class Block:
     kind: str | None = None            # investment kind, if classified
     intransit: str | None = None       # InTransit account, for transfers
     skip: bool = False                 # no-post kind: drop and report
+    skip_reason: str | None = None     # why, for the report
 
 
 def amount_of(tx: dict) -> Decimal:
@@ -159,6 +160,10 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
     """Investment-account rows, classified by the reference kind map."""
     inv = (tx.get("investments") or [{}])[0]
     symbol = str(inv.get("symbol") or "UNKNOWN")
+    # beancount 3 unquoted unit symbols must be all uppercase with no
+    # hyphens (mixed case is a lexer error), but account path segments
+    # allow mixed case and hyphens — the same symbol serializes two ways.
+    token = symbol.upper().replace("-", "_")
     quantity = inv.get("quantity")
     price = inv.get("price")
     kind = kinds.classify(
@@ -169,6 +174,24 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
         # Skipped, not guessed: the renderer reports these.
         return Block(postings=[], kind=kind.kind, skip=True)
 
+    if kind.kind in ("sweep-in", "sweep-out"):
+        # Internal movement between the account's cash and its money-market
+        # position: the payload reports quantity 0, price 1, so shares
+        # equal the cash amount. It nets to zero within the account and
+        # must never book as a contribution, withdrawal, or income.
+        amt = amount_of(tx)
+        p = Decimal(str(price)) if price else Decimal(1)
+        # amt is signed (outflow-positive), so q carries the direction:
+        # sweep-in (+) grows the position, sweep-out (-) shrinks it.
+        q = (amt / p).quantize(Decimal("0.0001"))
+        primary = -amt
+        pos = q
+        return Block(postings=[
+            Posting(account_path, primary),
+            Posting(f"{account_path}:Positions:{symbol}", None,
+                    units=f"{_qty(pos)} {token} @ {p:g} USD"),
+        ], kind=kind.kind)
+
     if quantity is not None and price is not None:
         q = Decimal(str(quantity)).quantize(Decimal("0.0001"))
 
@@ -177,21 +200,39 @@ def recipe_investment(tx: dict, account_path: str, rules: list[dict]) -> Block:
             # Positions live under the account path (the documented tree:
             # positions + cash per account), so each account's total is
             # cash + positions and net worth counts it once.
+            #
+            # Custodians round share counts (typically 3 decimals), so
+            # quantity x reported price does not always equal the cash.
+            # Book the position at the effective price (cash / shares) so
+            # the transaction balances exactly — the price then records the
+            # true average cost, which is what beancount's cost mechanism
+            # is for.
             primary = -amount_of(tx)
             pos = q if kind.kind == "purchase" else -q
+            eff = ((abs(primary) / q).quantize(Decimal("0.0001"))
+                   if q else Decimal(str(price)))
             return Block(postings=[
                 Posting(account_path, primary),
                 Posting(f"{account_path}:Positions:{symbol}", None,
-                        units=f"{_qty(pos)} {symbol} @ {price:g} USD"),
+                        units=f"{_qty(pos)} {token} @ {_qty(eff)} USD"),
             ], kind=kind.kind)
 
         if kind.kind == "income-dividend" and kind.reinvested:
             # Dividend reinvestment: no cash moves; the position grows and
-            # the income leg is the value of the shares received.
+            # the income leg is the value of the shares received. Same
+            # effective-price treatment as purchases so it balances.
+            if q == 0:
+                # The dividend amount is known but the share quantity is
+                # missing from the payload, so the position leg cannot be
+                # booked. Skip, not guess — the report carries the reason.
+                return Block(postings=[], kind=kind.kind, skip=True,
+                             skip_reason="reinvestment without share quantity")
             value = (q * Decimal(str(price))).quantize(Decimal("0.01"))
+            eff = ((value / q).quantize(Decimal("0.0001"))
+                   if q else Decimal(str(price)))
             return Block(postings=[
                 Posting(f"{account_path}:Positions:{symbol}", None,
-                        units=f"{_qty(q)} {symbol} @ {price:g} USD"),
+                        units=f"{_qty(q)} {token} @ {_qty(eff)} USD"),
                 Posting("Income:Investments:Dividends", -value),
             ], kind=kind.kind)
 

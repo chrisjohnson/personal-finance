@@ -488,6 +488,37 @@ institution_quirks:
           the same economic event arrives under three different type/subtype
           pairs depending on the era. An importer keying only on type and
           subtype will mis-book one of the three.
+      - observed:
+          type: buy
+          subtype: buy
+          names: ["Reinvestment"]
+        means: income-dividend
+        reinvested: true
+        instead_of: purchase
+        note: >
+          Live-verified 2026-11: a dividend reinvestment (DRIP) arrives as a
+          plain buy/buy whose *name* says "Reinvestment". No cash leaves the
+          account, so it must book as a reinvested dividend (position up,
+          income leg = value of shares), not a purchase (which would post a
+          cash outflow that never happened).
+      - observed:
+          type: cash
+          subtype: deposit
+          names: ["Conversion (incoming)"]
+        means: contribution
+        note: >
+          Live-verified 2026-11: a rollover/conversion INTO one of the
+          household's own investment accounts. Pairs with a matching
+          "Conversion (outgoing)" on the sibling account; both legs route
+          through the clearing account, which nets to zero.
+      - observed:
+          type: cash
+          subtype: withdrawal
+          names: ["Conversion (outgoing)"]
+        means: withdrawal
+        note: >
+          The outgoing half of a conversion between the household's own
+          investment accounts (see "Conversion (incoming)").
     consequence: >
       A sweep is an internal movement between two holdings of the same account,
       not a contribution, withdrawal, or income event. It must net to zero

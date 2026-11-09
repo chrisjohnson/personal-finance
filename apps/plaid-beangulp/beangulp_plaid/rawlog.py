@@ -16,6 +16,7 @@ Each line is a JSON object:
       "removed":  [ {"transaction_id": "…"}, … ],
       "snapshots": [ <balance snapshot records> ]   # optional
       "investment_transactions": [ <raw investment tx objects> ]  # optional
+      "securities": [ <raw security reference objects> ]  # optional
     }
 
 A balance snapshot record is a point-in-time account balance captured at
@@ -28,12 +29,18 @@ fetch time (from /accounts/get):
 It is raw data like everything else: verbatim, append-only, and the only
 source the derived layer may use for an institution-reported balance.
 
-An investment transaction record is a raw /investments/transactions object
-(verbatim): it carries its own identity, `investment_transaction_id`, in a
-namespace separate from the transactions product's `transaction_id`. The
-investments product has no cursor sync, so batches are date-windowed with
-overlap; the fold de-duplicates by `investment_transaction_id`, which makes
-overlapping windows safe.
+An investment transaction record is a raw /investments/transactions/get
+object (verbatim): it carries its own identity,
+`investment_transaction_id`, in a namespace separate from the transactions
+product's `transaction_id`. The investments product has no cursor sync, so
+batches are date-windowed with overlap; the fold de-duplicates by
+`investment_transaction_id`, which makes overlapping windows safe.
+
+A security reference record is a raw /investments/holdings/get ``securities``
+entry (verbatim): ``security_id`` plus whatever identity the institution
+provides (some provide symbols, some only names). Investment transactions
+reference securities by ``security_id`` only, so the fold keeps
+``security_id -> latest record`` for the derived layer to resolve names.
 
 Immutability is the point: files are only ever created, never rewritten.
 A bank correcting a row arrives as a new line (``modified``); a row the
@@ -72,7 +79,8 @@ def append_batch(env: str, item_id: str, payload: dict, *,
                  endpoint: str, cursor_start: str = "",
                  cursor_end: str = "",
                  snapshots: list[dict] | None = None,
-                 investment_transactions: list[dict] | None = None) -> Path:
+                 investment_transactions: list[dict] | None = None,
+                 securities: list[dict] | None = None) -> Path:
     """Append one fetch run to the raw log. Returns the batch file path.
 
     ``payload`` is the raw API response (added/modified/removed are stored
@@ -100,6 +108,7 @@ def append_batch(env: str, item_id: str, payload: dict, *,
         "removed": list(payload.get("removed") or []),
         "snapshots": list(snapshots or []),
         "investment_transactions": list(investment_transactions or []),
+        "securities": list(securities or []),
     }
     path.write_text(json.dumps(record, sort_keys=True) + "\n")
     return path
@@ -128,19 +137,22 @@ def batch_files(env: str) -> list[Path]:
     return files
 
 
-def _fold(env: str) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
-    """Fold the raw log into (rows, inv_rows, snapshots).
+def _fold(env: str) -> tuple[dict[str, dict], dict[str, dict],
+                             dict[str, dict], dict[str, dict]]:
+    """Fold the raw log into (rows, inv_rows, snapshots, securities).
 
     Rows: transaction_id -> row. added inserts, modified replaces (or
     inserts), removed deletes. Inv rows: investment_transaction_id -> raw
     investment transaction (last batch in replay order wins — this is what
     makes overlapping date windows safe). Snapshots: account_id -> latest
-    balance snapshot record. Nothing is mutated in place: each version is
-    a distinct raw record, and the fold produces fresh dicts on every call.
+    balance snapshot record. Securities: security_id -> latest reference
+    record. Nothing is mutated in place: each version is a distinct raw
+    record, and the fold produces fresh dicts on every call.
     """
     rows: dict[str, dict] = {}
     inv_rows: dict[str, dict] = {}
     snaps: dict[str, dict] = {}
+    securities: dict[str, dict] = {}
     for path in batch_files(env):
         try:
             record = json.loads(path.read_text())
@@ -162,7 +174,11 @@ def _fold(env: str) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
             aid = str(s.get("account_id") or "")
             if aid:
                 snaps[aid] = s
-    return rows, inv_rows, snaps
+        for sec in record.get("securities") or []:
+            sid = str(sec.get("security_id") or "")
+            if sid:
+                securities[sid] = sec
+    return rows, inv_rows, snaps, securities
 
 
 def replay(env: str) -> dict[str, dict]:
@@ -180,6 +196,11 @@ def replay_snapshots(env: str) -> dict[str, dict]:
     return _fold(env)[2]
 
 
+def replay_securities(env: str) -> dict[str, dict]:
+    """Fold the raw log into security_id -> latest reference record."""
+    return _fold(env)[3]
+
+
 def log_stats(env: str) -> dict:
     """Small summary for the UI: batches, raw row count, current row count."""
     files = batch_files(env)
@@ -193,7 +214,8 @@ def log_stats(env: str) -> dict:
                      + len(record.get("modified") or [])
                      + len(record.get("removed") or [])
                      + len(record.get("snapshots") or [])
-                     + len(record.get("investment_transactions") or []))
+                     + len(record.get("investment_transactions") or [])
+                     + len(record.get("securities") or []))
     return {
         "batches": len(files),
         "raw_rows": raw_rows,
