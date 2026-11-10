@@ -149,3 +149,42 @@ class SpendingSummaryTests(unittest.TestCase):
     def test_empty(self):
         s = views.spending_summary([])
         self.assertEqual(s, {"months": [], "categories": []})
+
+
+class PortfolioAllocationTests(unittest.TestCase):
+    def test_net_cost_per_security(self):
+        rows = [
+            {"date": "2026-09-01", "amount": "1000.00", "kind": "investment",
+             "inv_kind": "purchase", "security": "Fund A"},
+            {"date": "2026-10-01", "amount": "500.00", "kind": "investment",
+             "inv_kind": "purchase", "security": "Fund B"},
+            {"date": "2026-10-05", "amount": "-300.00", "kind": "investment",
+             "inv_kind": "sale", "security": "Fund A"},
+        ]
+        out = views.portfolio_allocation(rows)
+        self.assertEqual(out, [
+            {"security": "Fund A", "net_cost": "700.00"},
+            {"security": "Fund B", "net_cost": "500.00"},
+        ])
+
+    def test_excluded_kinds(self):
+        rows = [
+            {"date": "2026-09-01", "amount": "100.00", "kind": "investment",
+             "inv_kind": "contribution", "security": None},
+            {"date": "2026-09-02", "amount": "50.00", "kind": "investment",
+             "inv_kind": "sweep-in", "security": "Money Market"},
+            {"date": "2026-09-03", "amount": "10.00", "kind": "investment",
+             "inv_kind": "expense", "security": None},
+            {"date": "2026-09-04", "amount": "20.00", "kind": "expense",
+             "inv_kind": None, "security": None},
+        ]
+        self.assertEqual(views.portfolio_allocation(rows), [])
+
+    def test_zero_net_dropped(self):
+        rows = [
+            {"date": "2026-09-01", "amount": "100.00", "kind": "investment",
+             "inv_kind": "purchase", "security": "Fund A"},
+            {"date": "2026-10-01", "amount": "-100.00", "kind": "investment",
+             "inv_kind": "sale", "security": "Fund A"},
+        ]
+        self.assertEqual(views.portfolio_allocation(rows), [])

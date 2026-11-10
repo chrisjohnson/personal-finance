@@ -341,6 +341,8 @@ class Handler(BaseHTTPRequestHandler):
                     "networth": views.networth_series(
                         rawlog.all_snapshots(env),
                         config.load_account_map()),
+                    "portfolio": views.portfolio_allocation(
+                        doc.get("rows") or []),
                     "raw": raw,
                     "last_sync": state.load_state(env).get("last_sync"),
                     "last_recompute": state.load_state(env).get("last_recompute"),

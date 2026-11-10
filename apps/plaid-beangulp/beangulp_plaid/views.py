@@ -198,3 +198,28 @@ def spending_summary(rows: list[dict], months: int = 12,
                            reverse=True),
         })
     return {"months": window, "categories": categories}
+
+
+def portfolio_allocation(rows: list[dict]) -> list[dict]:
+    """Investment rows -> per-security allocation by net invested cost.
+
+    Only fund-level flows count: purchases (outflow-positive) and
+    sales (inflow-negative) net to each security's cost basis.
+    Sweeps (internal cash shuttling), contributions (cash not yet
+    allocated to a fund), dividends, fees, and withdrawals are
+    excluded. Exact Decimal; sorted by net cost desc, then name;
+    zero-net securities dropped.
+    """
+    net: dict[str, Decimal] = {}
+    for r in rows:
+        if r.get("kind") != "investment":
+            continue
+        if r.get("inv_kind") not in ("purchase", "sale"):
+            continue
+        sec = r.get("security") or "Unknown"
+        net[sec] = net.get(sec, Decimal(0)) + Decimal(str(r["amount"]))
+    return [
+        {"security": s, "net_cost": str(v)}
+        for s, v in sorted(net.items(), key=lambda kv: (-kv[1], kv[0]))
+        if v != 0
+    ]

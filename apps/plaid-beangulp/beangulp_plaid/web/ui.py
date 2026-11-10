@@ -207,7 +207,7 @@ PAGE = r"""<!doctype html>
         </div>
       </div>
     </div>
-    <div class="grid2" style="margin-bottom:1rem">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1rem;margin-bottom:1rem">
       <div class="card">
         <h3>Cash flow (monthly)</h3>
         <div id="dashCashflow" class="kv"></div>
@@ -215,6 +215,11 @@ PAGE = r"""<!doctype html>
       <div class="card">
         <h3>Net worth</h3>
         <div id="dashNetworth" class="kv"></div>
+        <div id="dashNwChart" style="width:100%;height:170px"></div>
+      </div>
+      <div class="card">
+        <h3>Portfolio (by cost)</h3>
+        <div id="dashPortfolio" style="width:100%;height:250px"></div>
       </div>
     </div>
     <div class="card">
@@ -745,29 +750,72 @@ async function loadDashboard(){
       }).join('')
     : '<div class="muted">no categorized activity yet</div>';
 
-  // net worth: latest point + sparkline of the reported-balance series
+  // net worth: latest point + trend line of the reported-balance series
   const nw = d.networth || [];
   if (nw.length) {
     const last = nw[nw.length - 1];
-    const pts = nw.slice(-60);
-    const vals = pts.map(p => Number(p.total));
-    const lo = Math.min(...vals), hi = Math.max(...vals);
-    const span = (hi - lo) || 1;
-    const W = 280, H = 48;
-    const path = vals.map((v, i) =>
-      `${i ? 'L' : 'M'}${(W * i / (vals.length - 1 || 1)).toFixed(1)},` +
-      `${(H - 4 - (H - 8) * (v - lo) / span).toFixed(1)}`).join(' ');
     $('dashNetworth').innerHTML =
       `<div class="row" style="justify-content:space-between;align-items:baseline">` +
       `<b style="font-size:1.3em">$${fmtMoney(Number(last.total))}</b>` +
       `<span class="muted">${esc(last.date)} · ${last.accounts} account(s)</span></div>` +
-      `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" ` +
-      `style="margin-top:.4rem"><path d="${path}" fill="none" ` +
-      `style="stroke:#2e7d32" stroke-width="2"/></svg>` +
-      `<div class="muted" style="font-size:.8em">${nw.length} reported-balance point(s) since first sync</div>`;
+      `<div class="muted" style="font-size:.75em">${nw.length} reported-balance point(s) since first sync</div>`;
+    if (window.__nwChart) window.__nwChart.dispose();
+    window.__nwChart = echarts.init($('dashNwChart'));
+    window.__nwChart.setOption({
+      grid: { left: 52, right: 8, top: 8, bottom: 20 },
+      tooltip: {
+        trigger: 'axis',
+        formatter: p => `${esc(p[0].axisValue)}<br>$${fmtMoney(p[0].value)}`,
+      },
+      xAxis: {
+        type: 'category',
+        data: nw.map(p => p.date),
+        boundaryGap: false,
+        axisLabel: { fontSize: 9 },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: {
+          fontSize: 9,
+          formatter: v => '$' + Math.round(v / 1000) + 'k',
+        },
+      },
+      series: [{
+        type: 'line',
+        data: nw.map(p => Number(p.total)),
+        showSymbol: false,
+        lineStyle: { width: 2, color: '#2e7d32' },
+        areaStyle: { opacity: 0.08, color: '#2e7d32' },
+      }],
+    });
   } else {
     $('dashNetworth').innerHTML =
       '<div class="muted">no balance snapshots yet (run a sync)</div>';
+  }
+
+  // portfolio allocation by net invested cost (purchases − sales per fund)
+  const pf = d.portfolio || [];
+  if (pf.length) {
+    if (window.__pfChart) window.__pfChart.dispose();
+    window.__pfChart = echarts.init($('dashPortfolio'));
+    window.__pfChart.setOption({
+      tooltip: {
+        trigger: 'item',
+        formatter: p =>
+          `<b>${esc(p.name)}</b><br>$${fmtMoney(p.value)} (${p.percent}%)`,
+      },
+      series: [{
+        type: 'pie',
+        radius: ['34%', '68%'],
+        center: ['50%', '50%'],
+        itemStyle: { borderRadius: 3, borderColor: 'var(--card,#fff)', borderWidth: 1 },
+        label: { formatter: '{b}\n{d}%', fontSize: 9 },
+        data: pf.map(x => ({ name: x.security, value: Number(x.net_cost) })),
+      }],
+    });
+  } else {
+    $('dashPortfolio').innerHTML =
+      '<div class="muted" style="padding-top:4rem;text-align:center">no fund-level activity yet</div>';
   }
 
   // connections + data
