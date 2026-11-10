@@ -1,0 +1,247 @@
+"""Truthifi data source: MCP tools -> canonical records -> raw log.
+
+The sync is self-driving and idempotent:
+
+- accounts come from ``get_accounts`` (read-only; no balances on the
+  free plan, so these accounts book activity without an opening)
+- transactions are pulled newest-first in date chunks — the free plan
+  returns 20 rows per call with no continuation cursor, so each next
+  chunk ends the day before the oldest date in the current one
+- identity is a row hash (Truthifi exposes no stable transaction id),
+  so re-syncing the same window is a no-op in the fold
+- a mid-history quota stop is a clean, resumable state: re-run later;
+  the row hashes make the overlap impossible
+
+Accounts are typed by the API's ``type`` field: Investing /
+Retirement / Education book investment-shaped records (positions,
+securities reference); everything else books depository records
+(activities only, e.g. the HSA's cash legs).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date, timedelta
+from decimal import Decimal
+
+from . import rawlog, state, truthifi_mcp as tf
+
+ITEM_ID = "truthifi"
+PAGE_SIZE = 20  # free-plan page size; the API also caps at this
+
+# Truthifi transactionType -> (type, subtype) pair in the shared kinds
+# vocabulary. ``memo`` is informational and never booked. Anything not
+# listed is a hard error (fail-loud policy, same as CSV import).
+TYPES: dict[str, tuple[str, str] | None] = {
+    "buy": ("buy", "buy"),
+    "sell": ("sell", "sell"),
+    "contribution": ("cash", "contribution"),
+    "cash_deposit": ("cash", "deposit"),
+    "cash_withdrawal": ("cash", "withdrawal"),
+    "dividend_payment": ("cash", "dividend"),
+    "dividend_reinvestment": ("cash", "dividend reinvestment"),
+    "interest_reinvestment": ("cash", "interest reinvestment"),
+    "investment_management_fee": ("fee", "account fee"),
+    "memo": None,
+}
+
+INCLUDE = ["quantity", "price", "amount", "fees", "date", "accountId",
+           "description", "security", "transactionType",
+           "budgetFlowDetailCategory", "budgetFlowType",
+           "accountingCategory"]
+
+INVESTMENT_TYPES = {"Investing", "Retirement", "Education"}
+
+
+def _is_quota_error(e: tf.TruthifiError) -> bool:
+    text = str(e).lower()
+    return any(w in text for w in ("quota", "credit", "limit", "exceed"))
+
+
+def _row_hash(account_id: str, tx: dict) -> str:
+    basis = "|".join([
+        "truthifi", str(account_id), str(tx.get("date")),
+        str(tx.get("transactionType")), str(tx.get("amount")),
+        str(tx.get("description")),
+    ])
+    return "tf-" + hashlib.sha256(basis.encode()).hexdigest()[:16]
+
+
+def _sec_slug(symbol: str | None, name: str) -> str:
+    if symbol:
+        slug = symbol.upper().replace("-", "-")
+        out = []
+        for ch in slug:
+            out.append(ch if ch.isalnum() else "-")
+        slug = "".join(out).strip("-")
+        if len(slug) >= 2:
+            return "tf-" + slug
+    h = hashlib.sha256(f"truthifi|{name}".encode()).hexdigest()[:12]
+    return "tf-" + h
+
+
+def _is_investment(acct_type: str | None) -> bool:
+    return acct_type in INVESTMENT_TYPES
+
+
+def _canonical(amount, flow_type: str | None) -> str:
+    """Source amount + explicit flow direction -> outflow-positive."""
+    mag = abs(Decimal(str(amount)))
+    if flow_type == "inflow":
+        return str(-mag)
+    if flow_type == "outflow":
+        return str(mag)
+    # no direction field: fall back to the source sign (positive = inflow,
+    # the convention the live API shows)
+    return str(mag) if Decimal(str(amount)) < 0 else str(-mag)
+
+
+def _register_accounts(env: str, accounts: list[dict]) -> dict:
+    st = state.load_state(env)
+    item = st["items"].setdefault(ITEM_ID, {
+        "access_token": None, "institution": "Truthifi",
+        "linked": None, "cursor": None, "accounts": {},
+        "source": "truthifi",
+    })
+    for a in accounts:
+        acct_type = "investment" if _is_investment(a.get("type")) \
+            else "depository"
+        item["accounts"][str(a["accountId"])] = {
+            "name": a.get("name") or f"account {a['accountId']}",
+            "type": acct_type,
+            "subtype": a.get("subType"),
+            "mask": None, "balance": None, "currency": "USD",
+        }
+    state.save_state(env, st)
+    return item
+
+
+def _fetch_pages(session, account_ids: list[str], oldest: str,
+                 newest: str) -> tuple[list[dict], bool]:
+    """All transactions in [oldest, newest], newest-first date chunks.
+
+    Returns (rows, stopped_early). A quota stop returns the rows already
+    fetched with ``stopped_early=True`` — the sync continues with the
+    partial data, and a later re-run picks up where the chunks left off
+    (row hashes make the overlap a no-op).
+    """
+    rows: list[dict] = []
+    to = newest
+    while True:
+        args = {
+            "include": INCLUDE,
+            "dateRange": {"from": oldest, "to": to},
+            "sort": {"field": "date", "direction": "desc"},
+            "limit": PAGE_SIZE,
+        }
+        if account_ids:
+            args["accountIds"] = account_ids
+        try:
+            data = session.call_tool("get_transactions", args)
+        except tf.TruthifiError as e:
+            if _is_quota_error(e):
+                return rows, True
+            raise
+        body = data.get("output", data) if isinstance(data, dict) else data
+        page = body if isinstance(body, list) \
+            else (body.get("transactions") or [])
+        if not page:
+            break
+        rows.extend(page)
+        oldest_on_page = min(str(r.get("date")) for r in page)
+        if len(page) < PAGE_SIZE or oldest_on_page <= oldest:
+            break
+        d = date.fromisoformat(oldest_on_page) - timedelta(days=1)
+        to = d.isoformat()
+    return rows, False
+
+
+def _canonical_records(accounts: list[dict],
+                       txs: list[dict]) -> tuple[list[dict], list[dict],
+                                                 list[dict]]:
+    """Split + normalize into (depository, investment, securities)."""
+    is_inv = {str(a["accountId"]): _is_investment(a.get("type"))
+              for a in accounts}
+    depository: list[dict] = []
+    investment: list[dict] = []
+    securities: dict[str, dict] = {}
+    for tx in txs:
+        acct = str(tx.get("accountId"))
+        ttype = tx.get("transactionType")
+        if ttype not in TYPES:
+            raise tf.TruthifiError(
+                f"unknown Truthifi transactionType {ttype!r} on "
+                f"{tx.get('date')} {tx.get('description')!r}; known types: "
+                f"{', '.join(sorted(TYPES))}")
+        pair = TYPES[ttype]
+        if pair is None:  # memo: informational, never booked
+            continue
+        base = {
+            "date": str(tx.get("date")),
+            "name": str(tx.get("description") or ttype),
+            "amount": _canonical(tx.get("amount") or 0,
+                                  tx.get("budgetFlowType")),
+            "account_id": acct,
+            "iso_currency_code": "USD",
+        }
+        if not is_inv.get(acct, False):
+            depository.append({"transaction_id": _row_hash(acct, tx),
+                                **base})
+            continue
+        sec = tx.get("security") or {}
+        handle = sec.get("handle") or {}
+        symbol = handle.get("symbol")
+        name = handle.get("securityName") or base["name"]
+        slug = _sec_slug(symbol, name)
+        rec = {
+            "investment_transaction_id": _row_hash(acct, tx),
+            **base,
+            "type": pair[0],
+            "subtype": pair[1],
+            "security_id": slug,
+        }
+        if tx.get("quantity") is not None:
+            rec["quantity"] = str(Decimal(str(tx["quantity"])))
+        if tx.get("price") is not None:
+            rec["price"] = str(Decimal(str(tx["price"])))
+        if slug not in securities:
+            securities[slug] = {"security_id": slug, "name": name,
+                                "symbol": symbol}
+        investment.append(rec)
+    return depository, investment, list(securities.values())
+
+
+def sync(env: str) -> dict:
+    """Full self-driving sync: accounts, transactions, raw log, recompute."""
+    from . import pipeline
+    session = tf.open_session()
+    data = session.call_tool("get_accounts", {"include": [
+        "accountId", "providerName", "name", "type", "subType",
+        "maxAvailableDateRange",
+    ]})
+    accounts = data.get("output", data) if isinstance(data, dict) else data
+    if not accounts:
+        raise tf.TruthifiError("Truthifi reports no linked accounts")
+    _register_accounts(env, accounts)
+
+    oldest = min((a.get("maxAvailableDateRange") or {}).get("from", "1970-01-01")
+                 for a in accounts)
+    newest = max((a.get("maxAvailableDateRange") or {}).get("to", "1970-01-01")
+                 for a in accounts)
+    txs, stopped = _fetch_pages(session, [], oldest, newest)
+
+    depository, investment, securities = _canonical_records(accounts, txs)
+    rawlog.append_batch(
+        env, ITEM_ID, {"added": depository},
+        endpoint="truthifi",
+        investment_transactions=investment,
+        securities=securities)
+    result = pipeline.recompute(env)
+    return {
+        "accounts": len(accounts),
+        "rows_fetched": len(txs),
+        "depository": len(depository),
+        "investment": len(investment),
+        "stopped_early": stopped,
+        **result,
+    }

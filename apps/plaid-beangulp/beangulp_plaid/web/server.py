@@ -39,7 +39,7 @@ from urllib import parse
 from decimal import Decimal, InvalidOperation
 
 from .. import (config, engine, pipeline, plaid, rawlog,
-                  recipes, state, views)
+                  recipes, state, truthifi_mcp, views)
 from ..plaid import PlaidError
 from .ui import PAGE
 
@@ -216,6 +216,36 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             elif path == "/healthz":
                 self._json({"ok": True})
+            elif path == "/truthifi/login":
+                # OAuth step 1: the user's browser goes to Truthifi; the
+                # callback comes back to /truthifi/callback on this server.
+                from .. import truthifi_mcp as tf
+                try:
+                    url = tf.begin()
+                except tf.TruthifiError as e:
+                    self._json({"error": str(e)}, 500)
+                    return
+                self.send_response(302)
+                self.send_header("Location", url)
+                self.end_headers()
+            elif path == "/truthifi/callback":
+                # OAuth step 2: exchange the code, store the tokens.
+                from .. import truthifi_mcp as tf
+                err = None
+                try:
+                    tf.finish(qs.get("code", ""), qs.get("state", ""))
+                except tf.TruthifiError as e:
+                    err = str(e)
+                body = ("<html><body style='font-family:sans-serif;'>"
+                        + (f"<h2>{err}</h2>" if err
+                           else "<h2>Truthifi connected</h2>")
+                        + "<p>" + ("The connection did not complete."
+                                   if err
+                                   else "You can close this tab.") +
+                        "</p><p><a href='/?env=" + env +
+                        "'>Back to the dashboard</a></p></body></html>")
+                self._send(200 if not err else 400,
+                           body.encode(), "text/html; charset=utf-8")
             elif path == "/status":
                 advance_session(env)
                 with _lock:
@@ -296,6 +326,8 @@ class Handler(BaseHTTPRequestHandler):
                     "last_sync": state.load_state(env).get("last_sync"),
                     "last_recompute": state.load_state(env).get("last_recompute"),
                     "files": len(files),
+                    "truthifi": {"connected": bool(
+                        truthifi_mcp.load_cred().get("access_token"))},
                 })
             elif path == "/files":
                 listing = self._legacy_files(env)

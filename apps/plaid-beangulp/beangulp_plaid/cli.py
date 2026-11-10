@@ -15,6 +15,7 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from datetime import date, timedelta
 
@@ -181,6 +182,53 @@ def cmd_link(args) -> None:
     raise SystemExit("timed out waiting for the link session.")
 
 
+def cmd_truthifi_login(args) -> None:
+    """Developer fallback for the web flow (the UI button is the user's
+    path; this is for headless machines)."""
+    from . import truthifi_mcp as tf
+    try:
+        if args.finish:
+            cred = tf.login_finish(args.finish)
+            print(f"logged in: tokens stored ({cred.get('client_id')})")
+        else:
+            url = tf.begin()
+            print("Open this URL in a browser, authorize, then paste the")
+            print("full callback URL back as: truthifi-login --finish '<url>'")
+            print()
+            print(url)
+    except tf.TruthifiError as e:
+        raise SystemExit(f"truthifi login failed: {e}")
+
+
+def cmd_truthifi_sync(args) -> None:
+    from . import truthifi_source
+    try:
+        r = truthifi_source.sync(args.env)
+    except Exception as e:  # surfaced verbatim, including quota stops
+        raise SystemExit(f"truthifi sync failed: {e}")
+    print(f"truthifi-sync({args.env}): {r['accounts']} account(s), "
+          f"{r['rows_fetched']} row(s) fetched "
+          f"({r['depository']} depository, {r['investment']} investment)")
+    if r["stopped_early"]:
+        print("  credit allowance reached mid-history — re-run later; "
+              "the sync is idempotent and picks up where it stopped")
+    print(f"recompute({args.env}): {r['rows']} rows, {r['posted']} posted, "
+          f"{r['review']} to review; "
+          f"{'changed' if r['changed'] else 'no change'} (hash {r['hash']})")
+
+
+def cmd_truthifi_tools(args) -> None:
+    from . import truthifi_mcp as tf
+    try:
+        session = tf.open_session()
+        for t in session.tools_list():
+            print(f"{t['name']}: {t.get('description', '')[:100]}")
+            if args.schema:
+                print(f"  schema: {json.dumps(t.get('inputSchema') or {})}")
+    except tf.TruthifiError as e:
+        raise SystemExit(f"truthifi tools failed: {e}")
+
+
 def cmd_csv_import(args) -> None:
     from decimal import Decimal
     from . import csvimport, pipeline
@@ -279,6 +327,24 @@ def main(argv: list[str] | None = None) -> None:
                    help="reported balance as of the export date; written as a "
                         "balance snapshot so the opening is derived (optional)")
     s.set_defaults(func=cmd_csv_import)
+
+    s = sub.add_parser("truthifi-login",
+                       help="OAuth login for the Truthifi MCP data source")
+    s.add_argument("--finish", metavar="CALLBACK_URL", default=None,
+                   help="complete the login with the callback URL the browser "
+                        "ended on (the UI Connect button does this for you)")
+    s.set_defaults(func=cmd_truthifi_login)
+
+    s = sub.add_parser("truthifi-sync",
+                       help="sync Fidelity (and other Truthifi-linked) "
+                            "accounts into the raw log")
+    s.set_defaults(func=cmd_truthifi_sync)
+
+    s = sub.add_parser("truthifi-tools",
+                       help="list the tools the Truthifi MCP server exposes")
+    s.add_argument("--schema", action="store_true",
+                   help="also print each tool's input schema")
+    s.set_defaults(func=cmd_truthifi_tools)
 
     s = sub.add_parser("serve", help="run the web app")
     s.add_argument("--port", type=int, default=8899)

@@ -708,10 +708,17 @@ async function loadDashboard(){
 
   // connections + data
   const di = $('dashItems');
+  const tf = d.truthifi || {};
   di.innerHTML = (items || []).map(it =>
     `<span class="ok">✓</span> <b>${esc(it.institution || it.item_id)}</b> ` +
     `<span class="muted">· ${it.accounts} account(s) · linked ${esc(it.linked || '?')}</span>  `
-  ).join('');
+  ).join('')
+    + (tf.connected
+      ? `<div style="margin-top:.4rem"><span class="ok">✓</span> <b>Truthifi</b> ` +
+        `<span class="muted">· connected (Fidelity data source)</span></div>`
+      : `<div style="margin-top:.4rem"><b>Truthifi</b> ` +
+        `<span class="muted">· data source for accounts Plaid can't reach (e.g. Fidelity)</span> ` +
+        `<a href="/truthifi/login" style="margin-left:.5rem">Connect →</a></div>`);
 }
 
 function txRow(r){

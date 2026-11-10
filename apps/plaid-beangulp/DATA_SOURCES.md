@@ -205,3 +205,20 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   liability paths subtracting. The net-worth series accumulates from
   the first sync of each source — no backfill needed, no wall clock in
   the derived bytes.
+- 2026-11-10: **Truthifi as a data source (Fidelity).** Plaid's Fidelity
+  route is down on Fidelity's side (repeated connection failures), so a
+  second source was added: Truthifi, which fronts multiple aggregators
+  (Plaid, Yodlee, ByAllAccounts) behind a read-only MCP server. The user
+  connects via the dashboard's Connect button (OAuth 2.0 + PKCE through
+  this app's public URL; tokens in the gitignored config). The sync
+  (`truthifi-sync`) is self-driving: get_accounts registers the synthetic
+  item's accounts (Investing/Retirement/Education book investment-shaped
+  records, the rest depository), transactions are pulled newest-first in
+  date chunks (the free plan returns 20 rows per call with no
+  continuation cursor, so each chunk ends the day before the previous
+  page's oldest date), identity is a row hash (the API exposes no stable
+  transaction id), and a daily-quota stop is a clean resumable state.
+  Truthifi types map to the shared kinds vocabulary in a code table;
+  unknown types fail loud, same policy as CSV import. No balances are
+  available on the free plan, so these accounts book activity without an
+  opening-balance reconciliation.
