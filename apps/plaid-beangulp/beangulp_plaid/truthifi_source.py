@@ -9,8 +9,12 @@ The sync is self-driving and idempotent:
   chunk ends the day before the oldest date in the current one
 - identity is a row hash (Truthifi exposes no stable transaction id),
   so re-syncing the same window is a no-op in the fold
-- a mid-history quota stop is a clean, resumable state: re-run later;
-  the row hashes make the overlap impossible
+- a mid-history quota stop is a clean, resumable state: the item's
+  cursor remembers the floor (oldest date loaded so far), so the next
+  run continues *below* the floor instead of re-reading loaded pages.
+  Once the floor reaches the bottom of the available history, runs
+  switch to a recent-only window (45 days) so steady-state syncs cost
+  one page of credits
 
 Accounts are typed by the API's ``type`` field: Investing /
 Retirement / Education book investment-shaped records (positions,
@@ -211,8 +215,34 @@ def _canonical_records(accounts: list[dict],
     return depository, investment, list(securities.values())
 
 
+RECENT_WINDOW_DAYS = 45  # steady-state window once history is loaded
+
+
+def _window(oldest: str, newest: str,
+            floor: str | None) -> tuple[str, str]:
+    """The date range this run should fetch.
+
+    - no floor: first run, the full available range
+    - floor above the bottom: history load in progress — continue below
+      the floor (the first page may re-read the boundary date; row
+      hashes make that a no-op)
+    - floor at the bottom: history complete — recent activity only
+    """
+    if floor is None:
+        return oldest, newest
+    if floor > oldest:
+        return oldest, floor
+    d = date.fromisoformat(newest) - timedelta(days=RECENT_WINDOW_DAYS)
+    return max(oldest, d.isoformat()), newest
+
+
 def sync(env: str) -> dict:
-    """Full self-driving sync: accounts, transactions, raw log, recompute."""
+    """Full self-driving sync: accounts, transactions, raw log, recompute.
+
+    Resumable across daily credit limits: the item's cursor holds the
+    floor (oldest date loaded), so a quota-stopped run is continued by
+    the next run without re-reading loaded pages.
+    """
     from . import pipeline
     session = tf.open_session()
     data = session.call_tool("get_accounts", {"include": [
@@ -222,13 +252,15 @@ def sync(env: str) -> dict:
     accounts = data.get("output", data) if isinstance(data, dict) else data
     if not accounts:
         raise tf.TruthifiError("Truthifi reports no linked accounts")
-    _register_accounts(env, accounts)
+    item = _register_accounts(env, accounts)
+    floor = item.get("cursor")
 
     oldest = min((a.get("maxAvailableDateRange") or {}).get("from", "1970-01-01")
                  for a in accounts)
     newest = max((a.get("maxAvailableDateRange") or {}).get("to", "1970-01-01")
                  for a in accounts)
-    txs, stopped = _fetch_pages(session, [], oldest, newest)
+    lo, hi = _window(oldest, newest, floor)
+    txs, stopped = _fetch_pages(session, [], lo, hi)
 
     depository, investment, securities = _canonical_records(accounts, txs)
     rawlog.append_batch(
@@ -236,6 +268,22 @@ def sync(env: str) -> dict:
         endpoint="truthifi",
         investment_transactions=investment,
         securities=securities)
+
+    # advance the floor to the oldest date this run ingested; an empty
+    # window below an unfinished floor means the gap is fully loaded
+    if txs:
+        new_floor = min(str(t.get("date")) for t in txs)
+        if floor is not None:
+            new_floor = min(floor, new_floor)
+    elif floor is not None and floor > oldest:
+        new_floor = oldest
+    else:
+        new_floor = floor
+    if new_floor != floor:
+        st = state.load_state(env)
+        st["items"][ITEM_ID]["cursor"] = new_floor
+        state.save_state(env, st)
+
     result = pipeline.recompute(env)
     return {
         "accounts": len(accounts),
@@ -243,5 +291,7 @@ def sync(env: str) -> dict:
         "depository": len(depository),
         "investment": len(investment),
         "stopped_early": stopped,
+        "floor": new_floor,
+        "history_complete": new_floor == oldest,
         **result,
     }

@@ -221,4 +221,9 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   Truthifi types map to the shared kinds vocabulary in a code table;
   unknown types fail loud, same policy as CSV import. No balances are
   available on the free plan, so these accounts book activity without an
-  opening-balance reconciliation.
+  opening-balance reconciliation.  The sync is resumable across the free plan's daily credit limit: the
+  synthetic item's cursor holds the floor (oldest date loaded so far),
+  a quota-stopped run is continued by the next run *below* the floor
+  (no re-reading loaded pages), and once the floor reaches the bottom
+  of the available history the sync switches to a 45-day recent window
+  so steady-state runs cost one page of credits.

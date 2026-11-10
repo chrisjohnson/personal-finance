@@ -89,6 +89,7 @@ ACCOUNTS = [
 class MockMcp(BaseHTTPRequestHandler):
     ALL_TXS = _mk_txs()
     quota_calls = 100  # get_transactions calls allowed before a quota error
+    tx_calls = 0  # get_transactions calls made (assert windowing)
 
     def log_message(self, *args):
         pass
@@ -139,6 +140,7 @@ class MockMcp(BaseHTTPRequestHandler):
                     "content": [{"type": "text",
                                  "text": json.dumps(ACCOUNTS)}]}})
             elif name == "get_transactions":
+                MockMcp.tx_calls += 1
                 MockMcp.quota_calls -= 1
                 if MockMcp.quota_calls < 0:
                     self._json({"jsonrpc": "2.0", "id": msg["id"],
@@ -181,6 +183,8 @@ class TruthifiSourceTests(unittest.TestCase):
         })
 
         MockMcp.quota_calls = 100
+        MockMcp.tx_calls = 0
+        MockMcp.ALL_TXS = _mk_txs()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), MockMcp)
         threading.Thread(target=self.server.serve_forever,
                          daemon=True).start()
@@ -234,18 +238,42 @@ class TruthifiSourceTests(unittest.TestCase):
         with self.assertRaises(tm.TruthifiError):
             tfs.sync("sandbox")
 
-    def test_quota_stop_is_resumable(self):
+    def test_quota_stop_resumes_below_floor(self):
         MockMcp.quota_calls = 1  # first page only
         r1 = tfs.sync("sandbox")
         self.assertTrue(r1["stopped_early"])
         self.assertEqual(r1["rows_fetched"], 20)
+        self.assertFalse(r1["history_complete"])
+        # the continuation must not re-read the loaded top page:
+        # 25 remaining rows = 2 chunks, not the full 3-chunk walk
         MockMcp.quota_calls = 100
+        MockMcp.tx_calls = 0
         r2 = tfs.sync("sandbox")
         self.assertFalse(r2["stopped_early"])
-        self.assertEqual(r2["rows_fetched"], 45)
+        self.assertEqual(MockMcp.tx_calls, 2)
+        self.assertTrue(r2["history_complete"])
         # converges to the full-history ledger
         full = tfs.sync("sandbox")
         self.assertEqual(r2["hash"], full["hash"])
+
+    def test_ongoing_window_after_history_loaded(self):
+        r1 = tfs.sync("sandbox")
+        self.assertTrue(r1["history_complete"])
+        full_hash = r1["hash"]
+        # a new transaction lands inside the recent window
+        new_tx = {
+            "amount": 75.0, "date": "2026-06-29", "accountId": "acc-bank",
+            "description": "Late HSA Contribution",
+            "transactionType": "cash_deposit",
+            "budgetFlowType": "inflow",
+        }
+        MockMcp.ALL_TXS = MockMcp.ALL_TXS + [new_tx]
+        MockMcp.tx_calls = 0
+        r2 = tfs.sync("sandbox")
+        # steady state costs one page, not the full-history walk
+        self.assertEqual(MockMcp.tx_calls, 1)
+        self.assertTrue(r2["changed"])
+        self.assertNotEqual(r2["hash"], full_hash)
 
     def test_sign_normalization(self):
         tfs.sync("sandbox")

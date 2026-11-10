@@ -210,8 +210,12 @@ def cmd_truthifi_sync(args) -> None:
           f"{r['rows_fetched']} row(s) fetched "
           f"({r['depository']} depository, {r['investment']} investment)")
     if r["stopped_early"]:
-        print("  credit allowance reached mid-history — re-run later; "
-              "the sync is idempotent and picks up where it stopped")
+        print("  credit allowance reached — re-run later; the sync "
+              "continues from its floor (no re-reading loaded pages)")
+    if r.get("floor"):
+        state = "complete" if r["history_complete"] \
+            else f"loading (floor {r['floor']})"
+        print(f"  history: {state}")
     print(f"recompute({args.env}): {r['rows']} rows, {r['posted']} posted, "
           f"{r['review']} to review; "
           f"{'changed' if r['changed'] else 'no change'} (hash {r['hash']})")
