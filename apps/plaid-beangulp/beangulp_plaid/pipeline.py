@@ -91,6 +91,9 @@ def _investment_tx(inv: dict, securities: dict[str, dict]) -> dict:
     amount = inv.get("amount")
     return {
         "transaction_id": str(inv.get("investment_transaction_id")),
+        # carried through for the spending view's per-security buckets
+        # (the ledger rendering does not use it)
+        "security_id": str(inv.get("security_id") or ""),
         "date": inv.get("date") or "",
         "name": inv.get("name") or "investment transaction",
         "amount": str(Decimal(str(amount))) if amount is not None else "0",
@@ -224,11 +227,13 @@ def _day_gap(a: str | None, b: str | None) -> int:
 
 
 def build_blocks(cats: list[Categorized],
-                 pairs: list[tuple[Categorized, Categorized]]
-                 ) -> tuple[list[list[str]], set[str], dict[str, Decimal], render.Report]:
+                 pairs: list[tuple[Categorized, Categorized]],
+                 securities: dict[str, dict] | None = None,
+                 ) -> tuple[list[list[str]], set[str], dict[str, Decimal],
+                            render.Report, dict[str, dict]]:
     """Build the transaction blocks for every posted row.
 
-    Returns (blocks, accounts, nets, report) where ``nets`` is the
+    Returns (blocks, accounts, nets, report, inv_meta) where ``nets`` is the
     algebraic net posting per account path — the same numbers the ledger
     will contain, which the opening-balance derivation needs.
     """
@@ -237,6 +242,8 @@ def build_blocks(cats: list[Categorized],
     accounts: set[str] = set()
     nets: dict[str, Decimal] = {}
     intransit_net: dict[str, Decimal] = {}
+    inv_meta: dict[str, dict] = {}
+    _securities = securities or {}
 
     def net(path: str, amount: Decimal) -> None:
         nets[path] = nets.get(path, Decimal(0)) + amount
@@ -287,6 +294,12 @@ def build_blocks(cats: list[Categorized],
             report.posted += 1
             if block.kind:
                 report.kinds[block.kind] = report.kinds.get(block.kind, 0) + 1
+            inv_meta[str(tx.get("transaction_id"))] = {
+                "kind": block.kind,
+                "security": (_securities
+                             .get(str(tx.get("security_id") or ""))
+                             or {}).get("name"),
+            }
             for p in block.postings:
                 accounts.add(p.account)
                 if p.amount is not None:
@@ -332,14 +345,14 @@ def build_blocks(cats: list[Categorized],
     report.one_sided_transfers = sorted(a for a, net_ in intransit_net.items()
                                         if net_ != 0)
     report.accounts = sorted(accounts)
-    return blocks, accounts, nets, report
+    return blocks, accounts, nets, report, inv_meta
 
 
 def render_ledger(cats: list[Categorized], pairs: list[tuple[Categorized, Categorized]],
                   balances: dict[str, tuple[str, object, str | None]],
                   meta: dict) -> tuple[str, render.Report]:
     """Build the .bean from categorized rows + paired transfers."""
-    blocks, accounts, _nets, report = build_blocks(cats, pairs)
+    blocks, accounts, _nets, report, _inv = build_blocks(cats, pairs)
     text = render.assemble_bean(blocks, accounts, balances, meta, report)
     return text, report
 
@@ -449,7 +462,8 @@ def recompute(env: str) -> dict:
     }
     balances = _balances(briefs, mappings)
 
-    blocks, accounts, nets, report = build_blocks(cats, pairs)
+    blocks, accounts, nets, report, inv_meta = build_blocks(cats, pairs,
+                                                            securities)
 
     # Derived opening balances: for each mapped account with a raw balance
     # snapshot, post the exact delta that reconciles the ledger total to
@@ -488,6 +502,15 @@ def recompute(env: str) -> dict:
                 "kind": c.kind,
                 "pending": bool(c.tx.get("pending")),
                 "pair_id": c.pair_id,
+                # investment rows: the classified kind (buy/sell/
+                # contribution/...) + security name — the spending view
+                # uses these to offer investment outflows as a toggle
+                "inv_kind": (inv_meta.get(
+                    str(c.tx["transaction_id"])) or {}).get("kind")
+                if c.kind == "investment" else None,
+                "security": (inv_meta.get(
+                    str(c.tx["transaction_id"])) or {}).get("security")
+                if c.kind == "investment" else None,
             } for c in cats
         ],
         "summary": {

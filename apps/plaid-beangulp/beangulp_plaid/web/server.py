@@ -34,6 +34,7 @@ import time
 import traceback
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib import parse
 
 from decimal import Decimal, InvalidOperation
@@ -216,6 +217,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             elif path == "/healthz":
                 self._json({"ok": True})
+            elif path.startswith("/static/"):
+                # vendored client libraries (no external CDN dependency)
+                name = path[len("/static/"):]
+                if "/" in name or ".." in name:
+                    self._json({"error": "not found"}, 404)
+                    return
+                f = Path(__file__).resolve().parent / "static" / name
+                if not f.is_file():
+                    self._json({"error": "not found"}, 404)
+                    return
+                ctype = ("application/javascript; charset=utf-8"
+                         if name.endswith(".js") else "text/plain")
+                self._send(200, f.read_bytes(), ctype)
             elif path == "/truthifi/login":
                 # OAuth step 1: the user's browser goes to Truthifi; the
                 # callback comes back to /truthifi/callback on this server.
@@ -299,6 +313,11 @@ class Handler(BaseHTTPRequestHandler):
                     "count": len(rows),
                     "unpaired_transfers": doc.get("unpaired_transfers") or [],
                 })
+            elif path == "/spending":
+                doc = self._derived_doc(env)
+                self._json(views.spending_summary(
+                    doc.get("rows") or [],
+                    include_investments=qs.get("investments", "0") == "1"))
             elif path == "/dashboard":
                 doc = self._derived_doc(env)
                 st = engine.status(env)

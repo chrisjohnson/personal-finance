@@ -227,3 +227,20 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   (no re-reading loaded pages), and once the floor reaches the bottom
   of the available history the sync switches to a 45-day recent window
   so steady-state runs cost one page of credits.
+- 2026-11-10: **Spending views (ECharts).** The dashboard's top
+  categories became a pie chart linking to a new Spending tab: a
+  treemap of all spending by category (click a cell for the complete
+  transaction history in a dialog) and a dense multi-line chart of
+  every category over the last 12 months (data-driven window). ECharts
+  is vendored in `web/static/` (served at `/static/`, no CDN
+  dependency) — the charting foundation for the graphs to come. The
+  include-investments toggle adds investment outflows (fund purchases
+  + fees, bucketed per security) so 401k/IRA buying is visible;
+  contributions are savings, not spending. Views bucket expenses by
+  TOP-LEVEL category (`Expenses:Shopping:Amazon` -> `Shopping`, full
+  path kept in the row detail) so future sub-category sources —
+  paystub withholdings (401k/HSA/pre-tax splits) and Amazon
+  order-level breakdowns — slot in as deeper rule targets without view
+  changes. `categorized.json` rows now carry `inv_kind` + `security`
+  for investment rows (pure function of raw + config; ledger bytes
+  unchanged).

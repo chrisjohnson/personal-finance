@@ -125,11 +125,14 @@ PAGE = r"""<!doctype html>
   .preview-list { overflow-y: auto; max-height: 34rem; }
   .prow { padding: .5rem .9rem; border-bottom: 1px solid var(--line); font-size: .85rem; }
   .prow:last-child { border-bottom: 0; }
-  .prow .desc { font-weight: 500; }
+  #spendDialog[hidden] { display: none !important; }
+.prow .desc { font-weight: 500; }
   .prow .meta { opacity: .6; font-size: .78rem; font-variant-numeric: tabular-nums; }
   footer { margin-top: 2rem; font-size: .8rem; opacity: .6;
            font-variant-numeric: tabular-nums; }
-</style></head>
+</style>
+<script src="/static/echarts.min.js"></script>
+</head>
 <body>
 <header>
   <h1>beangulp · plaid <small>personal finance</small></h1>
@@ -148,6 +151,7 @@ PAGE = r"""<!doctype html>
 
 <nav id="tabs">
   <button data-tab="dashboard" class="on">Dashboard</button>
+  <button data-tab="spending">Spending</button>
   <button data-tab="accounts">Accounts</button>
   <button data-tab="rules">Rules</button>
   <button data-tab="review">Review</button>
@@ -225,6 +229,43 @@ PAGE = r"""<!doctype html>
     </div>
   </div>
 </section>
+
+<!-- SPENDING (charts) -->
+<section id="tab-spending" class="view">
+  <div class="card" style="margin-bottom:1rem">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h3 style="margin:0">Spending by category</h3>
+      <label class="muted" style="font-size:.85rem">
+        <input type="checkbox" id="spendInv" onchange="loadSpending()">
+        include investment spending (fund purchases + fees in 401k/IRA)
+      </label>
+    </div>
+  </div>
+  <div class="card" style="margin-bottom:1rem">
+    <div class="muted" style="font-size:.8em;margin-bottom:.3rem">
+      Click a cell for the complete transaction history</div>
+    <div id="spendTreemap" style="width:100%;height:440px"></div>
+  </div>
+  <div class="card">
+    <div id="spendLines" style="width:100%;height:400px"></div>
+  </div>
+</section>
+
+<!-- category transaction dialog -->
+<div id="spendDialog" hidden
+     style="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;
+            display:flex;align-items:center;justify-content:center">
+  <div style="background:var(--card,#fff);border:1px solid var(--line,#ddd);
+              border-radius:10px;max-width:760px;width:92%;max-height:82vh;
+              display:flex;flex-direction:column">
+    <div class="row" style="justify-content:space-between;padding:1rem 1rem .4rem">
+      <h3 id="spendDialogTitle" style="margin:0"></h3>
+      <button class="ghost" onclick="closeSpendDialog()">close ✕</button>
+    </div>
+    <div id="spendDialogBody" style="overflow:auto;padding:0 1rem 1rem">
+    </div>
+  </div>
+</div>
 
 <!-- ACCOUNTS (management) -->
 <section id="tab-accounts" class="view">
@@ -442,6 +483,7 @@ function showTab(name){
   document.querySelectorAll('section.view').forEach(s =>
     s.classList.toggle('on', s.id === 'tab-' + name));
   if (name === 'dashboard') loadDashboard();
+  if (name === 'spending') loadSpending();
   if (name === 'accounts') { loadItems(); loadAccounts(); }
   if (name === 'rules') { loadRules(); loadPreview(); }
   if (name === 'review') loadReview();
@@ -619,17 +661,39 @@ async function loadDashboard(){
     `raw log: ${d.raw.batches} batch(es), ${d.raw.raw_rows} raw row(s)</div>` +
     (d.last_recompute ? `<div class="muted">last recompute ${new Date(d.last_recompute.at).toLocaleString()} (hash ${esc(d.last_recompute.hash)})</div>` : '');
 
-  // top categories
+  // top categories: pie + link to the Spending tab
   const cats = Object.entries(byCat)
     .filter(([k]) => k.startsWith('Expenses:'))
-    .sort((a, b) => b[1] - a[1]).slice(0, 8);
-  const max = cats.length ? Number(cats[0][1]) : 1;
-  $('dashCategories').innerHTML = cats.length
-    ? cats.map(([k, v]) =>
-        `<div class="catbar"><span title="${esc(k)}">${esc(k.split(':').slice(1).join(':'))}</span>` +
-        `<div class="bar" style="width:${Math.max(2, 100 * Number(v) / max)}%"></div>` +
-        `<span class="amt">$${fmtMoney(v)}</span></div>`).join('')
-    : '<span class="muted">no categorized spending yet</span>';
+    .sort((a, b) => b[1] - a[1]);
+  const top = cats.slice(0, 6);
+  const restTotal = cats.slice(6).reduce((s, [, v]) => s + Number(v), 0);
+  const pieData = top.map(([k, v]) => ({
+    name: k.split(':').slice(1).join(':'), value: Number(v),
+  }));
+  if (restTotal > 0) pieData.push({ name: 'Other', value: restTotal });
+  $('dashCategories').innerHTML =
+    `<div id="dashCatPie" style="width:100%;height:230px"></div>` +
+    `<div style="text-align:right"><a href="#"
+      onclick="showTab('spending');return false"
+      style="font-size:.85rem">more details →</a></div>`;
+  if (pieData.length) {
+    if (window.__dashPieChart) window.__dashPieChart.dispose();
+    window.__dashPieChart = echarts.init($('dashCatPie'));
+    window.__dashPieChart.setOption({
+      tooltip: {
+        trigger: 'item',
+        formatter: p => `${esc(p.name)}<br>$${fmtMoney(p.value)} (${p.percent}%)`,
+      },
+      series: [{
+        type: 'pie',
+        radius: ['38%', '72%'],
+        center: ['50%', '50%'],
+        itemStyle: { borderRadius: 3, borderColor: 'var(--card,#fff)', borderWidth: 1 },
+        label: { formatter: '{b}\n{d}%', fontSize: 10 },
+        data: pieData,
+      }],
+    });
+  }
 
   // recent
   $('dashRecent').innerHTML = (d.recent || []).length
@@ -932,6 +996,104 @@ for (const id of ['ruleMatch', 'ruleAccount', 'ruleLte', 'ruleGt'])
   $(id).addEventListener('input', renderPreview);
 
 /* --- review queue ----------------------------------------------------------------- */
+
+// --- spending tab (ECharts) ---------------------------------------------
+let SPEND_DATA = null;
+let spendTreemapChart = null;
+let spendLinesChart = null;
+
+async function loadSpending(){
+  const inc = $('spendInv').checked ? '1' : '0';
+  const d = await api(`/spending?env=${ENV}&investments=${inc}`);
+  SPEND_DATA = d;
+  renderSpendTreemap(d);
+  renderSpendLines(d);
+}
+
+function renderSpendTreemap(d){
+  const el = $('spendTreemap');
+  if (!spendTreemapChart) spendTreemapChart = echarts.init(el);
+  const cats = d.categories || [];
+  spendTreemapChart.setOption({
+    tooltip: {
+      formatter: p => `<b>${esc(p.name)}</b><br>$${fmtMoney(p.value)}`,
+    },
+    series: [{
+      type: 'treemap',
+      roam: false,
+      nodeClick: false,
+      breadcrumb: { show: false },
+      label: {
+        show: true,
+        formatter: p => `${p.name}\n$${fmtMoney(p.value)}`,
+      },
+      upperLabel: { show: false },
+      data: cats.map(c => ({
+        name: c.name,
+        value: Number(c.total),
+      })),
+    }],
+  }, true);
+  spendTreemapChart.off('click');
+  spendTreemapChart.on('click', p => {
+    if (p.componentType === 'series' && SPEND_DATA) {
+      const c = (SPEND_DATA.categories || []).find(x => x.name === p.name);
+      if (c) showSpendDialog(c);
+    }
+  });
+}
+
+function renderSpendLines(d){
+  const el = $('spendLines');
+  if (!spendLinesChart) spendLinesChart = echarts.init(el);
+  const months = d.months || [];
+  const cats = d.categories || [];
+  spendLinesChart.setOption({
+    tooltip: { trigger: 'axis' },
+    legend: {
+      type: 'scroll',
+      bottom: 0,
+      data: cats.map(c => c.name),
+    },
+    grid: { left: 56, right: 16, top: 16, bottom: 56 },
+    xAxis: { type: 'category', data: months, boundaryGap: false },
+    yAxis: {
+      type: 'value',
+      axisLabel: { formatter: v => '$' + Number(v).toLocaleString() },
+    },
+    series: cats.map(c => ({
+      name: c.name,
+      type: 'line',
+      smooth: false,
+      symbol: 'circle',
+      symbolSize: 4,
+      data: months.map(m => Number((c.series || {})[m] || 0)),
+    })),
+  }, true);
+}
+
+function showSpendDialog(c){
+  $('spendDialogTitle').textContent =
+    `${c.name} — $${fmtMoney(Number(c.total))} · ${c.rows.length} transaction(s)`;
+  const rows = c.rows.map(r =>
+    `<tr><td>${esc(r.date)}</td><td>${esc(r.name)}</td>` +
+    `<td style="text-align:right;font-variant-numeric:tabular-nums">$${fmtMoney(Number(r.amount))}</td>` +
+    `<td class="muted" style="font-size:.8em">${esc(r.account_path)}</td>` +
+    `<td class="muted" style="font-size:.8em">${esc(r.category)}</td></tr>`
+  ).join('');
+  $('spendDialogBody').innerHTML =
+    `<table style="width:100%;border-collapse:collapse;font-size:.88em">` +
+    `<tr style="border-bottom:2px solid var(--line,#ccc);text-align:left">` +
+    `<th style="padding:.3rem .4rem">date</th><th style="padding:.3rem .4rem">payee</th>` +
+    `<th style="padding:.3rem .4rem;text-align:right">amount</th>` +
+    `<th style="padding:.3rem .4rem">account</th><th style="padding:.3rem .4rem">category</th></tr>` +
+    rows + `</table>`;
+  $('spendDialog').hidden = false;
+}
+function closeSpendDialog(){ $('spendDialog').hidden = true; }
+$('spendDialog').addEventListener('click', e => {
+  if (e.target === $('spendDialog')) closeSpendDialog();
+});
 
 async function loadReview(){
   let d;

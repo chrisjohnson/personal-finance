@@ -85,3 +85,67 @@ class NetworthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpendingSummaryTests(unittest.TestCase):
+    def _rows(self):
+        return [
+            row("2026-09-05", "100.00", "Expenses:Groceries"),
+            row("2026-10-05", "50.00", "Expenses:Groceries"),
+            row("2026-10-20", "80.00", "Expenses:Auto"),
+            # sub-category (future Amazon source): buckets at the top
+            row("2026-10-11", "40.00", "Expenses:Shopping:Amazon"),
+            # income / transfers / review: never spending
+            row("2026-10-01", "-500.00", "Income:Salary", "income"),
+            row("2026-10-02", "75.00", None, "transfer"),
+            row("2026-10-03", "60.00", None, "review"),
+            # investment rows
+            {"date": "2026-10-15", "amount": "1000.00",
+             "category": None, "kind": "investment", "pending": False,
+             "inv_kind": "purchase", "security": "Target 2055"},
+            {"date": "2026-10-16", "amount": "-900.00",
+             "category": None, "kind": "investment", "pending": False,
+             "inv_kind": "sale", "security": "Target 2055"},
+            {"date": "2026-10-17", "amount": "250.00",
+             "category": None, "kind": "investment", "pending": False,
+             "inv_kind": "contribution", "security": None},
+            {"date": "2026-10-18", "amount": "12.50",
+             "category": None, "kind": "investment", "pending": False,
+             "inv_kind": "expense", "security": None},
+        ]
+
+    def test_expense_bucketing_and_subcategory_top_level(self):
+        s = views.spending_summary(self._rows())
+        names = [c["name"] for c in s["categories"]]
+        self.assertEqual(names, ["Groceries", "Auto", "Shopping"])
+        g = s["categories"][0]
+        self.assertEqual(g["total"], "150.00")
+        self.assertEqual(g["series"]["2026-09"], "100.00")
+        self.assertEqual(g["series"]["2026-10"], "50.00")
+        self.assertEqual(len(g["rows"]), 2)
+        # the sub-category row keeps its full path in the detail
+        sh = s["categories"][2]
+        self.assertEqual(sh["rows"][0]["category"], "Expenses:Shopping:Amazon")
+
+    def test_investment_toggle(self):
+        s0 = views.spending_summary(self._rows())
+        self.assertTrue(all(not c["name"].startswith("Investments:")
+                            for c in s0["categories"]))
+        s1 = views.spending_summary(self._rows(), include_investments=True)
+        names = [c["name"] for c in s1["categories"]]
+        # only purchase + fee are spending: sale and contribution excluded
+        self.assertIn("Investments:Target 2055", names)
+        self.assertIn("Investments:Unknown", names)
+        inv = [c for c in s1["categories"]
+               if c["name"] == "Investments:Target 2055"][0]
+        self.assertEqual(inv["total"], "1000.00")
+
+    def test_window_is_data_driven_and_zero_filled(self):
+        s = views.spending_summary(self._rows(), months=3)
+        self.assertEqual(s["months"], ["2026-08", "2026-09", "2026-10"])
+        g = s["categories"][0]
+        self.assertEqual(g["series"]["2026-08"], "0")
+
+    def test_empty(self):
+        s = views.spending_summary([])
+        self.assertEqual(s, {"months": [], "categories": []})
