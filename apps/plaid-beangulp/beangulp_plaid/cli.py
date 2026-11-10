@@ -203,7 +203,8 @@ def cmd_truthifi_login(args) -> None:
 def cmd_truthifi_sync(args) -> None:
     from . import truthifi_source
     try:
-        r = truthifi_source.sync(args.env)
+        r = truthifi_source.sync(args.env,
+                                 with_balances=args.with_balances)
     except Exception as e:  # surfaced verbatim, including quota stops
         raise SystemExit(f"truthifi sync failed: {e}")
     print(f"truthifi-sync({args.env}): {r['accounts']} account(s), "
@@ -342,6 +343,9 @@ def main(argv: list[str] | None = None) -> None:
     s = sub.add_parser("truthifi-sync",
                        help="sync Fidelity (and other Truthifi-linked) "
                             "accounts into the raw log")
+    s.add_argument("--with-balances", action="store_true",
+                   help="also fetch the latest balance per account "
+                        "(1 credit) for opening-balance reconciliation")
     s.set_defaults(func=cmd_truthifi_sync)
 
     s = sub.add_parser("truthifi-tools",

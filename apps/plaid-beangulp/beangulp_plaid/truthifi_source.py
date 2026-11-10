@@ -218,6 +218,44 @@ def _canonical_records(accounts: list[dict],
 RECENT_WINDOW_DAYS = 45  # steady-state window once history is loaded
 
 
+def fetch_balance_snapshots(session, newest: str) -> list[dict] | None:
+    """Latest per-account balances as raw snapshot records (1 credit).
+
+    Returns None when the call fails (e.g. the daily quota is spent) —
+    balances are an optional companion to the transaction sync, and a
+    missing snapshot simply means no opening-balance reconciliation
+    for that run.
+    """
+    d = date.fromisoformat(newest)
+    args = {
+        "include": ["accountId", "initialBalance", "endingBalance"],
+        "dateRange": {"from": (d - timedelta(days=1)).isoformat(),
+                      "to": d.isoformat()},
+    }
+    try:
+        data = session.call_tool("get_balance_history", args)
+    except tf.TruthifiError:
+        return None
+    body = data.get("output", data) if isinstance(data, dict) else data
+    rows = body if isinstance(body, list) else (body or [])
+    from .engine import _now
+    snaps = []
+    now = _now()
+    for r in rows:
+        bal = r.get("endingBalance")
+        if bal is None:
+            continue
+        snaps.append({
+            "record_type": "balance_snapshot",
+            "snapshot_id": f"snap-{r.get('accountId')}-{now}",
+            "account_id": str(r.get("accountId")),
+            "balance": str(Decimal(str(bal))),
+            "currency": "USD",
+            "fetched_at": now,
+        })
+    return snaps
+
+
 def _window(oldest: str, newest: str,
             floor: str | None) -> tuple[str, str]:
     """The date range this run should fetch.
@@ -236,12 +274,14 @@ def _window(oldest: str, newest: str,
     return max(oldest, d.isoformat()), newest
 
 
-def sync(env: str) -> dict:
+def sync(env: str, with_balances: bool = False) -> dict:
     """Full self-driving sync: accounts, transactions, raw log, recompute.
 
     Resumable across daily credit limits: the item's cursor holds the
     floor (oldest date loaded), so a quota-stopped run is continued by
-    the next run without re-reading loaded pages.
+    the next run without re-reading loaded pages. ``with_balances``
+    adds a latest-balance snapshot per account (1 credit) so the
+    opening-balance policy can reconcile the window.
     """
     from . import pipeline
     session = tf.open_session()
@@ -263,11 +303,14 @@ def sync(env: str) -> dict:
     txs, stopped = _fetch_pages(session, [], lo, hi)
 
     depository, investment, securities = _canonical_records(accounts, txs)
+    snaps = fetch_balance_snapshots(session, newest) if with_balances \
+        else None
     rawlog.append_batch(
         env, ITEM_ID, {"added": depository},
         endpoint="truthifi",
         investment_transactions=investment,
-        securities=securities)
+        securities=securities,
+        snapshots=snaps)
 
     # advance the floor to the oldest date this run ingested; an empty
     # window below an unfinished floor means the gap is fully loaded
@@ -293,5 +336,6 @@ def sync(env: str) -> dict:
         "stopped_early": stopped,
         "floor": new_floor,
         "history_complete": new_floor == oldest,
+        "balances": len(snaps) if snaps is not None else 0,
         **result,
     }

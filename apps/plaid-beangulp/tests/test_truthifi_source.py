@@ -139,6 +139,24 @@ class MockMcp(BaseHTTPRequestHandler):
                 self._json({"jsonrpc": "2.0", "id": msg["id"], "result": {
                     "content": [{"type": "text",
                                  "text": json.dumps(ACCOUNTS)}]}})
+            elif name == "get_balance_history":
+                MockMcp.quota_calls -= 1
+                if MockMcp.quota_calls < 0:
+                    self._json({"jsonrpc": "2.0", "id": msg["id"],
+                                "result": {"isError": True,
+                                           "content": [{"type": "text",
+                                                        "text":
+                                                        "daily credit "
+                                                        "quota "
+                                                        "exceeded"}]}})
+                    return
+                self._json({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "content": [{"type": "text", "text": json.dumps([
+                        {"accountId": "acc-ret",
+                         "initialBalance": 100.0, "endingBalance": 12345.67},
+                        {"accountId": "acc-bank",
+                         "initialBalance": 50.0, "endingBalance": 987.65},
+                    ])}]}})
             elif name == "get_transactions":
                 MockMcp.tx_calls += 1
                 MockMcp.quota_calls -= 1
@@ -274,6 +292,27 @@ class TruthifiSourceTests(unittest.TestCase):
         self.assertEqual(MockMcp.tx_calls, 1)
         self.assertTrue(r2["changed"])
         self.assertNotEqual(r2["hash"], full_hash)
+
+    def test_balance_snapshots_feed_openings(self):
+        r = tfs.sync("sandbox", with_balances=True)
+        self.assertEqual(r["balances"], 2)
+        # the snapshot reconciles the mapped accounts: the derived
+        # opening makes each account's ledger total equal the reported
+        # balance
+        openings = {o["path"]: o for o in
+                    (r.get("openings") or [])}
+        self.assertIn("Assets:Retirement:Mockbroker:401k", openings)
+        self.assertEqual(openings["Assets:Retirement:Mockbroker:401k"]
+                         ["reported"], "12345.67")
+
+    def test_balance_fetch_quota_failure_is_graceful(self):
+        # spend the quota on transactions, then the balance call fails:
+        # the sync must still succeed, just without snapshots
+        MockMcp.quota_calls = 3  # 3 transaction pages exhaust it
+        r = tfs.sync("sandbox", with_balances=True)
+        self.assertEqual(r["balances"], 0)
+        self.assertEqual(r["rows_fetched"], 45)
+        self.assertFalse(r["stopped_early"])
 
     def test_sign_normalization(self):
         tfs.sync("sandbox")
