@@ -170,13 +170,34 @@ def categorize_all(rows: dict[str, dict], inv_rows: dict[str, dict],
 
 
 def pair_transfers(cats: list[Categorized],
-                   max_day_gap: int = 2) -> tuple[list[Categorized], list[tuple[Categorized, Categorized]], list[Categorized]]:
+                   max_day_gap: int = 2,
+                   manual_pairs: list[list[str]] | None = None,
+                   one_sided: list[str] | None = None
+                   ) -> tuple[list[Categorized], list[tuple[Categorized, Categorized]], list[Categorized], list[Categorized]]:
     """Pair transfer legs by exact amount within max_day_gap days.
 
-    Returns (remaining_cats, pairs, unpaired_legs). A pair is (debit leg,
-    credit leg) — one outflow row and one inflow row of identical amount.
+    Returns (remaining_cats, pairs, unpaired_legs, one_sided_legs).
+    A pair is (debit leg, credit leg) — one outflow row and one
+    inflow row of identical amount.
+
+    ``manual_pairs`` (user judgments, from config/pairs.json) pair
+    legs the automatic matcher missed — e.g. a date gap over
+    max_day_gap. They apply after auto-pairing, only to legs that
+    are still unpaired, and must balance (the render asserts it).
+    ``one_sided`` legs are acknowledged as having no visible
+    counterparty: they are excluded from matching and reported
+    separately, not as open unpaired legs.
     """
-    legs = [c for c in cats if c.kind == "transfer"]
+    marked = {str(i) for i in (one_sided or [])}
+    legs = [c for c in cats if c.kind == "transfer"
+            and str(c.tx["transaction_id"]) not in marked]
+    # a leg whose destination is its own account is a self-transfer
+    # (internal sweep): it nets to zero by construction and never
+    # needs a counterparty — closed, not unpaired
+    self_ids = {str(c.tx["transaction_id"]) for c in legs
+                if c.category == c.account_path}
+    legs = [c for c in legs
+            if str(c.tx["transaction_id"]) not in self_ids]
     by_amount: dict[Decimal, list[Categorized]] = {}
     for c in legs:
         amt = abs(recipes.amount_of(c.tx))
@@ -203,17 +224,37 @@ def pair_transfers(cats: list[Categorized],
             # account is not linked) simply stays unpaired — it must NOT stop
             # the rest of the amount group from pairing.
 
+    # manual overrides: pair legs the automatic matcher left over
+    open_legs = {str(c.tx["transaction_id"]): c for c in legs
+                 if str(c.tx["transaction_id"]) not in paired_ids}
+    for a, b in (manual_pairs or []):
+        da, db = open_legs.get(str(a)), open_legs.get(str(b))
+        if da is None or db is None:
+            continue  # already auto-paired or no longer a transfer leg
+        # normalize direction: the outflow leg is the debit
+        if Decimal(str(da.tx["amount"])) < 0:
+            da, db = db, da
+        pairs.append((da, db))
+        paired_ids.update({str(da.tx["transaction_id"]),
+                           str(db.tx["transaction_id"])})
+        open_legs.pop(str(a), None)
+        open_legs.pop(str(b), None)
+
     # every leg stays in the result (in the original sorted order): paired
     # legs are marked, unpaired legs keep kind "transfer" and are rendered
     # through their destination (InTransit when unknown)
     for c in legs:
         if str(c.tx["transaction_id"]) in paired_ids:
             c.kind = "transfer-paired"
-    unpaired = [c for c in cats if c.kind == "transfer"]
+    unpaired = [c for c in cats if c.kind == "transfer"
+                and str(c.tx["transaction_id"]) not in marked
+                and str(c.tx["transaction_id"]) not in self_ids]
+    one_sided_legs = [c for c in cats if c.kind == "transfer"
+                      and str(c.tx["transaction_id"]) in marked]
     # stable pair id
     for i, (d, c) in enumerate(pairs, 1):
         d.pair_id = c.pair_id = f"pair-{i:04d}"
-    return cats, pairs, unpaired
+    return cats, pairs, unpaired, one_sided_legs
 
 
 def _day_gap(a: str | None, b: str | None) -> int:
@@ -444,7 +485,10 @@ def recompute(env: str) -> dict:
 
     rows, inv_rows, snapshots, securities = rawlog._fold(env)
     cats = categorize_all(rows, inv_rows, securities, briefs, mappings, rules)
-    cats, pairs, unpaired = pair_transfers(cats)
+    pcfg = config.load_pairs()
+    cats, pairs, unpaired, one_sided_legs = pair_transfers(
+        cats, manual_pairs=pcfg["manual_pairs"],
+        one_sided=pcfg["one_sided"])
 
     # NOTE: no wall-clock values may enter the derived content — the ledger
     # and categorized.json must be a pure function of (raw log, config), so
@@ -520,6 +564,7 @@ def recompute(env: str) -> dict:
             "review": len(report.unrulled),
             "transfers_paired": len(pairs),
             "transfers_unpaired": len(unpaired),
+            "transfers_one_sided": len(one_sided_legs),
             "by_category": {k: str(v) for k, v in
                             sorted(by_cat.items(), key=lambda kv: -kv[1])},
         },
@@ -527,6 +572,11 @@ def recompute(env: str) -> dict:
             {"id": str(c.tx["transaction_id"]), "date": c.tx.get("date"),
              "name": c.tx.get("name"), "amount": str(recipes.amount_of(c.tx)),
              "account_path": c.account_path} for c in unpaired
+        ],
+        "one_sided_transfers": [
+            {"id": str(c.tx["transaction_id"]), "date": c.tx.get("date"),
+             "name": c.tx.get("name"), "amount": str(recipes.amount_of(c.tx)),
+             "account_path": c.account_path} for c in one_sided_legs
         ],
         "openings": [
             {k: v for k, v in e.items() if k != "warning"} |
@@ -560,6 +610,7 @@ def recompute(env: str) -> dict:
         "review": len(report.unrulled),
         "transfers_paired": len(pairs),
         "transfers_unpaired": len(unpaired),
+        "transfers_one_sided": len(one_sided_legs),
         "one_sided": report.one_sided_transfers,
         "openings": openings,
         "opening_warnings": report.opening_warnings,

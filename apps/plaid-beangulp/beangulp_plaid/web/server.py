@@ -318,6 +318,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(views.spending_summary(
                     doc.get("rows") or [],
                     include_investments=qs.get("investments", "0") == "1"))
+            elif path == "/transfers":
+                doc = self._derived_doc(env)
+                self._json({
+                    "unpaired": doc.get("unpaired_transfers") or [],
+                    "one_sided": doc.get("one_sided_transfers") or [],
+                    "paired": (doc.get("summary") or {}).get("transfers_paired"),
+                })
             elif path == "/dashboard":
                 doc = self._derived_doc(env)
                 st = engine.status(env)
@@ -554,6 +561,75 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 config.save_rules(kept)
                 log(f"[{env}] rule deleted: {name}")
+                result = pipeline.recompute(env)
+                self._json({"ok": True, **result})
+            elif path == "/transfers/pair":
+                a = str(body.get("a") or "").strip()
+                b = str(body.get("b") or "").strip()
+                if not a or not b or a == b:
+                    self._json({"error": "two distinct leg ids (a, b) are required"}, 400)
+                    return
+                doc = self._derived_doc(env)
+                legs = {l["id"]: l for l in (doc.get("unpaired_transfers") or [])}
+                la, lb = legs.get(a), legs.get(b)
+                if la is None or lb is None:
+                    self._json({"error": "both legs must be open unpaired legs"}, 400)
+                    return
+                try:
+                    va, vb = Decimal(la["amount"]), Decimal(lb["amount"])
+                except InvalidOperation:
+                    self._json({"error": "leg amount is not a decimal"}, 400)
+                    return
+                if va * vb > 0:
+                    self._json({"error": "a pair needs one outflow and one inflow leg"}, 400)
+                    return
+                if abs(va) != abs(vb):
+                    self._json({"error": f"legs do not balance: {la['amount']} vs {lb['amount']} — a transfer transaction must balance"}, 400)
+                    return
+                pcfg = config.load_pairs()
+                if [a, b] not in pcfg["manual_pairs"] \
+                        and [b, a] not in pcfg["manual_pairs"]:
+                    pcfg["manual_pairs"].append([a, b])
+                    config.save_pairs(pcfg)
+                log(f"[{env}] manual transfer pair: {a} + {b}")
+                result = pipeline.recompute(env)
+                self._json({"ok": True, **result})
+            elif path == "/transfers/onesided":
+                i = str(body.get("id") or "").strip()
+                doc = self._derived_doc(env)
+                legs = {l["id"] for l in (doc.get("unpaired_transfers") or [])}
+                if i not in legs:
+                    self._json({"error": "id is not an open unpaired leg"}, 400)
+                    return
+                pcfg = config.load_pairs()
+                if i not in pcfg["one_sided"]:
+                    pcfg["one_sided"].append(i)
+                    config.save_pairs(pcfg)
+                log(f"[{env}] one-sided transfer acknowledged: {i}")
+                result = pipeline.recompute(env)
+                self._json({"ok": True, **result})
+            elif path == "/transfers/unpair":
+                a = str(body.get("a") or "").strip()
+                b = str(body.get("b") or "").strip()
+                pcfg = config.load_pairs()
+                kept = [p for p in pcfg["manual_pairs"] if set(p) != {a, b}]
+                if len(kept) == len(pcfg["manual_pairs"]):
+                    self._json({"error": "no such manual pair"}, 404)
+                    return
+                pcfg["manual_pairs"] = kept
+                config.save_pairs(pcfg)
+                log(f"[{env}] manual transfer pair removed: {a} + {b}")
+                result = pipeline.recompute(env)
+                self._json({"ok": True, **result})
+            elif path == "/transfers/unmark":
+                i = str(body.get("id") or "").strip()
+                pcfg = config.load_pairs()
+                if i not in pcfg["one_sided"]:
+                    self._json({"error": "id is not marked one-sided"}, 404)
+                    return
+                pcfg["one_sided"] = [x for x in pcfg["one_sided"] if x != i]
+                config.save_pairs(pcfg)
+                log(f"[{env}] one-sided mark removed: {i}")
                 result = pipeline.recompute(env)
                 self._json({"ok": True, **result})
             elif path == "/rules/test":

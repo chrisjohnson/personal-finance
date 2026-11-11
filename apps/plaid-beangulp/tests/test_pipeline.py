@@ -26,12 +26,14 @@ class PipelineIsolated(unittest.TestCase):
         # Isolate EVERY app data store — a test must never touch the real
         # config/state/out (operating protocol, tier 3).
         self._old = (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
-                     config.ACCOUNTS_MAP_FILE, config.RULES_FILE)
+                     config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+                     config.PAIRS_FILE)
         config.OUT_DIR = self.tmp / "out"
         config.STATE_DIR = self.tmp / "state"
         config.CONFIG_DIR = self.tmp / "config"
         config.ACCOUNTS_MAP_FILE = config.CONFIG_DIR / "accounts.json"
         config.RULES_FILE = config.CONFIG_DIR / "rules.json"
+        config.PAIRS_FILE = config.CONFIG_DIR / "pairs.json"
 
         st = state._empty("sandbox")
         st["items"]["itemA"] = {
@@ -57,7 +59,8 @@ class PipelineIsolated(unittest.TestCase):
 
     def tearDown(self):
         (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
-         config.ACCOUNTS_MAP_FILE, config.RULES_FILE) = self._old
+         config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+         config.PAIRS_FILE) = self._old
         self._tmp.cleanup()
 
     def _acct_total(self, path):
@@ -181,6 +184,88 @@ class PipelineIsolated(unittest.TestCase):
         )
         r = pipeline.recompute("sandbox")
         self.assertEqual(r["transfers_paired"], 1)
+
+    # --- manual transfer resolutions (config/pairs.json) ---------------------
+
+    def test_manual_pair_bridges_date_gap(self):
+        # 4-day gap: the automatic matcher (max 2) leaves both legs open
+        self._seed(
+            _tx("t1", "2026-11-01", "FUNDS TRANSFER DB", "500.00", "acc1"),
+            _tx("t2", "2026-11-05", "FUNDS TRANSFER CR", "-500.00", "acc2"),
+        )
+        r1 = pipeline.recompute("sandbox")
+        self.assertEqual(r1["transfers_unpaired"], 2)
+        # the user judges them one transfer
+        config.save_pairs({"manual_pairs": [["t1", "t2"]], "one_sided": []})
+        r2 = pipeline.recompute("sandbox")
+        self.assertEqual(r2["transfers_paired"], 1)
+        self.assertEqual(r2["transfers_unpaired"], 0)
+        self.assertIn("plaid-txn-pair", self._ledger())
+
+    def test_manual_pair_order_independent(self):
+        self._seed(
+            _tx("t1", "2026-11-01", "FUNDS TRANSFER DB", "500.00", "acc1"),
+            _tx("t2", "2026-11-05", "FUNDS TRANSFER CR", "-500.00", "acc2"),
+        )
+        pipeline.recompute("sandbox")
+        config.save_pairs({"manual_pairs": [["t2", "t1"]], "one_sided": []})
+        r = pipeline.recompute("sandbox")
+        self.assertEqual(r["transfers_paired"], 1)
+        # direction is normalized: the outflow leg is the debit
+        self.assertIn('Assets:Bank:test:checking  -500.00 USD', self._ledger())
+
+    def test_manual_pair_ignored_when_auto_matched(self):
+        self._seed(
+            _tx("t1", "2026-11-03", "FUNDS TRANSFER DB", "500.00", "acc1"),
+            _tx("t2", "2026-11-03", "FUNDS TRANSFER CR", "-500.00", "acc2"),
+        )
+        config.save_pairs({"manual_pairs": [["t1", "t2"]], "one_sided": []})
+        r = pipeline.recompute("sandbox")
+        self.assertEqual(r["transfers_paired"], 1)
+        self.assertEqual(r["transfers_unpaired"], 0)
+
+    def test_one_sided_acknowledged_reported_separately(self):
+        self._seed(_tx("t1", "2026-11-03", "FAMILY FUNDS TRANSFER",
+                       "120.00", "acc1"))
+        r1 = pipeline.recompute("sandbox")
+        self.assertEqual(r1["transfers_unpaired"], 1)
+        config.save_pairs({"manual_pairs": [], "one_sided": ["t1"]})
+        r2 = pipeline.recompute("sandbox")
+        self.assertEqual(r2["transfers_unpaired"], 0)
+        self.assertEqual(r2["transfers_one_sided"], 1)
+        doc = json.loads(
+            (config.OUT_DIR / "derived" / "sandbox" / "categorized.json")
+            .read_text())
+        self.assertEqual([l["id"] for l in doc["one_sided_transfers"]],
+                         ["t1"])
+        self.assertNotIn("t1",
+                         [l["id"] for l in doc["unpaired_transfers"]])
+        # it still renders through InTransit — the ledger is unchanged
+        self.assertIn("Assets:InTransit", self._ledger())
+
+    def test_self_transfer_leg_is_not_unpaired(self):
+        # a sweep rule pointing at the leg's own account: the leg nets to
+        # zero by construction, so it is closed, not an open unpaired leg
+        self._seed(
+            _tx("t1", "2026-11-01", "MMF SWEEP PURCHASE", "100.00", "acc1"),
+            user_rules=[{"name": "self-sweep", "match": "MMF SWEEP",
+                         "account": "Assets:Bank:test:checking"}])
+        r = pipeline.recompute("sandbox")
+        self.assertEqual(r["transfers_unpaired"], 0)
+        # still posted: −100/+100 on the same account in the ledger
+        ledger = self._ledger()
+        self.assertIn("Assets:Bank:test:checking  -100.00 USD", ledger)
+        self.assertIn("Assets:Bank:test:checking  100.00 USD", ledger)
+
+    def test_pairs_config_change_recomputes(self):
+        self._seed(
+            _tx("t1", "2026-11-01", "FUNDS TRANSFER DB", "500.00", "acc1"),
+            _tx("t2", "2026-11-05", "FUNDS TRANSFER CR", "-500.00", "acc2"),
+        )
+        r1 = pipeline.recompute("sandbox")
+        config.save_pairs({"manual_pairs": [["t1", "t2"]], "one_sided": []})
+        r2 = pipeline.recompute("sandbox")
+        self.assertNotEqual(r1["hash"], r2["hash"])
 
     # --- credit-card semantics --------------------------------------------------------
 

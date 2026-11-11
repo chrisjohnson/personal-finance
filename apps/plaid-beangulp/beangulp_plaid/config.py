@@ -31,6 +31,7 @@ STATE_DIR = APP_DIR / "state"
 OUT_DIR = APP_DIR / "out"
 ACCOUNTS_MAP_FILE = CONFIG_DIR / "accounts.json"
 RULES_FILE = CONFIG_DIR / "rules.json"
+PAIRS_FILE = CONFIG_DIR / "pairs.json"
 
 BASE_URLS = {
     "sandbox": "https://sandbox.plaid.com",
@@ -203,3 +204,31 @@ def load_rules() -> list[dict]:
 
 def save_rules(rules: list[dict]) -> None:
     _save_json(RULES_FILE, {"version": 1, "rules": rules})
+
+
+def load_pairs() -> dict:
+    """Manual transfer resolutions (the app's data, tier-2 only):
+
+    {"manual_pairs": [["<debit id>", "<credit id>"], ...],
+     "one_sided": ["<id>", ...]}
+
+    manual_pairs: the user judged two legs to be one transfer
+    (must be opposite signs, equal absolute amount — a transfer
+    transaction must balance). one_sided: the user acknowledged a
+    leg with no visible counterparty (family money, unlinked card
+    autopay); it renders through InTransit and is reported
+    separately, not as an open unpaired leg.
+    """
+    d = _load_json(PAIRS_FILE)
+    return {
+        "manual_pairs": [list(p) for p in (d.get("manual_pairs") or [])],
+        "one_sided": list(d.get("one_sided") or []),
+    }
+
+
+def save_pairs(pairs: dict) -> None:
+    _save_json(PAIRS_FILE, {
+        "version": 1,
+        "manual_pairs": [list(p) for p in pairs.get("manual_pairs") or []],
+        "one_sided": list(pairs.get("one_sided") or []),
+    })

@@ -155,6 +155,7 @@ PAGE = r"""<!doctype html>
   <button data-tab="accounts">Accounts</button>
   <button data-tab="rules">Rules</button>
   <button data-tab="review">Review</button>
+  <button data-tab="transfers">Transfers</button>
   <button data-tab="sync">Sync</button>
   <button data-tab="ledger">Ledger</button>
 </nav>
@@ -232,6 +233,25 @@ PAGE = r"""<!doctype html>
       </div>
       <div id="dashItems" class="kv"></div>
     </div>
+  </div>
+</section>
+
+<!-- TRANSFERS (unpaired legs) -->
+<section id="tab-transfers" class="view">
+  <div class="card" style="margin-bottom:1rem">
+    <h3>Unpaired legs</h3>
+    <p class="muted" style="font-size:.85em;margin-top:0">
+      One side of a transfer whose counterparty the matcher could not
+      find. <b>Pair</b> two legs (same amount, opposite direction) to
+      render them as one direct transfer. <b>One-sided</b> acknowledges
+      a leg with no visible counterparty — family money, an unlinked
+      card's autopay — it stops counting as an open leg.
+    </p>
+    <div id="transferUnpaired"></div>
+  </div>
+  <div class="card">
+    <h3>One-sided (acknowledged)</h3>
+    <div id="transferOneSided"></div>
   </div>
 </section>
 
@@ -492,6 +512,7 @@ function showTab(name){
   if (name === 'accounts') { loadItems(); loadAccounts(); }
   if (name === 'rules') { loadRules(); loadPreview(); }
   if (name === 'review') loadReview();
+  if (name === 'transfers') loadTransfers();
   if (name === 'sync') loadCron();
   if (name === 'ledger') loadFiles();
 }
@@ -1044,6 +1065,90 @@ for (const id of ['ruleMatch', 'ruleAccount', 'ruleLte', 'ruleGt'])
   $(id).addEventListener('input', renderPreview);
 
 /* --- review queue ----------------------------------------------------------------- */
+
+// --- transfers tab ---------------------------------------------------------
+let TRANSFERS = { unpaired: [], one_sided: [] };
+
+async function loadTransfers(){
+  const d = await api(`/transfers?env=${ENV}`);
+  TRANSFERS = d;
+  renderTransfers();
+}
+
+function legRow(l, extra = ''){
+  const sign = Number(l.amount) < 0 ? '+' : '−';
+  return `<tr>
+    <td>${esc(l.date)}</td>
+    <td>${esc(l.name)}</td>
+    <td style="text-align:right;font-variant-numeric:tabular-nums">${sign}$${fmtMoney(Math.abs(Number(l.amount)))}</td>
+    <td class="muted" style="font-size:.8em">${esc(l.account_path)}</td>
+    <td style="white-space:nowrap">${extra}</td>
+  </tr>`;
+}
+
+function renderTransfers(){
+  const up = TRANSFERS.unpaired || [];
+  const byAmount = {};
+  up.forEach(l => {
+    const k = Math.abs(Number(l.amount)).toFixed(2);
+    (byAmount[k] = byAmount[k] || []).push(l);
+  });
+  $('transferUnpaired').innerHTML = up.length ?
+    `<table style="width:100%;border-collapse:collapse;font-size:.88em">
+      <tr style="border-bottom:2px solid var(--line,#ccc)">
+        <th style="text-align:left;padding:.3rem .4rem">date</th>
+        <th style="text-align:left;padding:.3rem .4rem">name</th>
+        <th style="text-align:right;padding:.3rem .4rem">amount</th>
+        <th style="text-align:left;padding:.3rem .4rem">account</th>
+        <th style="text-align:right;padding:.3rem .4rem">resolve</th>
+      </tr>` +
+    up.map(l => {
+      const k = Math.abs(Number(l.amount)).toFixed(2);
+      const cands = (byAmount[k] || []).filter(x => x.id !== l.id);
+      const pairCtl = cands.length ?
+        `<select id="pairSel-${l.id}" style="font-size:.85em">` +
+        cands.map(c =>
+          `<option value="${c.id}">${esc(c.date)} ${esc(c.name)}</option>`).join('') +
+        `</select> ` +
+        `<button class="act" onclick="pairLegs('${l.id}', 'pairSel-${l.id}')">pair</button>`
+        : '<span class="muted" style="font-size:.85em">no matching amount</span>';
+      return legRow(l, pairCtl +
+        ` <button class="ghost" onclick="markOneSided('${l.id}')">one-sided</button>`);
+    }).join('') + `</table>`
+    : '<div class="ok">✓ every transfer leg is paired or acknowledged</div>';
+
+  const os = TRANSFERS.one_sided || [];
+  $('transferOneSided').innerHTML = os.length ?
+    `<table style="width:100%;border-collapse:collapse;font-size:.88em">
+      <tr style="border-bottom:2px solid var(--line,#ccc)">
+        <th style="text-align:left;padding:.3rem .4rem">date</th>
+        <th style="text-align:left;padding:.3rem .4rem">name</th>
+        <th style="text-align:right;padding:.3rem .4rem">amount</th>
+        <th style="text-align:left;padding:.3rem .4rem">account</th>
+        <th style="text-align:right;padding:.3rem .4rem"></th>
+      </tr>` +
+    os.map(l => legRow(l,
+      `<button class="ghost" onclick="unmarkOneSided('${l.id}')">undo</button>`)).join('') +
+    `</table>`
+    : '<div class="muted">none acknowledged yet</div>';
+}
+
+async function pairLegs(a, selId){
+  const b = $(selId).value;
+  const r = await api('/transfers/pair', { env: ENV, a, b });
+  if (r.error) { alert(r.error); return; }
+  loadTransfers();
+}
+async function markOneSided(id){
+  const r = await api('/transfers/onesided', { env: ENV, id });
+  if (r.error) { alert(r.error); return; }
+  loadTransfers();
+}
+async function unmarkOneSided(id){
+  const r = await api('/transfers/unmark', { env: ENV, id });
+  if (r.error) { alert(r.error); return; }
+  loadTransfers();
+}
 
 // --- spending tab (ECharts) ---------------------------------------------
 let SPEND_DATA = null;
