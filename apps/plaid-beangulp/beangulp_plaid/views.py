@@ -67,6 +67,62 @@ def cashflow_by_month(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
+def partial_month(rows: list[dict]) -> dict | None:
+    """Same-period comparison for the newest (partial) month.
+
+    The newest month in the data is usually mid-month, so comparing it
+    to a full previous month misleads. This returns that month's
+    spending/income through day D versus the previous month's spending
+    and income through the SAME day D. Pure function of the rows.
+    """
+    best: dict | None = None
+    for r in rows:
+        if r.get("pending") or r.get("kind") == "pending":
+            continue
+        d = str(r.get("date") or "")
+        if len(d) >= 10:
+            best = d if best is None else max(best, d)
+    if best is None:
+        return None
+    y, m, day = int(best[:4]), int(best[5:7]), int(best[8:10])
+    days_in_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if m == 2 and (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)):
+        days_in_month[1] = 29
+    pm, py = (m - 1, y) if m > 1 else (12, y - 1)
+    spent = income = Decimal(0)
+    prev_spent = prev_income = Decimal(0)
+    for r in rows:
+        if r.get("pending") or r.get("kind") == "pending":
+            continue
+        d = str(r.get("date") or "")
+        if len(d) < 10:
+            continue
+        ry, rm, rd = int(d[:4]), int(d[5:7]), int(d[8:10])
+        amt = _dec(r.get("amount"))
+        is_exp = (r.get("kind") == "expense"
+                  and str(r.get("category") or "").startswith("Expenses:"))
+        is_inc = str(r.get("category") or "").startswith("Income:")
+        if ry == y and rm == m and rd <= day:
+            if is_exp:
+                spent += amt
+            if is_inc:
+                income += amt
+        elif ry == py and rm == pm and rd <= day:
+            if is_exp:
+                prev_spent += amt
+            if is_inc:
+                prev_income += amt
+    return {
+        "month": f"{y:04d}-{m:02d}",
+        "day": day,
+        "days": days_in_month[m - 1],
+        "spent": str(spent),
+        "income": str(income),
+        "prev_spent": str(prev_spent),
+        "prev_income": str(prev_income),
+    }
+
+
 def networth_series(snapshots: list[dict],
                     mappings: dict[str, str]) -> list[dict]:
     """All raw balance snapshots -> net-worth points over time.
@@ -74,8 +130,10 @@ def networth_series(snapshots: list[dict],
     Each point is the sum of every mapped account's latest known
     balance at that moment; liability paths (``Liabilities:…``)
     subtract. Unmapped accounts are excluded (their path is unknown,
-    so their sign is unknowable). Deterministic: replay order, exact
-    Decimal, no wall clock.
+    so their sign is unknowable). Multiple syncs in one day collapse
+    to the day's final total, so the series is a genuine time series
+    (one point per day), not a staircase of intra-day re-syncs.
+    Deterministic: replay order, exact Decimal, no wall clock.
     """
     ordered = sorted(snapshots,
                      key=lambda s: (str(s.get("fetched_at") or ""),
@@ -96,7 +154,11 @@ def networth_series(snapshots: list[dict],
             "total": str(sum(latest.values())),
             "accounts": len(latest),
         })
-    return points
+    # one point per day: the last sync of the day is the day's state
+    by_date: dict[str, dict] = {}
+    for p in points:
+        by_date[p["date"]] = p
+    return [by_date[d] for d in sorted(by_date)]
 
 
 # Investment kinds counted as spending when the include-investments
@@ -104,6 +166,13 @@ def networth_series(snapshots: list[dict],
 # and distributions are inflows; contributions are savings, not
 # spending (they become explicit once paystubs model withholdings).
 INVESTMENT_SPENDING_KINDS = {"purchase", "expense"}
+
+
+def _ym_delta(start_ym: str, end_ym: str) -> int:
+    """Whole months between two YYYY-MM strings (0 if equal)."""
+    (sy, sm), (ey, em) = (map(int, start_ym.split("-")),
+                          map(int, end_ym.split("-")))
+    return (ey - sy) * 12 + (em - sm)
 
 
 def _month_range(end_ym: str, n: int) -> list[str]:
@@ -130,14 +199,22 @@ def spending_summary(rows: list[dict], months: int = 12,
     """
     # data-driven "now": the newest month among non-pending rows
     end_ym = None
+    start_ym = None
     for r in rows:
         if r.get("pending") or r.get("kind") == "pending":
             continue
         d = str(r.get("date") or "")
         if len(d) >= 7:
-            end_ym = d[:7] if end_ym is None else max(end_ym, d[:7])
+            ym = d[:7]
+            end_ym = ym if end_ym is None else max(end_ym, ym)
+            start_ym = ym if start_ym is None else min(start_ym, ym)
     if end_ym is None:
         return {"months": [], "categories": []}
+    # "all" arrives as a large sentinel: the whole span the data covers —
+    # never an unbounded window. Normal windows keep their requested
+    # length and are zero-filled (a month with no rows is a real zero).
+    if start_ym is not None and months > 900:
+        months = _ym_delta(start_ym, end_ym) + 1
     window = _month_range(end_ym, months)
 
     buckets: dict[str, dict] = {}

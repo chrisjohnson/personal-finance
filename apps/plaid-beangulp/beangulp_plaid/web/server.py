@@ -148,6 +148,30 @@ def exchange_manual(env: str, public_token: str) -> str:
 # --- HTTP ------------------------------------------------------------------------
 
 
+def _largest_transfer(rows, days):
+    """Largest transfer of the last N days: the single number worth a look."""
+    from datetime import date, timedelta
+    cands = [r for r in rows
+             if r.get("kind") in ("transfer", "transfer-paired")
+             and r.get("date")]
+    if not cands:
+        return None
+    newest = max(r["date"] for r in cands)
+    floor = (date.fromisoformat(newest)
+             - timedelta(days=days)).isoformat()
+    cands = [r for r in cands if r["date"] >= floor]
+    if not cands:
+        return None
+    t = max(cands, key=lambda r: abs(float(r.get("amount") or 0)))
+    return {
+        "amount": t.get("amount"),
+        "date": t.get("date"),
+        "account_path": t.get("account_path"),
+        "to_account_path": t.get("to_account_path"),
+        "name": t.get("name"),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "beangulp-plaid/0.1"
     _head_only = False
@@ -315,15 +339,56 @@ class Handler(BaseHTTPRequestHandler):
                 })
             elif path == "/spending":
                 doc = self._derived_doc(env)
+                try:
+                    months = int(qs.get("months", "12"))
+                except ValueError:
+                    months = 12
                 self._json(views.spending_summary(
                     doc.get("rows") or [],
+                    months=months if months > 0 else 9999,
                     include_investments=qs.get("investments", "0") == "1"))
             elif path == "/transfers":
                 doc = self._derived_doc(env)
+                # paired: one ROW per pair — both legs, so the list shows
+                # the transfer (from → to), not two isolated lines
+                by_id = {str(r.get("id")): r for r in doc.get("rows") or []}
+                seen: set[str] = set()
+                paired = []
+                for r in doc.get("rows") or []:
+                    pid = r.get("pair_id")
+                    if not pid or pid in seen:
+                        continue
+                    seen.add(pid)
+                    out_leg = r
+                    in_leg = None
+                    for other in doc.get("rows") or []:
+                        if (str(other.get("pair_id")) == pid
+                                and str(other.get("id")) != str(r.get("id"))):
+                            in_leg = other
+                            break
+                    # orient: the outflow leg is the debit (positive amount)
+                    if in_leg is not None:
+                        oa = str(out_leg.get("amount") or "0")
+                        ia = str(in_leg.get("amount") or "0")
+                        if ia.count("-") == 0 and oa.count("-") == 1:
+                            out_leg, in_leg = in_leg, out_leg
+                    paired.append({
+                        "id": str(r.get("id") or ""),
+                        "date": str(out_leg.get("date") or ""),
+                        "name": str(out_leg.get("name") or ""),
+                        "amount": str(out_leg.get("amount") or "0"),
+                        "account_path": str(out_leg.get("account_path") or ""),
+                        "pair_id": pid,
+                        "to_name": str(in_leg.get("name") or "") if in_leg else "",
+                        "to_account_path": str(in_leg.get("account_path") or "") if in_leg else "",
+                        "to_date": str(in_leg.get("date") or "") if in_leg else "",
+                    })
+                paired.sort(key=lambda p: p["date"], reverse=True)
                 self._json({
                     "unpaired": doc.get("unpaired_transfers") or [],
                     "one_sided": doc.get("one_sided_transfers") or [],
                     "paired": (doc.get("summary") or {}).get("transfers_paired"),
+                    "paired_list": paired[:12],
                 })
             elif path == "/dashboard":
                 doc = self._derived_doc(env)
@@ -348,6 +413,9 @@ class Handler(BaseHTTPRequestHandler):
                     "networth": views.networth_series(
                         rawlog.all_snapshots(env),
                         config.load_account_map()),
+                    "partial": views.partial_month(doc.get("rows") or []),
+                    "largest_transfer": _largest_transfer(
+                        doc.get("rows") or [], 30),
                     "portfolio": views.portfolio_allocation(
                         doc.get("rows") or []),
                     "raw": raw,

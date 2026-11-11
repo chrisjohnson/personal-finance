@@ -53,7 +53,9 @@ class NetworthTests(unittest.TestCase):
         mappings = {"a1": "Assets:Bank:T:Checking",
                     "a2": "Assets:Bank:T:Savings"}
         pts = views.networth_series(snaps, mappings)
-        self.assertEqual([p["total"] for p in pts], ["100", "300", "310"])
+        # two days of history -> two points (same-day resyncs collapse)
+        self.assertEqual([p["date"] for p in pts], ["2026-11-01", "2026-11-02"])
+        self.assertEqual([p["total"] for p in pts], ["300", "310"])
         self.assertEqual(pts[-1]["accounts"], 2)
 
     def test_liability_subtracts(self):
@@ -78,6 +80,22 @@ class NetworthTests(unittest.TestCase):
         pts = views.networth_series(snaps, {"a1": "Assets:Bank:T:Checking"})
         self.assertEqual(len(pts), 1)  # only the mapped snapshot emits
         self.assertEqual(pts[0]["total"], "100")
+
+    def test_same_day_resyncs_collapse_to_one_point(self):
+        # four syncs in one day are one day of history, not four points
+        snaps = [
+            {"account_id": "a1", "balance": "100",
+             "fetched_at": "2026-11-09T08:00:00Z"},
+            {"account_id": "a1", "balance": "105",
+             "fetched_at": "2026-11-09T12:00:00Z"},
+            {"account_id": "a1", "balance": "105",
+             "fetched_at": "2026-11-09T18:00:00Z"},
+            {"account_id": "a1", "balance": "120",
+             "fetched_at": "2026-11-10T08:00:00Z"},
+        ]
+        pts = views.networth_series(snaps, {"a1": "Assets:Bank:T:Checking"})
+        self.assertEqual([p["date"] for p in pts], ["2026-11-09", "2026-11-10"])
+        self.assertEqual([p["total"] for p in pts], ["105", "120"])
 
     def test_empty(self):
         self.assertEqual(views.networth_series([], {}), [])
@@ -149,6 +167,51 @@ class SpendingSummaryTests(unittest.TestCase):
     def test_empty(self):
         s = views.spending_summary([])
         self.assertEqual(s, {"months": [], "categories": []})
+
+
+class PartialMonthTests(unittest.TestCase):
+    def test_same_period_comparison(self):
+        rows = [
+            # Oct 1-5
+            {"date": "2026-10-03", "amount": "100.00", "kind": "expense",
+             "category": "Expenses:Groceries"},
+            {"date": "2026-10-20", "amount": "500.00", "kind": "expense",
+             "category": "Expenses:Groceries"},  # after day 5: excluded
+            {"date": "2026-10-04", "amount": "200.00", "kind": "income",
+             "category": "Income:Salary"},
+            # Nov 1-5
+            {"date": "2026-11-02", "amount": "300.00", "kind": "expense",
+             "category": "Expenses:Groceries"},
+            {"date": "2026-11-05", "amount": "90.00", "kind": "expense",
+             "category": "Expenses:Auto"},
+            {"date": "2026-11-05", "amount": "1800.00", "kind": "income",
+             "category": "Income:Salary"},
+        ]
+        p = views.partial_month(rows)
+        self.assertEqual(p["month"], "2026-11")
+        self.assertEqual(p["day"], 5)
+        self.assertEqual(p["days"], 30)
+        self.assertEqual(p["spent"], "390.00")
+        self.assertEqual(p["income"], "1800.00")
+        self.assertEqual(p["prev_spent"], "100.00")   # Oct through day 5 only
+        self.assertEqual(p["prev_income"], "200.00")
+
+    def test_year_boundary(self):
+        rows = [
+            {"date": "2025-12-01", "amount": "10.00", "kind": "expense",
+             "category": "Expenses:Auto"},
+            {"date": "2025-12-15", "amount": "99.00", "kind": "expense",
+             "category": "Expenses:Auto"},  # after day 2: excluded
+            {"date": "2026-01-02", "amount": "20.00", "kind": "expense",
+             "category": "Expenses:Auto"},
+        ]
+        p = views.partial_month(rows)
+        self.assertEqual(p["month"], "2026-01")
+        self.assertEqual(p["day"], 2)
+        self.assertEqual(p["prev_spent"], "10.00")  # Dec through day 2
+
+    def test_empty(self):
+        self.assertIsNone(views.partial_month([]))
 
 
 class PortfolioAllocationTests(unittest.TestCase):

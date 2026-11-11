@@ -21,131 +21,168 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>beangulp · plaid</title>
 <style>
-  :root { color-scheme: light dark; --accent:#2563eb; --ok:#1a7f37; --err:#b42318;
-          --warn:#8a6d00; --line:#8884; }
+  :root {
+    color-scheme: light;
+    --bg:#f5f6f8; --card:#ffffff; --ink:#16181d; --muted:#69707d;
+    --line:#e6e8ee; --accent:#0f766e; --accent-ink:#0d5f58; --accent-soft:#e6f4f2;
+    --ok:#15803d; --ok-soft:#e8f5ec; --err:#b42318; --err-soft:#fdecea;
+    --warn:#92600a; --warn-soft:#fdf3e2;
+    --shadow:0 1px 2px rgba(16,24,40,.05), 0 1px 6px rgba(16,24,40,.04);
+  }
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         max-width: 64rem; margin: 0 auto; padding: 1.5rem 1.25rem 3rem;
-         line-height: 1.5; }
-  header { display: flex; align-items: baseline; justify-content: space-between;
-           flex-wrap: wrap; gap: .75rem; margin-bottom: .75rem; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+         "Helvetica Neue", Arial, sans-serif;
+         background: var(--bg); color: var(--ink);
+         max-width: 72rem; margin: 0 auto; padding: 0 1.25rem 3rem;
+         line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  header { display: flex; align-items: center; justify-content: space-between;
+           flex-wrap: wrap; gap: .75rem; padding: 1.1rem 0 .4rem; }
   .hdr-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-  h1 { font-size: 1.3rem; margin: 0; }
-  h1 small { font-weight: 400; opacity: .6; font-size: .8rem; }
+  h1 { font-size: 1.15rem; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+  h1 small { font-weight: 450; color: var(--muted); font-size: .8rem; }
   .envtoggle { display: inline-flex; border: 1px solid var(--line); border-radius: 99px;
-               overflow: hidden; }
-  .envtoggle button { font: inherit; font-size: .85rem; padding: .35rem .9rem;
-                      border: 0; background: transparent; cursor: pointer; opacity: .6; }
-  .envtoggle button.on { background: var(--accent); color: #fff; opacity: 1; }
-  nav { display: flex; gap: .25rem; border-bottom: 1px solid var(--line);
-        margin-bottom: 1.25rem; flex-wrap: wrap; }
-  nav button { font: inherit; font-size: .9rem; padding: .5rem .9rem; border: 0;
-               background: transparent; cursor: pointer; color: inherit; opacity: .65;
-               border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  nav button.on { opacity: 1; border-bottom-color: var(--accent); font-weight: 600; }
+               overflow: hidden; background: var(--card); }
+  .envtoggle button { font: inherit; font-size: .75rem; padding: .28rem .7rem;
+                      border: 0; background: transparent; cursor: pointer;
+                      color: var(--muted); font-weight: 550; }
+  .envtoggle button.on { background: var(--ink); color: #fff; }
+  nav { display: flex; gap: .3rem; padding: .9rem 0 1rem; flex-wrap: wrap; }
+  nav button { font: inherit; font-size: .88rem; font-weight: 550;
+               padding: .45rem 1rem; border: 0; border-radius: 99px;
+               background: transparent; cursor: pointer; color: var(--muted); }
+  nav button:hover { background: #00000008; color: var(--ink); }
+  nav button.on { background: var(--card); color: var(--accent-ink);
+                  box-shadow: var(--shadow); font-weight: 600; }
   section.view { display: none; }
   section.view.on { display: block; animation: fade .25s ease-out; }
   @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; } }
-  .card { border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.25rem;
-          margin: 0 0 1rem; }
-  .card h3 { margin: 0 0 .6rem; font-size: 1rem; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+          padding: 1.15rem 1.3rem; margin: 0 0 1rem; box-shadow: var(--shadow); }
+  .card h3 { margin: 0 0 .65rem; font-size: .95rem; font-weight: 650;
+             letter-spacing: -.01em; }
+  .card .sub { color: var(--muted); font-size: .78rem; margin: -.45rem 0 .7rem; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;
+          align-items: start; }
   @media (max-width: 50rem) { .grid2 { grid-template-columns: 1fr; } }
-  .grid2 > .card { margin-bottom: 0; }
-  button.act { font: inherit; padding: .55rem 1rem; border-radius: 8px;
-               border: 1px solid transparent; background: var(--accent); color: #fff;
-               cursor: pointer; }
+  .grid2 > .card { margin-bottom: 1rem; }
+  /* hero + KPIs */
+  .hero { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; }
+  .hero-label { font-size: .8rem; font-weight: 600; text-transform: uppercase;
+                letter-spacing: .07em; color: var(--muted); }
+  .hero-num { font-size: 2.7rem; font-weight: 700; letter-spacing: -.03em;
+              font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .hero-delta { font-size: .9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hero-delta.up { color: var(--ok); } .hero-delta.down { color: var(--err); }
+  .hero-chart { flex: 1; min-width: 260px; height: 130px; }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-bottom: 1rem; }
+  @media (max-width: 50rem) { .kpis { grid-template-columns: 1fr; } }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+         padding: .95rem 1.15rem; box-shadow: var(--shadow); margin: 0; }
+  .kpi .k { font-size: .75rem; font-weight: 600; text-transform: uppercase;
+            letter-spacing: .06em; color: var(--muted); }
+  .kpi .v { font-size: 1.45rem; font-weight: 700; letter-spacing: -.02em;
+            font-variant-numeric: tabular-nums; margin-top: .15rem; }
+  .kpi .d { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .kpi .v.pos { color: var(--ok); } .kpi .v.neg { color: var(--err); }
+  button.act { font: inherit; font-size: .85rem; font-weight: 600; padding: .5rem 1rem;
+               border-radius: 9px; border: 1px solid transparent;
+               background: var(--accent); color: #fff; cursor: pointer; }
+  button.act:hover { background: var(--accent-ink); }
   button.act:disabled { opacity: .5; cursor: default; }
-  button.ghost { font: inherit; padding: .5rem .9rem; border-radius: 8px;
-                 border: 1px solid var(--line); background: transparent;
-                 color: inherit; cursor: pointer; }
+  button.ghost { font: inherit; font-size: .83rem; font-weight: 550;
+                 padding: .45rem .9rem; border-radius: 9px;
+                 border: 1px solid var(--line); background: var(--card);
+                 color: var(--ink); cursor: pointer; }
+  button.ghost:hover { border-color: #c9cdd6; }
   button.ghost.danger { border-color: var(--err); color: var(--err); }
-  button.mini { font: inherit; font-size: .78rem; padding: .2rem .55rem;
-                border-radius: 6px; border: 1px solid var(--line);
-                background: transparent; color: inherit; cursor: pointer; }
-  a.linkbtn { display: inline-block; font: inherit; padding: .55rem 1rem;
-              border-radius: 8px; background: #111; color: #fff;
-              text-decoration: none; }
-  .status { font-variant-numeric: tabular-nums; font-size: .92rem; }
+  button.mini { font: inherit; font-size: .76rem; padding: .22rem .6rem;
+                border-radius: 7px; border: 1px solid var(--line);
+                background: var(--card); color: var(--ink); cursor: pointer; }
+  button.mini:hover { border-color: #c9cdd6; }
+  button.mini.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  a.linkbtn { display: inline-block; font: inherit; font-weight: 600;
+              padding: .5rem 1rem; border-radius: 9px; background: var(--ink);
+              color: #fff; text-decoration: none; }
+  .status { font-variant-numeric: tabular-nums; font-size: .9rem; }
   .ok { color: var(--ok); } .err { color: var(--err); } .wait { color: var(--warn); }
-  .muted { opacity: .65; font-size: .88rem; }
+  .muted { color: var(--muted); font-size: .85rem; }
+  .trunc { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  code { background: #8882; padding: .08rem .35rem; border-radius: 4px; font-size: .85em; }
-  pre.ledger { background: #14161c; color: #dfe3ea; padding: 1rem; border-radius: 10px;
+  code { background: #0000000d; padding: .08rem .35rem; border-radius: 5px; font-size: .85em; }
+  pre.ledger { background: #14161c; color: #dfe3ea; padding: 1rem; border-radius: 12px;
         overflow-x: auto; font-size: .8rem; line-height: 1.55; max-height: 30rem; }
-  pre.cron { background: #8882; padding: .7rem .9rem; border-radius: 8px;
+  pre.cron { background: #0000000a; padding: .7rem .9rem; border-radius: 9px;
              font-size: .8rem; overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
-  th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line);
-           vertical-align: middle; }
-  th { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; opacity: .7; }
-  input[type=text], input[type=date], input[list] { font: inherit; font-size: .85rem;
-                     padding: .35rem .5rem; border: 1px solid var(--line);
-                     border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: .87rem; }
+  th, td { text-align: left; padding: .55rem .6rem;
+           border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: .7rem; font-weight: 650; text-transform: uppercase;
+       letter-spacing: .07em; color: var(--muted); }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: #00000004; }
+  input[type=text], input[type=date], input[list], select {
+    font: inherit; font-size: .85rem; padding: .35rem .55rem;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+    color: var(--ink); }
   td input { min-width: 14rem; }
   .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
-  .kv { font-size: .88rem; }
+  .kv { font-size: .86rem; }
   .kv b { font-variant-numeric: tabular-nums; }
   .chip { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--line);
-          border-radius: 99px; padding: .25rem .7rem; margin: .15rem .3rem .15rem 0;
-          font-size: .85rem; }
+          border-radius: 99px; padding: .22rem .7rem; margin: .15rem .3rem .15rem 0;
+          font-size: .82rem; background: var(--card); }
   .filelist { list-style: none; margin: 0 0 .8rem; padding: 0; }
-  .filelist li { padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 8px;
-                 margin-bottom: .35rem; font-size: .88rem; cursor: pointer;
-                 display: flex; justify-content: space-between; gap: 1rem; }
+  .filelist li { padding: .45rem .7rem; border: 1px solid var(--line); border-radius: 10px;
+                 margin-bottom: .35rem; font-size: .87rem; cursor: pointer;
+                 display: flex; justify-content: space-between; gap: 1rem;
+                 background: var(--card); }
   .filelist li:hover { border-color: var(--accent); }
-  .filelist li.cur { border-color: var(--accent); background: #2563eb11; }
-  .attention { border: 1px solid var(--warn); background: #8a6d0011; border-radius: 10px;
-               padding: .6rem 1rem; margin: 0 0 1rem; font-size: .92rem; }
-  .attention a { color: var(--warn); font-weight: 600; }
-  /* dashboard widgets */
+  .filelist li.cur { border-color: var(--accent); background: var(--accent-soft); }
+  .attention { border: 1px solid #f0d9a8; background: var(--warn-soft);
+               border-radius: 12px; padding: .65rem 1.1rem; margin: 0 0 1rem;
+               font-size: .88rem; color: #6b4a08; box-shadow: var(--shadow); }
+  .attention a { color: var(--warn); font-weight: 650; }
+  .allclear { border: 1px solid #bfe3cb; background: var(--ok-soft); border-radius: 12px;
+              padding: .8rem 1.15rem; font-size: .92rem; color: #14532d;
+              font-weight: 550; box-shadow: var(--shadow); margin-bottom: 1rem; }
   .big { font-size: 1.5rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-  .catbar { display: grid; grid-template-columns: 9rem 1fr 4.5rem; gap: .6rem;
-            align-items: center; font-size: .85rem; margin: .3rem 0; }
-  .catbar .bar { height: .55rem; border-radius: 4px; background: var(--accent);
-                 opacity: .75; min-width: 2px; }
-  .catbar .amt { text-align: right; font-variant-numeric: tabular-nums; }
   .txrow { display: grid; grid-template-columns: 5.2rem 1fr auto auto; gap: .6rem;
-           align-items: baseline; padding: .35rem 0; border-bottom: 1px solid var(--line);
-           font-size: .87rem; }
+           align-items: baseline; padding: .4rem 0;
+           border-bottom: 1px solid var(--line); font-size: .86rem; }
   .txrow:last-child { border-bottom: 0; }
-  .txrow .amt { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .txrow .amt.neg { color: inherit; }
-  .badge { display: inline-block; font-size: .72rem; padding: .08rem .5rem;
-           border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
-  .badge.cat { border-color: var(--ok); color: var(--ok); background: #1a7f3711; }
-  .badge.nocat { border-color: var(--warn); color: var(--warn); background: #8a6d0011; }
-  .badge.transfer { border-color: var(--accent); color: var(--accent); background: #2563eb11; }
-  .badge.income { border-color: var(--ok); color: var(--ok); }
+  .txrow .amt { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 550; }
+  .txrow .amt.neg { color: var(--ink); } .txrow .amt.pos { color: var(--ok); }
+  .badge { display: inline-block; font-size: .7rem; font-weight: 600;
+           padding: .1rem .55rem; border-radius: 99px; white-space: nowrap; }
+  .badge.cat { background: var(--ok-soft); color: var(--ok); }
+  .badge.nocat { background: var(--warn-soft); color: var(--warn); }
+  .badge.transfer { background: var(--accent-soft); color: var(--accent-ink); }
+  .badge.income { background: var(--ok-soft); color: var(--ok); }
+  .badge.pending { background: #eef0f4; color: var(--muted); }
   .badge.default { opacity: .75; }
-  .preview { border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
-             display: flex; flex-direction: column; }
+  .preview { border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+             display: flex; flex-direction: column; background: var(--card); }
   .preview-head { padding: .6rem .9rem; font-size: .85rem; border-bottom: 1px solid var(--line);
-                  background: #8881; display: flex; justify-content: space-between; gap: 1rem; }
+                  background: #00000004; display: flex; justify-content: space-between; gap: 1rem; }
   .preview-list { overflow-y: auto; max-height: 34rem; }
   .prow { padding: .5rem .9rem; border-bottom: 1px solid var(--line); font-size: .85rem; }
   .prow:last-child { border-bottom: 0; }
   #spendDialog[hidden] { display: none !important; }
-.prow .desc { font-weight: 500; }
-  .prow .meta { opacity: .6; font-size: .78rem; font-variant-numeric: tabular-nums; }
-  footer { margin-top: 2rem; font-size: .8rem; opacity: .6;
-           font-variant-numeric: tabular-nums; }
+  .prow .desc { font-weight: 500; }
+  .prow .meta { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); text-decoration: none; font-weight: 550; }
+  a:hover { text-decoration: underline; }
+  footer { margin-top: 2rem; font-size: .78rem; color: var(--muted);
+           font-variant-numeric: tabular-nums; text-align: center; }
 </style>
 <script src="/static/echarts.min.js"></script>
 </head>
 <body>
 <header>
-  <h1>beangulp · plaid <small>personal finance</small></h1>
+  <h1>beangulp <small>personal finance</small></h1>
   <div class="hdr-actions">
-    <div class="envtoggle" id="envtoggle">
-      <button data-env="sandbox">sandbox</button>
-      <button data-env="production" class="on">production</button>
-    </div>
-    <button class="ghost" onclick="showTab('accounts')">Accounts</button>
-    <button class="ghost" onclick="showTab('rules')">Rules</button>
-    <button class="ghost" onclick="showTab('review')" id="hdrReview">Review</button>
-    <button class="act" id="hdrSync" onclick="hdrSync()">Sync now</button>
     <span class="status" id="hdrSyncStatus"></span>
+    <button class="act" id="hdrSync" onclick="hdrSync()">Sync now</button>
   </div>
 </header>
 
@@ -153,11 +190,11 @@ PAGE = r"""<!doctype html>
   <button data-tab="dashboard" class="on">Dashboard</button>
   <button data-tab="spending">Spending</button>
   <button data-tab="accounts">Accounts</button>
-  <button data-tab="rules">Rules</button>
-  <button data-tab="review">Review</button>
   <button data-tab="transfers">Transfers</button>
-  <button data-tab="sync">Sync</button>
-  <button data-tab="ledger">Ledger</button>
+  <button data-tab="review">Review</button>
+  <button data-tab="rules">Rules</button>
+  <button data-tab="sync">Data</button>
+  <button data-tab="ledger">History</button>
 </nav>
 
 <!-- DASHBOARD -->
@@ -172,66 +209,64 @@ PAGE = r"""<!doctype html>
     </div>
   </div>
   <div id="dashBody" hidden>
-    <div class="grid2" style="margin-bottom:1rem">
+    <div class="card hero">
+      <div>
+        <div class="hero-label">Net worth · <span id="heroNwDate"></span></div>
+        <div class="hero-num" id="heroNw">—</div>
+        <div class="hero-delta" id="heroDelta"></div>
+      </div>
+      <div class="hero-chart" id="heroNwChart"></div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="k">Spent this month</div>
+        <div class="v" id="kpiSpend">—</div><div class="d" id="kpiSpendD"></div></div>
+      <div class="kpi"><div class="k">Income this month</div>
+        <div class="v pos" id="kpiIncome">—</div><div class="d" id="kpiIncomeD"></div></div>
+      <div class="kpi"><div class="k">Cash flow this month</div>
+        <div class="v" id="kpiNet">—</div><div class="d" id="kpiNetD"></div></div>
+    </div>
+    <div class="card" id="dashStatus" style="display:flex;flex-wrap:wrap;
+      gap:.4rem 2rem;align-items:center;font-size:.87rem;margin-top:1rem"></div>
+    <div class="grid2">
       <div class="card">
-        <h3>Overview</h3>
-        <div id="dashOverview"></div>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <h3 style="margin:0">Spending by category</h3>
+          <span id="dashCatToggle" style="display:flex;gap:.25rem"></span>
+        </div>
+        <div class="sub" id="dashCatSub"></div>
+        <div id="dashCategories"></div>
+        <div style="text-align:right;margin-top:.2rem">
+          <a href="#" onclick="showTab('spending');return false"
+             style="font-size:.83rem;font-weight:600">Spending details →</a>
+        </div>
       </div>
       <div class="card">
-        <h3>Top categories</h3>
-        <div id="dashCategories"></div>
+        <h3>Investments</h3>
+        <div class="sub" id="dashPfSub"></div>
+        <div id="dashPortfolio" style="width:100%;height:230px"></div>
       </div>
     </div>
-    <div class="grid2" style="margin-bottom:1rem">
+    <div class="grid2">
       <div class="card">
         <div class="row" style="justify-content:space-between">
           <h3 style="margin:0">Recent activity</h3>
-          <button class="ghost" onclick="showTab('ledger')">Ledger</button>
+          <button class="ghost" onclick="showTab('ledger')">History</button>
         </div>
-        <div id="dashRecent"></div>
+        <div id="dashRecent" style="margin-top:.5rem"></div>
       </div>
-      <div>
-        <div class="card">
-          <div class="row" style="justify-content:space-between">
-            <h3 style="margin:0">Needs review</h3>
-            <button class="ghost" onclick="showTab('review')">Open queue</button>
-          </div>
-          <div id="dashReview"></div>
-        </div>
-        <div class="card">
-          <h3>Transfers</h3>
-          <div id="dashTransfers" class="kv"></div>
-        </div>
-        <div class="card">
-          <h3>Reconciliation</h3>
-          <div id="dashRecon" class="kv"></div>
-        </div>
-      </div>
-    </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1rem;margin-bottom:1rem">
       <div class="card">
-        <h3>Cash flow (monthly)</h3>
+        <h3>Cash flow by month</h3>
         <div id="dashCashflow" class="kv"></div>
-      </div>
-      <div class="card">
-        <h3>Net worth</h3>
-        <div id="dashNetworth" class="kv"></div>
-        <div id="dashNwChart" style="width:100%;height:170px"></div>
-      </div>
-      <div class="card">
-        <h3>Portfolio (by cost)</h3>
-        <div id="dashPortfolio" style="width:100%;height:250px"></div>
+        <div class="muted" style="font-size:.75rem;margin-top:.5rem">
+          months with no transactions show 0 · † partial month</div>
       </div>
     </div>
     <div class="card">
       <div class="row" style="justify-content:space-between">
-        <h3 style="margin:0">Connections &amp; data</h3>
-        <div class="row">
-          <button class="ghost" onclick="showTab('accounts')">Manage</button>
-          <button class="ghost" onclick="showTab('sync')">Pipeline</button>
-        </div>
+        <h3 style="margin:0">Accounts</h3>
+        <button class="ghost" onclick="showTab('accounts')">Manage</button>
       </div>
-      <div id="dashItems" class="kv"></div>
+      <div id="dashAccounts" style="margin-top:.5rem"></div>
     </div>
   </div>
 </section>
@@ -251,7 +286,15 @@ PAGE = r"""<!doctype html>
   </div>
   <div class="card">
     <h3>One-sided (acknowledged)</h3>
+    <div class="muted" style="font-size:.83em;margin:-.3rem 0 .6rem">
+      Money with no counterparty in the data — family, payroll, unlinked accounts. Amounts are as seen in the listed account (− out, + in). Expand a row for the individual legs.</div>
     <div id="transferOneSided"></div>
+  </div>
+  <div class="card">
+    <h3>Paired transfers</h3>
+    <div class="muted" style="font-size:.83em;margin:-.3rem 0 .6rem">
+      Both sides found — rendered as one direct transfer in the ledger. Showing the 12 most recent.</div>
+    <div id="transferPaired"></div>
   </div>
 </section>
 
@@ -259,20 +302,33 @@ PAGE = r"""<!doctype html>
 <section id="tab-spending" class="view">
   <div class="card" style="margin-bottom:1rem">
     <div class="row" style="justify-content:space-between;align-items:center">
-      <h3 style="margin:0">Spending by category</h3>
-      <label class="muted" style="font-size:.85rem">
-        <input type="checkbox" id="spendInv" onchange="loadSpending()">
-        include investment spending (fund purchases + fees in 401k/IRA)
-      </label>
+      <div>
+        <h3 style="margin:0">Spending by category</h3>
+        <div class="sub" id="spendPeriod" style="margin:.15rem 0 0"></div>
+      </div>
+      <div class="row" style="gap:1rem">
+        <div class="envtoggle" id="spendRange">
+          <button data-m="6" class="on">6M</button>
+          <button data-m="12">1Y</button>
+          <button data-m="0">All</button>
+        </div>
+        <label class="muted" style="font-size:.83rem">
+          <input type="checkbox" id="spendInv" onchange="loadSpending()">
+          include investments
+        </label>
+      </div>
     </div>
   </div>
   <div class="card" style="margin-bottom:1rem">
     <div class="muted" style="font-size:.8em;margin-bottom:.3rem">
       Click a cell for the complete transaction history</div>
-    <div id="spendTreemap" style="width:100%;height:440px"></div>
+    <div id="spendTreemap" style="width:100%;height:380px"></div>
+    <div id="spendLegend" style="margin-top:.7rem;display:flex;flex-wrap:wrap;gap:.35rem .9rem"></div>
   </div>
   <div class="card">
-    <div id="spendLines" style="width:100%;height:400px"></div>
+    <h3>Monthly trend</h3>
+    <div class="sub">total + top 3 categories; the rest roll into “Other” <span id="trendPartial"></span></div>
+    <div id="spendLines" style="width:100%;height:380px"></div>
   </div>
 </section>
 
@@ -441,7 +497,13 @@ PAGE = r"""<!doctype html>
 <!-- SYNC / PIPELINE -->
 <section id="tab-sync" class="view">
   <div class="card">
-    <h3>Pipeline</h3>
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <h3 style="margin:0">Pipeline</h3>
+      <div class="envtoggle" id="envtoggle">
+        <button data-env="sandbox">sandbox</button>
+        <button data-env="production" class="on">production</button>
+      </div>
+    </div>
     <div class="row">
       <button class="act" id="syncBtn" onclick="runSync('cursor')">Fetch new rows</button>
       <button class="ghost" onclick="doRecompute()">Recompute (no API)</button>
@@ -455,6 +517,17 @@ PAGE = r"""<!doctype html>
        applies to the entire history.</p>
     <div id="rawStats" class="kv" style="margin-top:.6rem"></div>
     <div id="syncResult" class="kv" style="margin-top:.8rem"></div>
+  </div>
+  <div class="card">
+    <h3>Connections &amp; data</h3>
+    <div class="row" style="justify-content:space-between">
+      <div id="dashItems" class="kv"></div>
+    </div>
+    <div id="dashDataLine" class="muted" style="margin-top:.8rem"></div>
+    <div style="margin-top:1rem">
+      <h3 style="margin-bottom:.4rem">Reconciliation</h3>
+      <div id="dashRecon" class="kv"></div>
+    </div>
   </div>
   <div class="card">
     <h3>Re-fetch a date range</h3>
@@ -486,7 +559,9 @@ PAGE = r"""<!doctype html>
   </div>
 </section>
 
-<footer id="footer">—</footer>
+<footer id="footer" style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap">
+  <span id="footerText">—</span>
+</footer>
 
 <script>
 let ENV = 'production';
@@ -501,6 +576,71 @@ const fmtMoney = v => {
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// one coherent, desaturated palette for every chart (calm, professional —
+// the top two colors are also the app's accent colors)
+const PALETTE = ['#0f766e','#3b6ea5','#c98a2c','#b0564a','#7d6b9e',
+                 '#5a8a4a','#5b6b7a','#8a6d4a','#9e5a7d','#4a8a9e',
+                 '#7a8450','#6e6259'];
+// the roll-up cell is deliberately neutral gray (it is not a category)
+const OTHER_COLOR = '#b6bac2';
+const fmtDate = d => {
+  const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(d || '');
+  return `${MONTHS[+m[2] - 1] || m[2]} ${+m[3]}, ${m[1]}`;
+};
+// display-only fund-name cleanup: "Vanguard Index Funds - Vanguard
+// Total Market Index Fund" -> "Vanguard Total Market Index Fund"
+// (the family prefix repeats the house name; data stays untouched)
+const cleanFund = n => {
+  let s = String(n || '');
+  const m = s.match(/^([A-Za-z ]+) - \1 /);
+  if (m) s = s.slice(m[1].length + 3);
+  return s;
+};
+// display-only payee cleanup (raw data is never touched): strip merchant
+// card suffixes, order hashes, URLs, and asterisk masks
+const ACRONYMS = new Set(['IRA','HSA','FAFSA','RTP','LLC','401K','ATM','CR','DR','PMT','ACH',
+  'MA','TX','CA','NY','CO','VA','WA','OR','NC','SC',
+  'FL','GA','AZ','NM','NV','UT','WI','IL','IN','OH','MI','PA','MD','MO','LA','TN','KS','NE',
+  'IA','MN','MT','ID','WY','ND','SD','NH','VT','ME','RI','DE','CT','HI','AK','DC']);
+const titleCase = w => {
+  const u = w.toUpperCase();
+  // short ALL-CAPS tokens are abbreviations, not words to de-shout
+  if (ACRONYMS.has(u) || (u.length <= 3 && u === u.toUpperCase() && /\w/.test(u))) return u;
+  return w.split('-').map(x => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('-');
+};
+const cleanName = n => {
+  let t = String(n || '')
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\*\*[A-Z0-9]{4,}/g, '')
+    .replace(/\*+\d{4,}/g, '')
+    .replace(/#\d{4,}/g, ' ')
+    .replace(/\s*\*+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+[0-9A-Z]{8,}$/i, '')
+    .trim();
+  // ALL-CAPS bank strings -> Title Case (a database dump is not a product)
+  if (/[A-Z]{3,}/.test(t) && t === t.toUpperCase()) {
+    t = t.split(' ').map(titleCase).join(' ');
+  }
+  return t;
+};
+// friendly account display: Assets:Bank:USAA:Holly-Personal -> "USAA · Holly Personal"
+const dispPath = p => {
+  if (!p) return '';
+  const seg = String(p).split(':');
+  if (seg[1] === 'InTransit') return 'In transit';
+  if (seg[1] === 'Clearing') return 'Clearing';
+  const nice = s => s.split('-').filter(Boolean)
+      .map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+  const inst = nice(seg[2] || '');
+  const tail = nice(seg.slice(3).join('-'));
+  return tail ? `${inst} · ${tail}` : inst;
+};
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fmtYM = ym => { const [y, m] = String(ym).split('-');
+  return `${MONTHS[+m - 1] || m} ${y}`; };
+const pl = (n, word, plural) => `${n} ${n === 1 ? word : (plural || word + 's')}`;
 
 function showTab(name){
   document.querySelectorAll('#tabs button').forEach(b =>
@@ -528,6 +668,12 @@ function setEnv(env){
 }
 document.querySelectorAll('#envtoggle button').forEach(b =>
   b.addEventListener('click', () => setEnv(b.dataset.env)));
+document.querySelectorAll('#spendRange button').forEach(b =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('#spendRange button').forEach(x =>
+      x.classList.toggle('on', x === b));
+    loadSpending();
+  }));
 
 async function api(path, body){
   const r = await fetch(path, {
@@ -567,9 +713,12 @@ async function poll(){
   }
   renderItems(st.items || []);
   const n = (st.items || []).length;
-  $('footer').textContent =
-    `env ${ENV} · ${n} connection${n === 1 ? '' : 's'}` +
-    (n ? ' · ' + (st.items || []).map(i => i.institution || i.item_id).join(', ') : '');
+  $('footerText').textContent =
+    `${n} connection${n === 1 ? '' : 's'}` +
+    (n ? ' · ' + (st.items || []).map(i => {
+      const name = i.institution || i.item_id;
+      return name === 'Truthifi' ? 'Truthifi (Fidelity source)' : name;
+    }).join(', ') : '');
 }
 
 function renderItems(items){
@@ -659,66 +808,227 @@ async function loadDashboard(){
   // attention strip
   const unmapped = (d.accounts || []).filter(a => !a.mapped).length;
   const bits = [];
-  if (unmapped) bits.push(`<a href="#" onclick="showTab('accounts');return false">${unmapped} account(s) unmapped →</a>`);
-  if (d.review_count) bits.push(`<a href="#" onclick="showTab('review');return false">${d.review_count} row(s) need review →</a>`);
-  if ((d.unpaired_transfers || []).length) bits.push(`<a href="#" onclick="showTab('review');return false">${d.unpaired_transfers.length} unpaired transfer leg(s) →</a>`);
+  if (unmapped) bits.push(`<a href="#" onclick="showTab('accounts');return false">${pl(unmapped, "account")} unmapped →</a>`);
+  if (d.review_count) bits.push(`<a href="#" onclick="showTab('review');return false">${pl(d.review_count, "row")} need review →</a>`);
+  if ((d.unpaired_transfers || []).length) bits.push(`<a href="#" onclick="showTab('review');return false">${pl(d.unpaired_transfers.length, "unpaired transfer leg")} →</a>`);
   const att = $('attention');
+  // one data-driven "worth a look": a category running far above its
+  // recent average this month (the dashboard reports AND advises)
+  const cfAllIns = d.cashflow || {};
+  const ymsIns = Object.keys(cfAllIns).sort();
+  const curIns = ymsIns[ymsIns.length - 1];
+  const prev3 = ymsIns.slice(-4, -1);
+  if (curIns && prev3.length >= 2) {
+    const catsIns = new Set();
+    prev3.concat(curIns).forEach(m =>
+      Object.keys(cfAllIns[m].expenses || {}).forEach(k => catsIns.add(k)));
+    let best = null;
+    for (const c of catsIns) {
+      const now = Number((cfAllIns[curIns].expenses || {})[c] || 0);
+      if (now < 200) continue;
+      const avg = prev3.reduce((s, m) =>
+        s + Number((cfAllIns[m].expenses || {})[c] || 0), 0) / prev3.length;
+      if (avg < 50) continue;
+      const ratio = now / avg;
+      if (!best || ratio > best.ratio) best = { c, ratio, now };
+    }
+    if (best && best.ratio >= 1.8) {
+      bits.push(`<span><b>Worth a look:</b> ${esc(best.c)} is running ` +
+        `${best.ratio.toFixed(1)}× its recent monthly average this month ` +
+        `($${fmtMoney(best.now)}).</span>`);
+    }
+  }
   if (bits.length){
     att.innerHTML = '<b>Needs attention:</b> ' + bits.join(' &nbsp;·&nbsp; ');
     att.hidden = false;
   } else att.hidden = true;
 
-  // overview
   const byCat = d.by_category || {};
-  let spend = 0, income = 0;
-  for (const [k, v] of Object.entries(byCat)){
-    if (k.startsWith('Expenses:')) spend += Number(v);
-    else if (k.startsWith('Income:')) income += Number(v);
-  }
-  $('dashOverview').innerHTML =
-    `<div class="row" style="gap:2rem">` +
-    `<div><div class="muted">spending (all time)</div><div class="big">−$${fmtMoney(spend)}</div></div>` +
-    `<div><div class="muted">income (all time)</div><div class="big ok">+$${fmtMoney(income)}</div></div>` +
-    `<div><div class="muted">rows</div><div class="big">${s.rows ?? 0}</div></div>` +
-    `</div>` +
-    `<div class="muted" style="margin-top:.5rem">` +
-    `${s.posted ?? 0} posted · ${s.pending ?? 0} pending · ` +
-    `${s.transfers_paired ?? 0} paired transfers · ` +
-    `raw log: ${d.raw.batches} batch(es), ${d.raw.raw_rows} raw row(s)</div>` +
-    (d.last_recompute ? `<div class="muted">last recompute ${new Date(d.last_recompute.at).toLocaleString()} (hash ${esc(d.last_recompute.hash)})</div>` : '');
 
-  // top categories: pie + link to the Spending tab
-  const cats = Object.entries(byCat)
-    .filter(([k]) => k.startsWith('Expenses:'))
-    .sort((a, b) => b[1] - a[1]);
-  const top = cats.slice(0, 6);
-  const restTotal = cats.slice(6).reduce((s, [, v]) => s + Number(v), 0);
-  const pieData = top.map(([k, v]) => ({
-    name: k.split(':').slice(1).join(':'), value: Number(v),
-  }));
-  if (restTotal > 0) pieData.push({ name: 'Other', value: restTotal });
-  $('dashCategories').innerHTML =
-    `<div id="dashCatPie" style="width:100%;height:230px"></div>` +
-    `<div style="text-align:right"><a href="#"
-      onclick="showTab('spending');return false"
-      style="font-size:.85rem">more details →</a></div>`;
-  if (pieData.length) {
-    if (window.__dashPieChart) window.__dashPieChart.dispose();
-    window.__dashPieChart = echarts.init($('dashCatPie'));
-    window.__dashPieChart.setOption({
+  // hero: net worth headline + 30-day delta
+  const nw = d.networth || [];
+  if (nw.length) {
+    const last = nw[nw.length - 1];
+    $('heroNw').textContent = '$' + fmtMoney(Number(last.total));
+    $('heroNwDate').textContent = fmtDate(last.date);
+    const t = new Date(last.date + 'T00:00:00Z');
+    t.setUTCDate(t.getUTCDate() - 30);
+    const target = t.toISOString().slice(0, 10);
+    let ref = null;
+    for (const p of nw) {
+      if (p.date <= target) ref = p; else break;
+    }
+    const dl = $('heroDelta');
+    if (ref) {
+      const diff = Number(last.total) - Number(ref.total);
+      dl.className = 'hero-delta ' + (diff >= 0 ? 'up' : 'down');
+      dl.textContent = `${diff >= 0 ? '▲' : '▼'} $${fmtMoney(Math.abs(diff))} vs ${ref.date}`;
+    }
+    // right half: the trend once history exists; until then, the
+    // composition of the number (what the net worth is made of)
+    if (nw.length < 2) {
+      let cash = 0, inv = 0, credit = 0;
+      for (const a of (d.accounts || [])) {
+        if (!a.mapped || a.balance == null) continue;
+        const bal = Number(a.balance);
+        // bucket by the account's TYPE (Plaid), not by path parsing:
+        // retirement accounts are not spendable cash
+        if (a.type === 'credit') credit += bal;
+        else if (a.type === 'investment') inv += bal;
+        else cash += bal;
+      }
+      // three stat lines (no bar: a cash-dominated composition draws as
+      // one solid teal band and hides the other two — lines always read)
+      const line = (label, v, color) =>
+        `<div style="display:flex;align-items:center;gap:.5rem;
+            font-size:.85rem;margin:.45rem 0">
+            <span style="width:.6rem;height:.6rem;border-radius:3px;
+              background:${color}"></span>
+            <span>${label}</span>
+            <span style="margin-left:auto;font-variant-numeric:tabular-nums;
+              font-weight:650">${v < 0 ? '−' : ''}$${fmtMoney(Math.abs(v))}</span>
+          </div>`;
+      $('heroNwChart').innerHTML =
+        `<div style="padding:.5rem 0 0">` +
+        line('Cash & savings — available to spend', cash, '#0f766e') +
+        line('Investments', inv, '#3b6ea5') +
+        line('Credit card', -credit, '#b0564a') +
+        `<div class="muted" style="font-size:.75rem;margin-top:.8rem">
+          snapshot 1 of 1 · cash + investments − credit ≈ net worth (accounts without a balance feed are excluded)
+          · the trend line appears as daily syncs accumulate
+        </div></div>`;
+    } else {
+    if (window.__heroNw) window.__heroNw.dispose();
+    window.__heroNw = echarts.init($('heroNwChart'));
+    window.__heroNw.setOption({
+      grid: { left: 48, right: 4, top: 6, bottom: 18 },
       tooltip: {
-        trigger: 'item',
-        formatter: p => `${esc(p.name)}<br>$${fmtMoney(p.value)} (${p.percent}%)`,
+        trigger: 'axis',
+        formatter: p => `${esc(p[0].axisValue)}<br>$${fmtMoney(p[0].value)}`,
       },
+      xAxis: { type: 'category', data: nw.map(p => p.date),
+               boundaryGap: false,
+               axisLabel: { fontSize: 9, color: '#69707d' } },
+      yAxis: { type: 'value',
+               axisLabel: { fontSize: 9, color: '#69707d',
+                           formatter: v => '$' + Math.round(v / 1000) + 'k' } },
       series: [{
-        type: 'pie',
-        radius: ['38%', '72%'],
-        center: ['50%', '50%'],
-        itemStyle: { borderRadius: 3, borderColor: 'var(--card,#fff)', borderWidth: 1 },
-        label: { formatter: '{b}\n{d}%', fontSize: 10 },
-        data: pieData,
+        type: 'line', data: nw.map(p => Number(p.total)),
+        showSymbol: false, smooth: 0.2,
+        lineStyle: { width: 2.5, color: '#0f766e' },
+        areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1,
+          [{ offset: 0, color: '#0f766e22' }, { offset: 1, color: '#0f766e02' }]) },
       }],
     });
+    }
+  }
+
+  // KPIs: the current month from the cash-flow series
+  const cfAll = d.cashflow || {};
+  const cfYms = Object.keys(cfAll).sort();
+  const curYm = cfYms[cfYms.length - 1];
+  const prevYm = cfYms[cfYms.length - 2];
+  if (curYm) {
+    const cur = cfAll[curYm], prev = prevYm ? cfAll[prevYm] : null;
+    const cs = Number(cur.expense_total), ci = Number(cur.income);
+    const cn = Number(cur.net);
+    $('kpiSpend').textContent = '$' + fmtMoney(cs);
+    $('kpiIncome').textContent = '$' + fmtMoney(ci);
+    // "Net" duplicates "Spent" whenever income is ~0 — the third slot
+    // does real work as the period-over-period comparison
+    const kn = $('kpiNet');
+    kn.textContent = (cn >= 0 ? '+$' : '−$') + fmtMoney(Math.abs(cn));
+    kn.className = 'v ' + (cn >= 0 ? 'pos' : 'neg');
+    // compare against the SAME period of the previous month (day-for-day)
+    // when the current month is partial — 9 days vs a full month misleads
+    const part = d.partial;
+    const isPartial = part && part.month === curYm;
+    if (isPartial) {
+      const dd = `day ${part.day} of ${part.days}`;
+      $('kpiSpendD').textContent =
+        `vs $${fmtMoney(Number(part.prev_spent))} same days in ${fmtYM(prevYm || '')} · ${dd}`;
+      const inc = Number(part.income);
+      const pinc = Number(part.prev_income);
+      const pincStr = (pinc < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(pinc));
+      const pincNote = pinc < 0
+        ? 'no income recorded in the same period last month'
+        : `vs ${pincStr} same days in ${fmtYM(prevYm || '')}`;
+      $('kpiIncomeD').textContent = inc < 100
+        ? `${dd} · no payroll recorded yet (${pincNote})`
+        : `${pincNote} · ${dd}`;
+      $('kpiNetD').textContent = dd + ' · pace, not final';
+    } else {
+      $('kpiSpendD').textContent =
+        prev ? `vs $${fmtMoney(Number(prev.expense_total))} in ${fmtYM(prevYm)}` : fmtYM(curYm);
+      $('kpiIncomeD').textContent =
+        prev ? `vs $${fmtMoney(Number(prev.income))} in ${fmtYM(prevYm)}` : fmtYM(curYm);
+      $('kpiNetD').textContent = fmtYM(curYm);
+    }
+  }
+
+  // top categories: donut with the SAME frame toggle as the Spending tab
+  // (default 1Y) — the dashboard and the tab must tell one consistent story
+  const toggle = $('dashCatToggle');
+  toggle.innerHTML = ['6', '12', '0'].map(m =>
+    `<button class="mini ${String(m) === '6' ? 'on' : ''}"
+      data-m="${m}">${m === '0' ? 'All' : (m === '12' ? '1Y' : '6M')}</button>`).join('');
+  toggle.querySelectorAll('button').forEach(b => b.onclick = () => {
+    toggle.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    loadDashDonut(b.dataset.m);
+  });
+  await loadDashDonut('6');
+
+  async function loadDashDonut(months){
+    const sd = await api(`/spending?env=${ENV}&investments=0&months=${months}`);
+    const allCats = sd.categories || [];
+    window.__lastSpendCats = allCats;
+    const catTotal = allCats.reduce((s, c) => s + Number(c.total), 0);
+    // the roll-up is identical to the Spending tab's treemap: same
+    // categories, same denominator — Uncategorized stays in the tail
+    const cats = allCats;
+    const ms = sd.months || [];
+    const frame = months === '0'
+      ? `all time · $${fmtMoney(catTotal)} across ${cats.length} categories`
+      : ms.length
+        ? `${fmtYM(ms[0])} – ${fmtYM(ms[ms.length - 1])} · $${fmtMoney(catTotal)} spent`
+        : 'no categorized spending yet';
+    $('dashCatSub').textContent = frame + ' · top 8 shown, rest roll into Other';
+    const top = cats.slice(0, 8);
+    const restTotal = cats.slice(8).reduce((s, c) => s + Number(c.total), 0);
+    const pieData = top.map(c => ({
+      name: c.name, value: Number(c.total),
+      share: (Number(c.total) / Math.max(1, catTotal) * 100).toFixed(1),
+    }));
+    if (restTotal > 0) pieData.push({
+      name: 'Other', value: restTotal,
+      share: (restTotal / Math.max(1, catTotal) * 100).toFixed(1),
+    });
+    $('dashCategories').innerHTML =
+      `<div id="dashCatPie" style="width:100%;height:215px"></div>`;
+    if (pieData.length) {
+      if (window.__dashPieChart) window.__dashPieChart.dispose();
+      window.__dashPieChart = echarts.init($('dashCatPie'));
+      window.__dashPieChart.setOption({
+        color: PALETTE,
+        tooltip: {
+          trigger: 'item',
+          formatter: p => `${esc(p.name)}<br>$${fmtMoney(p.value)} (${p.data.share}%)`,
+        },
+        series: [{
+          type: 'pie',
+          radius: ['42%', '72%'],
+          center: ['50%', '50%'],
+          itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
+          label: {
+            fontSize: 11, color: '#3c4250',
+            formatter: p => `${p.name}  ${p.data.share}%`,
+          },
+          data: pieData.map(c => c.name === 'Other'
+            ? { ...c, itemStyle: { color: OTHER_COLOR } } : c),
+        }],
+      });
+    }
   }
 
   // recent
@@ -726,30 +1036,55 @@ async function loadDashboard(){
     ? d.recent.slice(0, 15).map(txRow).join('')
     : '<span class="muted">no rows yet</span>';
 
-  // review
+  // one slim status strip: two all-clear cards taking a full row of the
+  // page is dead space — a single line of truth instead
   const rev = d.review_count || 0;
-  $('dashReview').innerHTML = rev
-    ? `<div class="wait"><b>${rev}</b> row(s) nothing categorized — ` +
-      `<a href="#" onclick="showTab('review');return false">decide the edge cases →</a></div>`
-    : '<div class="ok">✓ everything categorized</div>';
-
-  // transfers
   const up = d.unpaired_transfers || [];
-  $('dashTransfers').innerHTML =
-    `<div>${s.transfers_paired ?? 0} paired (rendered as direct transfers)` +
-    ` · <b>${up.length}</b> unpaired leg(s)</div>` +
-    up.slice(0, 3).map(t =>
-      `<div class="muted">· ${esc(t.date)} ${esc(t.name)} ${fmtMoney(t.amount)} ` +
-      `(${esc(t.account_path)})</div>`).join('');
+  const statusBits = [];
+  statusBits.push(rev
+    ? `<span class="wait"><b>${pl(rev, "row")}</b> with no category — ` +
+      `<a href="#" onclick="showTab('review');return false">decide the edge cases →</a></span>`
+    : '<span class="ok">✓ everything categorized</span>');
+  bits.push(up.length
+    ? `<span class="wait"><b>${pl(up.length, "unpaired leg")}</b> — ` +
+      `<a href="#" onclick="showTab('transfers');return false">resolve →</a></span>`
+    : `<span class="ok">✓ ${s.transfers_paired ?? 0} transfers paired, no open legs</span>`);
+  if (d.partial && Number(d.partial.prev_income) > 500
+      && Number(d.partial.income) < 0.1 * Number(d.partial.prev_income)) {
+    statusBits.push(`<span class="wait"><b>No income recorded yet</b> ` +
+      `(by day ${d.partial.day} last month: $${fmtMoney(Number(d.partial.prev_income))})` +
+      ` — payroll may post later.</span>`);
+  }
+  // the donut's 'Other' is the long tail (top-8 roll-up) — when it is a
+  // large share, that is the actionable signal, not the uncategorized bucket
+  const allCatsAll = (window.__lastSpendCats || []).slice()
+    .sort((a, b) => Number(b.total) - Number(a.total));
+  if (allCatsAll.length) {
+    const tot = allCatsAll.reduce((x, c) => x + Number(c.total), 0);
+    const tail = allCatsAll.slice(8).reduce((x, c) => x + Number(c.total), 0);
+    if (tot > 0 && tail / tot > 0.15) {
+      statusBits.push(`<span class="muted"><b>${(tail / tot * 100).toFixed(0)}% of ` +
+        `spending sits in ${pl(allCatsAll.length - 8, "small category", "small categories")}</b> ` +
+        `(the “Other” roll-up) — see the Spending tab for the tail.</span>`);
+    }
+  }
+  const lt = d.largest_transfer;
+  if (lt && Math.abs(Number(lt.amount)) >= 5000) {
+    const to = lt.to_account_path ? ` → ${esc(dispPath(lt.to_account_path))}` : '';
+    statusBits.push(`<span class="muted">largest single transfer, last 30 days: ` +
+      `<b>$${fmtMoney(Math.abs(Number(lt.amount)))}</b> ` +
+      `(${esc(dispPath(lt.account_path))}${to}, ${fmtDate(lt.date)})</span>`);
+  }
+  $('dashStatus').innerHTML = statusBits.join('');
 
   // reconciliation: derived opening balances (ledger vs reported balance)
   const opens = d.openings || [];
   const oWarn = opens.filter(o => o.warning);
   $('dashRecon').innerHTML = opens.length
-    ? `<div><b>${opens.length}</b> account(s) reconciled to reported balance via derived opening(s)</div>` +
+    ? `<div><b>${pl(opens.length, "account")}</b> reconciled to reported balance via derived openings</div>` +
       opens.slice(0, 3).map(o =>
-        `<div class="muted">· ${esc(o.path)} opening ${fmtMoney(o.amount)} @ ${esc(o.date)} (reported ${fmtMoney(o.reported)})</div>`).join('') +
-      (oWarn.length ? `<div class="err">⚠ ${oWarn.length} implausible opening(s) — check the report</div>` : '')
+        `<div class="muted">· ${esc(dispPath(o.path))} — opening $${fmtMoney(o.amount)} @ ${esc(o.date)} (reported $${fmtMoney(o.reported)})</div>`).join('') +
+      (oWarn.length ? `<div class="err">⚠ ${pl(oWarn.length, "implausible opening")} — shallow history, expected</div>` : '')
     : '<div class="muted">no balance snapshots yet (run a sync)</div>';
 
   // cash flow by month (newest last, so the latest month is at the bottom)
@@ -760,80 +1095,108 @@ async function loadDashboard(){
         const row = cf[m];
         const inc = Number(row.income), exp = Number(row.expense_total);
         const net = Number(row.net);
+                const isPartial = m === (d.partial && d.partial.month);
         const top = Object.entries(row.expenses || []).slice(0, 2)
           .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
-        return `<div class="row" style="justify-content:space-between">` +
-          `<div><b>${esc(m)}</b><div class="muted" style="font-size:.8em">${top}</div></div>` +
+        return `<div class="row" style="justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--line)">` +
+          `<div><b>${fmtYM(m)}${isPartial ? " †" : ""}</b><div class="muted" style="font-size:.8em">${top}</div></div>` +
           `<div style="text-align:right">` +
-          `<span class="income">+$${fmtMoney(inc)}</span> ` +
-          `<span style="color:var(--neg,#c66)">−$${fmtMoney(exp)}</span>` +
-          `<div class="muted" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
+          `<span class="${inc < 1 ? 'muted' : 'ok'}">${inc >= 1 ? '+' : ''}$${fmtMoney(inc)}</span> ` +
+          `<span>−$${fmtMoney(exp)}</span>` +
+          `<div class="${Math.abs(net) < 1 ? 'muted' : 'ok'}" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
       }).join('')
     : '<div class="muted">no categorized activity yet</div>';
 
-  // net worth: latest point + trend line of the reported-balance series
-  const nw = d.networth || [];
-  if (nw.length) {
-    const last = nw[nw.length - 1];
-    $('dashNetworth').innerHTML =
-      `<div class="row" style="justify-content:space-between;align-items:baseline">` +
-      `<b style="font-size:1.3em">$${fmtMoney(Number(last.total))}</b>` +
-      `<span class="muted">${esc(last.date)} · ${last.accounts} account(s)</span></div>` +
-      `<div class="muted" style="font-size:.75em">${nw.length} reported-balance point(s) since first sync</div>`;
-    if (window.__nwChart) window.__nwChart.dispose();
-    window.__nwChart = echarts.init($('dashNwChart'));
-    window.__nwChart.setOption({
-      grid: { left: 52, right: 8, top: 8, bottom: 20 },
-      tooltip: {
-        trigger: 'axis',
-        formatter: p => `${esc(p[0].axisValue)}<br>$${fmtMoney(p[0].value)}`,
-      },
-      xAxis: {
-        type: 'category',
-        data: nw.map(p => p.date),
-        boundaryGap: false,
-        axisLabel: { fontSize: 9 },
-      },
-      yAxis: {
-        type: 'value',
-        axisLabel: {
-          fontSize: 9,
-          formatter: v => '$' + Math.round(v / 1000) + 'k',
-        },
-      },
-      series: [{
-        type: 'line',
-        data: nw.map(p => Number(p.total)),
-        showSymbol: false,
-        lineStyle: { width: 2, color: '#2e7d32' },
-        areaStyle: { opacity: 0.08, color: '#2e7d32' },
-      }],
-    });
-  } else {
-    $('dashNetworth').innerHTML =
-      '<div class="muted">no balance snapshots yet (run a sync)</div>';
+  // accounts: grouped by institution (a flat 19-row list with five
+  // $0.00 rows is a spreadsheet, not a dashboard)
+  const groups = {};
+  for (const a of (d.accounts || [])) {
+    if (!a.mapped) continue;
+    const inst = String(a.path).split(':')[2] || 'Other';
+    (groups[inst] = groups[inst] || []).push(a);
   }
+  const glist = Object.entries(groups).map(([inst, list]) => ({
+    inst,
+    list: list.slice().sort((a, b) =>
+      Math.abs(Number(b.balance)) - Math.abs(Number(a.balance))),
+    noFeed: list.filter(a => a.balance == null).length,
+    total: list.reduce((s, a) => a.balance == null ? s :
+      s + (String(a.path).startsWith('Liabilities:')
+        ? -Number(a.balance) : Number(a.balance)), 0),
+  })).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+  $('dashAccounts').innerHTML = glist.length
+    ? glist.map(g => `
+      <details ${Math.abs(g.total) >= 1 ? 'open' : ''} style="margin-bottom:.15rem">
+        <summary style="cursor:pointer;list-style:none;display:flex;
+          align-items:center;gap:.5rem;padding:.35rem 0;
+          border-bottom:1px solid var(--line);font-size:.87rem">
+          <b>${esc(g.inst)}</b>
+          <span class="muted" style="font-size:.8em">
+            ${pl(g.list.length, "account")}${g.noFeed ? ` · ${g.noFeed} without balance feed` : ''}</span>
+          <span style="margin-left:auto;font-variant-numeric:tabular-nums;
+            font-weight:600">${g.noFeed === g.list.length ? '—'
+              : (g.total < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(g.total))}</span>
+        </summary>
+        <div style="padding:.2rem 0 .3rem">
+          ${g.list.filter(a => a.balance != null && Math.abs(Number(a.balance)) >= 1).map(a => {
+            const bal = a.balance == null ? null : Number(a.balance);
+            const owed = String(a.path).startsWith('Liabilities:') && bal > 0;
+            return `<div class="row" style="justify-content:space-between;
+              padding:.22rem 0 .22rem 1rem;font-size:.82rem">
+              <span class="muted" title="${esc(a.path)}">${esc(dispPath(a.path).split('·').pop().trim())}</span>
+              <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
+                ${bal == null ? '—' : (owed ? '−' : bal < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(bal))}
+              </span>
+            </div>`;
+          }).join('') +
+          (() => {
+            const dormant = g.list.filter(a => a.balance == null
+              || Math.abs(Number(a.balance)) < 1);
+            return dormant.length
+              ? `<div class="row" style="justify-content:space-between;
+                 padding:.22rem 0 .22rem 1rem;font-size:.82rem">
+                 <span class="muted">· ${pl(dormant.length, "dormant account")} (under $1)</span>
+                 <span class="muted"></span>
+               </div>` : '';
+          })()}
+        </div>
+      </details>`).join('')
+    : '<div class="muted">no mapped accounts yet</div>';
 
-  // portfolio allocation by net invested cost (purchases − sales per fund)
+  // investments: sorted fund list (a donut is the wrong chart for a
+  // concentrated allocation — one 95% slice with three truncated labels)
   const pf = d.portfolio || [];
   if (pf.length) {
-    if (window.__pfChart) window.__pfChart.dispose();
-    window.__pfChart = echarts.init($('dashPortfolio'));
-    window.__pfChart.setOption({
-      tooltip: {
-        trigger: 'item',
-        formatter: p =>
-          `<b>${esc(p.name)}</b><br>$${fmtMoney(p.value)} (${p.percent}%)`,
-      },
-      series: [{
-        type: 'pie',
-        radius: ['34%', '68%'],
-        center: ['50%', '50%'],
-        itemStyle: { borderRadius: 3, borderColor: 'var(--card,#fff)', borderWidth: 1 },
-        label: { formatter: '{b}\n{d}%', fontSize: 9 },
-        data: pf.map(x => ({ name: x.security, value: Number(x.net_cost) })),
-      }],
-    });
+    const pfTotal = pf.reduce((s, x) => s + Number(x.net_cost), 0);
+    $('dashPfSub').textContent =
+      `$${fmtMoney(pfTotal)} cost basis of tracked fund flows · not account balances`;
+    const max = Math.max(...pf.map(x => Number(x.net_cost)));
+    const row = x => {
+      const v = Number(x.net_cost);
+      const pct = pfTotal > 0 ? (v / pfTotal * 100) : 0;
+      return `<div class="row" style="justify-content:space-between;
+          gap:.8rem;padding:.3rem 0;border-bottom:1px solid var(--line);
+          font-size:.85rem">
+            <span class="trunc" style="flex:1;min-width:0" title="${esc(x.security)}">${esc(cleanFund(x.security))}</span>
+            <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
+              <b>$${fmtMoney(v)}</b>
+              <span class="muted" style="margin-left:.5rem">${pct.toFixed(1)}%</span>
+            </span>
+          </div>`;
+    };
+    // cap the visible rows (3) with a "+N more" expander — a long list
+    // must never be able to push content past the card's bottom border
+    const sorted = pf.slice().sort((a, b) => Number(b.net_cost) - Number(a.net_cost));
+    $('dashPortfolio').innerHTML =
+      sorted.slice(0, 3).map(row).join('') +
+      (sorted.length > 3
+        ? `<details style="margin-top:.2rem">
+             <summary style="cursor:pointer;font-size:.8rem;
+               color:var(--accent);font-weight:550;list-style:none">
+               + ${sorted.length - 3} more</summary>
+             <div>${sorted.slice(3).map(row).join('')}</div>
+           </details>`
+        : '');
   } else {
     $('dashPortfolio').innerHTML =
       '<div class="muted" style="padding-top:4rem;text-align:center">no fund-level activity yet</div>';
@@ -844,7 +1207,7 @@ async function loadDashboard(){
   const tf = d.truthifi || {};
   di.innerHTML = (items || []).map(it =>
     `<span class="ok">✓</span> <b>${esc(it.institution || it.item_id)}</b> ` +
-    `<span class="muted">· ${it.accounts} account(s) · linked ${esc(it.linked || '?')}</span>  `
+    `<span class="muted">· ${pl(it.accounts, "account")} · linked ${esc(it.linked || "?")}</span>  `
   ).join('')
     + (tf.connected
       ? `<div style="margin-top:.4rem"><span class="ok">✓</span> <b>Truthifi</b> ` +
@@ -852,6 +1215,14 @@ async function loadDashboard(){
       : `<div style="margin-top:.4rem"><b>Truthifi</b> ` +
         `<span class="muted">· data source for accounts Plaid can't reach (e.g. Fidelity)</span> ` +
         `<a href="/truthifi/login" style="margin-left:.5rem">Connect →</a></div>`);
+  // provenance line: what the numbers are built from
+  $('dashDataLine').innerHTML =
+    `${s.rows ?? 0} rows · ${s.posted ?? 0} posted · ${s.pending ?? 0} pending · ` +
+    `${s.transfers_paired ?? 0} paired transfers · ` +
+    `raw log: ${pl(d.raw.batches, "batch", "batches")}, ${pl(d.raw.raw_rows, "raw row")}` +
+    (d.last_recompute
+      ? ` · last recompute ${new Date(d.last_recompute.at).toLocaleString()} ` +
+        `(hash ${esc(d.last_recompute.hash)})` : '');
 }
 
 function txRow(r){
@@ -862,11 +1233,20 @@ function txRow(r){
   const cls = r.kind === 'transfer-paired' || r.kind === 'transfer' ? 'transfer'
     : (r.category && r.category.startsWith('Income:')) ? 'income'
     : r.category ? 'cat' : 'nocat';
+  // category pills carry the same hue as the charts, so the palette
+  // becomes a learnable vocabulary (deterministic hash per category)
+  let pillStyle = '';
+  if (cls === 'cat' && r.category) {
+    let h = 0;
+    for (const ch of label) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const c = PALETTE[h % PALETTE.length];
+    pillStyle = ` style="background:${c}1a;color:${c}"`;
+  }
   const src = r.rule_source === 'default' ? ' (default)' : '';
   return `<div class="txrow">` +
-    `<span class="muted">${esc((r.date || '').slice(0, 10))}</span>` +
-    `<span title="${esc(r.rule || '')}${src}">${esc(r.name || '(no description)')}</span>` +
-    `<span class="badge ${cls}">${esc(label)}</span>` +
+    `<span class="muted">${fmtDate(r.date)}</span>` +
+    `<span title="${esc(r.name || '')}${src}">${esc(cleanName(r.name) || '(no description)')}</span>` +
+    `<span class="badge ${cls}"${pillStyle}>${esc(label)}</span>` +
     `<span class="amt">${amt >= 0 ? '−' : '+'}$${fmtMoney(Math.abs(amt))}</span>` +
     `</div>`;
 }
@@ -1078,29 +1458,30 @@ async function loadTransfers(){
 function legRow(l, extra = ''){
   const sign = Number(l.amount) < 0 ? '+' : '−';
   return `<tr>
-    <td>${esc(l.date)}</td>
-    <td>${esc(l.name)}</td>
+    <td>${fmtDate(l.date)}</td>
+    <td>${esc(cleanName(l.name))}</td>
     <td style="text-align:right;font-variant-numeric:tabular-nums">${sign}$${fmtMoney(Math.abs(Number(l.amount)))}</td>
-    <td class="muted" style="font-size:.8em">${esc(l.account_path)}</td>
+    <td class="muted" style="font-size:.8em">${esc(dispPath(l.account_path))}</td>
     <td style="white-space:nowrap">${extra}</td>
   </tr>`;
 }
 
 function renderTransfers(){
   const up = TRANSFERS.unpaired || [];
+  const paired = TRANSFERS.paired || 0;
+  const osAll = TRANSFERS.one_sided || [];
   const byAmount = {};
   up.forEach(l => {
     const k = Math.abs(Number(l.amount)).toFixed(2);
     (byAmount[k] = byAmount[k] || []).push(l);
   });
   $('transferUnpaired').innerHTML = up.length ?
-    `<table style="width:100%;border-collapse:collapse;font-size:.88em">
-      <tr style="border-bottom:2px solid var(--line,#ccc)">
-        <th style="text-align:left;padding:.3rem .4rem">date</th>
-        <th style="text-align:left;padding:.3rem .4rem">name</th>
-        <th style="text-align:right;padding:.3rem .4rem">amount</th>
-        <th style="text-align:left;padding:.3rem .4rem">account</th>
-        <th style="text-align:right;padding:.3rem .4rem">resolve</th>
+    `<table>
+      <tr>
+        <th>date</th><th>name</th>
+        <th style="text-align:right">amount</th>
+        <th>account</th>
+        <th style="text-align:right">resolve</th>
       </tr>` +
     up.map(l => {
       const k = Math.abs(Number(l.amount)).toFixed(2);
@@ -1110,27 +1491,63 @@ function renderTransfers(){
         cands.map(c =>
           `<option value="${c.id}">${esc(c.date)} ${esc(c.name)}</option>`).join('') +
         `</select> ` +
-        `<button class="act" onclick="pairLegs('${l.id}', 'pairSel-${l.id}')">pair</button>`
+        `<button class="act" onclick="pairLegs('${l.id}', 'pairSel-${l.id}')">Pair</button>`
         : '<span class="muted" style="font-size:.85em">no matching amount</span>';
       return legRow(l, pairCtl +
-        ` <button class="ghost" onclick="markOneSided('${l.id}')">one-sided</button>`);
+        ` <button class="ghost" onclick="markOneSided('${l.id}')">One-sided</button>`);
     }).join('') + `</table>`
-    : '<div class="ok">✓ every transfer leg is paired or acknowledged</div>';
+    : `<div class="allclear">✓ All transfer legs are accounted for — ` +
+      `<b>${paired}</b> paired as direct transfers, <b>${osAll.length}</b> acknowledged one-sided.</div>`;
 
-  const os = TRANSFERS.one_sided || [];
-  $('transferOneSided').innerHTML = os.length ?
-    `<table style="width:100%;border-collapse:collapse;font-size:.88em">
-      <tr style="border-bottom:2px solid var(--line,#ccc)">
-        <th style="text-align:left;padding:.3rem .4rem">date</th>
-        <th style="text-align:left;padding:.3rem .4rem">name</th>
-        <th style="text-align:right;padding:.3rem .4rem">amount</th>
-        <th style="text-align:left;padding:.3rem .4rem">account</th>
-        <th style="text-align:right;padding:.3rem .4rem"></th>
-      </tr>` +
-    os.map(l => legRow(l,
-      `<button class="ghost" onclick="unmarkOneSided('${l.id}')">undo</button>`)).join('') +
-    `</table>`
+  // one-sided: grouped by payee (the same 17 identical HSA legs are one row,
+  // not 17 rows each demanding an undo)
+  const groups = {};
+  osAll.forEach(l => {
+    (groups[l.name] = groups[l.name] || []).push(l);
+  });
+  $('transferOneSided').innerHTML = osAll.length ?
+    Object.entries(groups).map(([name, legs]) => {
+      const total = legs.reduce((s, l) => s + Number(l.amount), 0);
+      const accts = [...new Set(legs.map(l => dispPath(l.account_path)))];
+      const n = legs.length;
+      const inner = legs.map(l => legRow(l,
+        `<button class="mini" onclick="unmarkOneSided('${l.id}')">undo</button>`)).join('');
+      return `<details style="margin-bottom:.4rem">
+        <summary style="cursor:pointer;padding:.5rem .6rem;list-style:none;
+          display:grid;grid-template-columns:1fr auto auto auto;gap:.8rem;
+          align-items:center;background:#00000004;border-radius:10px;font-size:.87rem">
+          <span><b>${esc(cleanName(name))}</b> <span class="muted">× ${n}</span></span>
+          <span class="muted" style="font-size:.8em">${esc(accts.join(', '))}</span>
+          <span style="text-align:right;font-variant-numeric:tabular-nums;font-weight:600">
+            ${total >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(total))}</span>
+          <span class="muted">▾</span>
+        </summary>
+        <div style="padding:.4rem .6rem 0"><table>${inner}</table></div>
+      </details>`;
+    }).join('')
     : '<div class="muted">none acknowledged yet</div>';
+
+  // paired: the actual content of this tab — recent direct transfers
+  const pl = TRANSFERS.paired_list || [];
+  $('transferPaired').innerHTML = pl.length ?
+    `<table>
+      <tr>
+        <th>date</th><th>from → to</th>
+        <th style="text-align:right">amount</th>
+      </tr>` +
+    pl.map(l => {
+      const to = l.to_account_path
+        ? ` → ${esc(dispPath(l.to_account_path))}`
+        : ` → <span class="muted">?</span>`;
+      const gap = (l.to_date && l.date && l.to_date !== l.date)
+        ? ` <span class="muted">(${l.date.slice(8)} → ${l.to_date.slice(8)})</span>` : '';
+      return `<tr title="${esc(l.name)}">
+        <td>${fmtDate(l.date)}</td>
+        <td>${esc(dispPath(l.account_path))}${to}${gap}</td>
+        <td style="text-align:right;font-variant-numeric:tabular-nums;font-weight:600">$${fmtMoney(Math.abs(Number(l.amount)))}</td>
+      </tr>`;
+    }).join('') + `</table>`
+    : '<div class="muted">no paired transfers yet</div>';
 }
 
 async function pairLegs(a, selId){
@@ -1157,8 +1574,14 @@ let spendLinesChart = null;
 
 async function loadSpending(){
   const inc = $('spendInv').checked ? '1' : '0';
-  const d = await api(`/spending?env=${ENV}&investments=${inc}`);
+  const m = (document.querySelector('#spendRange button.on') || {}).dataset
+    ? document.querySelector('#spendRange button.on').dataset.m : '12';
+  const d = await api(`/spending?env=${ENV}&investments=${inc}&months=${m}`);
   SPEND_DATA = d;
+  const total = (d.categories || []).reduce((s, c) => s + Number(c.total), 0);
+  $('spendPeriod').textContent = d.months && d.months.length
+    ? `${fmtYM(d.months[0])} – ${fmtYM(d.months[d.months.length - 1])} · ` +
+      `$${fmtMoney(total)} spent` : '';
   renderSpendTreemap(d);
   renderSpendLines(d);
 }
@@ -1166,10 +1589,25 @@ async function loadSpending(){
 function renderSpendTreemap(d){
   const el = $('spendTreemap');
   if (!spendTreemapChart) spendTreemapChart = echarts.init(el);
-  const cats = d.categories || [];
+  let cats = d.categories || [];
+  // ONE roll-up definition everywhere: top 8 + "Other", exactly like the
+  // dashboard donut and the monthly trend — the same word means the
+  // same thing in every chart
+  if (cats.length > 8) {
+    const ranked = [...cats].sort((a, b) => Number(b.total) - Number(a.total));
+    const tail = ranked.slice(8);
+    cats = ranked.slice(0, 8).concat([{
+      name: 'Other',
+      total: tail.reduce((s, c) => s + Number(c.total), 0).toFixed(2),
+      series: {}, rows: tail.flatMap(t => t.rows || []),
+    }]);
+  }
+  const total = cats.reduce((s, c) => s + Number(c.total), 0) || 1;
   spendTreemapChart.setOption({
+    color: PALETTE,
     tooltip: {
-      formatter: p => `<b>${esc(p.name)}</b><br>$${fmtMoney(p.value)}`,
+      formatter: p => `<b>${esc(p.name)}</b><br>$${fmtMoney(p.value)}` +
+        (p.data && p.data.share ? ` (${p.data.share}%)` : ''),
     },
     series: [{
       type: 'treemap',
@@ -1181,10 +1619,22 @@ function renderSpendTreemap(d){
         formatter: p => `${p.name}\n$${fmtMoney(p.value)}`,
       },
       upperLabel: { show: false },
-      data: cats.map(c => ({
-        name: c.name,
-        value: Number(c.total),
-      })),
+      itemStyle: { borderColor: '#fff', borderWidth: 2, gapWidth: 2 },
+      data: cats.map((c, i) => {
+        const v = Number(c.total);
+        // EXPLICIT color per item, keyed on rank — the implicit palette
+        // is consumed by the treemap's root node and shifts every cell
+        return {
+          name: c.name,
+          value: v,
+          share: (v / total * 100).toFixed(1),
+          itemStyle: { color: c.name === 'Other'
+            ? OTHER_COLOR : PALETTE[i % PALETTE.length] },
+          label: v / total < 0.02
+            ? { show: false }
+            : { show: true, formatter: `${c.name}\n$${fmtMoney(v)}` },
+        };
+      }),
     }],
   }, true);
   spendTreemapChart.off('click');
@@ -1194,34 +1644,116 @@ function renderSpendTreemap(d){
       if (c) showSpendDialog(c);
     }
   });
+  // legend: color key for EVERY cell (nothing may be anonymous)
+  $('spendLegend').innerHTML = cats.map((c, i) =>
+    `<span style="display:inline-flex;align-items:center;gap:.4rem;
+      font-size:.78rem;color:#3c4250">
+      <span style="width:.65rem;height:.65rem;border-radius:3px;
+        background:${c.name === 'Other' ? OTHER_COLOR : PALETTE[i % PALETTE.length]}"></span>
+      ${esc(c.name)} <span class="muted">$${fmtMoney(Number(c.total))}</span>
+    </span>`).join('');
 }
 
 function renderSpendLines(d){
   const el = $('spendLines');
   if (!spendLinesChart) spendLinesChart = echarts.init(el);
-  const months = d.months || [];
+  const rawMonths = d.months || [];
+  // the newest month is partial by construction (data ends mid-month) —
+  // plot it with a † marker instead of letting every line fake a cliff
+  const partialYm = rawMonths.length ? rawMonths[rawMonths.length - 1] : null;
+  const nowYm = new Date().toISOString().slice(0, 7);
+  $('trendPartial').textContent =
+    (partialYm === nowYm
+      ? `· † ${fmtYM(partialYm)} is partial (through the last synced day)`
+      : (partialYm ? `· † ${fmtYM(partialYm)} is partial` : ''))
+    + ' · shaded months had no transactions';
+  const months = rawMonths.map(m =>
+    m === partialYm ? fmtYM(m) + ' †' : fmtYM(m));
   const cats = d.categories || [];
+  const ranked = [...cats].sort((a, b) => Number(b.total) - Number(a.total));
+  // total + top 3: 9 overlapping lines read as noise; the treemap and
+  // the donut carry the full category picture
+  const top = ranked.slice(0, 3);
+  const rest = ranked.slice(3);
+  const series = top.map(c => ({
+    name: c.name,
+    type: 'line',
+    smooth: 0.15,
+    symbol: 'circle',
+    symbolSize: 3,
+    lineStyle: { width: 2 },
+    data: rawMonths.map(m => Number((c.series || {})[m] || 0)),
+  }));
+  if (rest.length) series.push({
+    name: 'Other',
+    type: 'line',
+    smooth: 0,
+    symbol: 'none',
+    lineStyle: { width: 1.5, type: 'dashed', color: OTHER_COLOR },
+    itemStyle: { color: OTHER_COLOR },
+    data: rawMonths.map(m =>
+      rest.reduce((s, c) => s + Number((c.series || {})[m] || 0), 0)),
+  });
+  // the total line: bold, solid, ink — the number the eye should land on
+  series.push({
+    name: 'Total',
+    type: 'line',
+    smooth: 0,
+    symbol: 'none',
+    z: 10,
+    lineStyle: { width: 3, color: '#16181d' },
+    itemStyle: { color: '#16181d' },
+    data: rawMonths.map(m =>
+      cats.reduce((s, c) => s + Number((c.series || {})[m] || 0), 0)),
+  });
+  // shade months before the data exists (history starts partway through)
+  let dataStart = null;
+  for (let i = 0; i < rawMonths.length; i++) {
+    const v = cats.reduce((s, c) =>
+      s + Number((c.series || {})[rawMonths[i]] || 0), 0);
+    if (v > 0) { dataStart = rawMonths[i]; break; }
+  }
   spendLinesChart.setOption({
-    tooltip: { trigger: 'axis' },
+    color: PALETTE,
+    tooltip: {
+      trigger: 'axis',
+      valueFormatter: v => '$' + fmtMoney(Number(v)),
+    },
     legend: {
       type: 'scroll',
       bottom: 0,
-      data: cats.map(c => c.name),
+      textStyle: { fontSize: 10.5, color: '#69707d' },
+      data: series.map(s => s.name),
     },
-    grid: { left: 56, right: 16, top: 16, bottom: 56 },
-    xAxis: { type: 'category', data: months, boundaryGap: false },
+    grid: { left: 56, right: 34, top: 16, bottom: 56 },
+    xAxis: {
+      type: 'category',
+      data: months,
+      boundaryGap: false,
+      axisLabel: { color: '#69707d', hideOverlap: true },
+    },
     yAxis: {
       type: 'value',
-      axisLabel: { formatter: v => '$' + Number(v).toLocaleString() },
+      axisLabel: { color: '#69707d',
+                   formatter: v => '$' + Number(v).toLocaleString() },
+      splitLine: { lineStyle: { color: '#e6e8ee' } },
     },
-    series: cats.map(c => ({
-      name: c.name,
-      type: 'line',
-      smooth: false,
-      symbol: 'circle',
-      symbolSize: 4,
-      data: months.map(m => Number((c.series || {})[m] || 0)),
-    })),
+    series,
+    ...(dataStart ? {
+      graphic: [{
+        type: 'rect',
+        left: 56,
+        top: 16,
+        shape: {
+          width: (spendLinesChart.getWidth() - 72) *
+                 (rawMonths.indexOf(dataStart) / Math.max(1, rawMonths.length - 1)),
+          height: spendLinesChart.getHeight() - 72,
+        },
+        style: { fill: '#00000006' },
+        silent: true,
+        z: -1,
+      }],
+    } : {}),
   }, true);
 }
 
