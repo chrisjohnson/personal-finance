@@ -933,6 +933,17 @@ function renderDashKpis(){
 
 function renderDashDonut(){
   const sel = DASH_MONTH;
+  // no month range at all (a store whose rows are all pending): say so in
+  // the words the old frame used, rather than formatting a null month
+  if (!sel){
+    window.__lastSpendCats = [];
+    $('dashCatSub').textContent = 'no categorized spending yet';
+    if (window.__dashPieChart) { window.__dashPieChart.dispose(); window.__dashPieChart = null; }
+    $('dashCategories').innerHTML =
+      '<div class="muted" style="padding:4.5rem 0;text-align:center">' +
+      'no categorized spending yet</div>';
+    return;
+  }
   const entry = dashEntry(sel);
   // the same top-8 + 'Other' roll-up and palette as before, now framed on
   // the selected month instead of a rolling 6M/1Y/All window

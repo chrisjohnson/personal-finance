@@ -98,6 +98,22 @@ class DashboardPageMonthNavTests(unittest.TestCase):
         self.assertNotIn("dashCatToggle", ui.PAGE)
         self.assertNotIn("/spending?env=${ENV}&investments=0&months=", ui.PAGE)
 
+    def test_empty_month_range_wording(self):
+        # A store whose rows are all pending yields no month range at all
+        # (cashflow empty, so months empty and the selection null). The
+        # month-driven views must say so in words, never format a null
+        # month into "undefined null".
+        self.assertIn("no categorized spending yet", ui.PAGE)
+        self.assertIn("no categorized activity yet", ui.PAGE)
+        # the donut guards on the null selection before it formats a month
+        donut = ui.PAGE.split("function renderDashDonut(){", 1)[1]
+        donut = donut.split("\n}", 1)[0]
+        self.assertIn("if (!sel){", donut)
+        self.assertLess(donut.index("if (!sel){"), donut.index("fmtYM(sel)"),
+                        "the empty-range guard must run before any month is formatted")
+        # and the server really does hand back an empty range for no months
+        self.assertEqual(_month_span([]), [])
+
 
 class DashboardMonthContractTests(unittest.TestCase):
     """/dashboard over an ISOLATED store of synthetic rows.
