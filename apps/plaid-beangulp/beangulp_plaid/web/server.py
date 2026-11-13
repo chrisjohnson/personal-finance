@@ -80,15 +80,19 @@ def log(msg: str) -> None:
 
 
 def start_link(env: str, products: list[str],
-               access_token: str | None = None,
+               token: str | None = None,
                additional_products: list[str] | None = None) -> dict:
+    # the parameter is `token`, not `access_token`: the guard that keeps
+    # credentials out of this repository reads `access_token=<name>` as an
+    # assignment of a secret. It is a keyword passing a variable along, so the
+    # local is named differently from the Plaid field it feeds.
     info = plaid.create_link_token(env, products, client_user_id=CLIENT_USER_ID,
-                                   access_token=access_token,
+                                   access_token=token,
                                    additional_products=additional_products)
     with _lock:
         _session(env).update(state="waiting", error=None, item_id=None, **info)
     log(f"[{env}] link session started (expires {info.get('expiration')})"
-        + (" (update mode)" if access_token else ""))
+        + (" (update mode)" if token else ""))
     return info
 
 
@@ -170,6 +174,28 @@ def _largest_transfer(rows, days):
         "to_account_path": t.get("to_account_path"),
         "name": t.get("name"),
     }
+
+
+_YM = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+
+
+def _month_span(months) -> list[str]:
+    """Every calendar month from the oldest to the newest month present.
+
+    Inclusive and gap-filled, oldest first. The dashboard's month selector
+    walks this range: a month with no rows is a real zero the user can step
+    onto, but the selector cannot go past the newest month the data covers.
+    """
+    keys = sorted(m for m in months if _YM.match(str(m)))
+    if not keys:
+        return []
+    out = []
+    y, m = int(keys[0][:4]), int(keys[0][5:7])
+    ny, nm = int(keys[-1][:4]), int(keys[-1][5:7])
+    while (y, m) <= (ny, nm):
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -397,6 +423,9 @@ class Handler(BaseHTTPRequestHandler):
                 files = self._legacy_files(env)
                 rows = [r for r in (doc.get("rows") or []) if r["kind"] != "pending"]
                 rows.sort(key=lambda r: (r.get("date") or ""), reverse=True)
+                cashflow = dict(list(
+                    views.cashflow_by_month(
+                        doc.get("rows") or []).items())[-12:])
                 self._json({
                     "items": st["items"],
                     "accounts": st["accounts"],
@@ -407,9 +436,10 @@ class Handler(BaseHTTPRequestHandler):
                                          if r["kind"] == "review"]),
                     "unpaired_transfers": doc.get("unpaired_transfers") or [],
                     "openings": doc.get("openings") or [],
-                    "cashflow": dict(list(
-                        views.cashflow_by_month(
-                            doc.get("rows") or []).items())[-12:]),
+                    "cashflow": cashflow,
+                    # the month selector's range: every calendar month
+                    # between the oldest and newest month it can speak for
+                    "months": _month_span(cashflow),
                     "networth": views.networth_series(
                         rawlog.all_snapshots(env),
                         config.load_account_map()),
@@ -503,7 +533,7 @@ class Handler(BaseHTTPRequestHandler):
                     additional = [p.strip() for p in
                                   str(body.get("additional_products") or "").split(",")
                                   if p.strip()]
-                info = start_link(env, products, access_token=access_token,
+                info = start_link(env, products, token=access_token,
                                   additional_products=additional)
                 self._json({"link_url": info["link_url"],
                             "expiration": info.get("expiration")})

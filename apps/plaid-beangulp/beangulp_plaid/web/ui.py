@@ -100,6 +100,13 @@ PAGE = r"""<!doctype html>
                 background: var(--card); color: var(--ink); cursor: pointer; }
   button.mini:hover { border-color: #c9cdd6; }
   button.mini.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.mini:disabled { opacity: .35; cursor: default; border-color: var(--line); }
+  /* month navigation for the spending views */
+  .monthnav { display: flex; align-items: center; gap: .45rem; margin-bottom: .9rem; }
+  .monthnav button { width: 2rem; height: 1.7rem; font-size: 1rem; line-height: 1;
+                     padding: 0; }
+  .monthnav .label { font-weight: 650; font-size: .95rem; min-width: 7.2rem;
+                     text-align: center; font-variant-numeric: tabular-nums; }
   a.linkbtn { display: inline-block; font: inherit; font-weight: 600;
               padding: .5rem 1rem; border-radius: 9px; background: var(--ink);
               color: #fff; text-decoration: none; }
@@ -217,22 +224,27 @@ PAGE = r"""<!doctype html>
       </div>
       <div class="hero-chart" id="heroNwChart"></div>
     </div>
+    <div class="monthnav" id="dashMonthNav" hidden>
+      <button class="mini" id="dashMonthPrev" title="Previous month"
+              aria-label="Previous month">&#8249;</button>
+      <span class="label" id="dashMonthLabel">—</span>
+      <button class="mini" id="dashMonthNext" title="Next month"
+              aria-label="Next month">&#8250;</button>
+      <span class="muted" id="dashMonthNote" style="font-size:.78rem"></span>
+    </div>
     <div class="kpis">
-      <div class="kpi"><div class="k">Spent this month</div>
+      <div class="kpi"><div class="k" id="kpiSpendK">Spent this month</div>
         <div class="v" id="kpiSpend">—</div><div class="d" id="kpiSpendD"></div></div>
-      <div class="kpi"><div class="k">Income this month</div>
+      <div class="kpi"><div class="k" id="kpiIncomeK">Income this month</div>
         <div class="v pos" id="kpiIncome">—</div><div class="d" id="kpiIncomeD"></div></div>
-      <div class="kpi"><div class="k">Cash flow this month</div>
+      <div class="kpi"><div class="k" id="kpiNetK">Cash flow this month</div>
         <div class="v" id="kpiNet">—</div><div class="d" id="kpiNetD"></div></div>
     </div>
     <div class="card" id="dashStatus" style="display:flex;flex-wrap:wrap;
       gap:.4rem 2rem;align-items:center;font-size:.87rem;margin-top:1rem"></div>
     <div class="grid2">
       <div class="card">
-        <div class="row" style="justify-content:space-between;align-items:center">
-          <h3 style="margin:0">Spending by category</h3>
-          <span id="dashCatToggle" style="display:flex;gap:.25rem"></span>
-        </div>
+        <h3 style="margin:0">Spending by category</h3>
         <div class="sub" id="dashCatSub"></div>
         <div id="dashCategories"></div>
         <div style="text-align:right;margin-top:.2rem">
@@ -258,7 +270,7 @@ PAGE = r"""<!doctype html>
         <h3>Cash flow by month</h3>
         <div id="dashCashflow" class="kv"></div>
         <div class="muted" style="font-size:.75rem;margin-top:.5rem">
-          months with no transactions show 0 · † partial month</div>
+          the selected month · a month with no transactions shows 0 · † partial month</div>
       </div>
     </div>
     <div class="card">
@@ -569,6 +581,8 @@ let pollTimer = null;
 let STATE = null;
 let USER_RULES = [];
 let RECENT = [];
+let DASH = null;        // the last /dashboard payload
+let DASH_MONTH = null;  // 'YYYY-MM' the month-driven views are showing
 const $ = id => document.getElementById(id);
 const fmtMoney = v => {
   const n = Number(v);
@@ -658,6 +672,10 @@ function showTab(name){
 }
 document.querySelectorAll('#tabs button').forEach(b =>
   b.addEventListener('click', () => showTab(b.dataset.tab)));
+// month navigation for the spending views (the buttons live in the
+// dashboard markup; the range they walk is the payload's own months)
+$('dashMonthPrev').onclick = () => dashStep(-1);
+$('dashMonthNext').onclick = () => dashStep(1);
 
 function setEnv(env){
   ENV = env;
@@ -792,9 +810,248 @@ async function disconnect(item_id){
 
 /* --- dashboard ---------------------------------------------------------------- */
 
+// Month navigation. The selector drives three views — the KPI row, the
+// "Spending by category" donut and the "Cash flow by month" card — all
+// from the single /dashboard payload, so stepping back a month costs no
+// round trip. Everything else on the page stays anchored to the newest
+// data: net worth is a point in time, not a month, and the attention
+// strip is about now.
+const dashMonths = () => {
+  const d = DASH || {};
+  const ms = (d.months || []).filter(m => /^\d{4}-\d{2}$/.test(String(m)));
+  return ms.length ? ms : Object.keys(d.cashflow || {}).sort();
+};
+// a month the data has no rows for is a real zero, not a blank
+const dashEntry = ym => {
+  const e = ((DASH || {}).cashflow || {})[ym];
+  return e || {income: '0', expense_total: '0', net: '0', expenses: {}};
+};
+const dashIsPartial = ym => {
+  const p = (DASH || {}).partial;
+  return !!(p && p.month === ym);
+};
+
+function dashClampMonth(){
+  const ms = dashMonths();
+  if (!ms.length){ DASH_MONTH = null; return; }
+  // default to the newest month; keep a selection the new payload still covers
+  if (!DASH_MONTH || ms.indexOf(DASH_MONTH) < 0) DASH_MONTH = ms[ms.length - 1];
+}
+
+function dashStep(delta){
+  const ms = dashMonths();
+  if (!DASH || !ms.length) return;
+  const i = ms.indexOf(DASH_MONTH);
+  const from = i < 0 ? ms.length - 1 : i;
+  const j = Math.max(0, Math.min(ms.length - 1, from + delta));
+  if (j === from) return;   // the bounds are the data's bounds
+  DASH_MONTH = ms[j];
+  renderDashMonth();
+}
+
+function renderDashMonth(){
+  renderDashNav();
+  renderDashKpis();
+  renderDashDonut();
+  renderDashCashflow();
+  renderDashStatus(DASH, []);
+}
+
+function renderDashNav(){
+  const ms = dashMonths();
+  const nav = $('dashMonthNav');
+  if (!ms.length){ nav.hidden = true; return; }
+  nav.hidden = false;
+  const i = ms.indexOf(DASH_MONTH);
+  $('dashMonthLabel').textContent = fmtYM(DASH_MONTH);
+  // next is dead at the newest month — the selector cannot walk past the
+  // latest month the data covers; prev is dead at the oldest
+  $('dashMonthPrev').disabled = i <= 0;
+  $('dashMonthNext').disabled = i >= ms.length - 1;
+  $('dashMonthNote').textContent = dashIsPartial(DASH_MONTH) ? '† partial month' : '';
+}
+
+function renderDashKpis(){
+  const d = DASH || {};
+  const ms = dashMonths();
+  if (!ms.length) return;
+  const sel = DASH_MONTH;
+  const cur = dashEntry(sel);
+  const cs = Number(cur.expense_total), ci = Number(cur.income);
+  const cn = Number(cur.net);
+  $('kpiSpend').textContent = '$' + fmtMoney(cs);
+  $('kpiIncome').textContent = '$' + fmtMoney(ci);
+  // "Net" duplicates "Spent" whenever income is ~0 — the third slot
+  // does real work as the period-over-period comparison
+  const kn = $('kpiNet');
+  kn.textContent = (cn >= 0 ? '+$' : '−$') + fmtMoney(Math.abs(cn));
+  kn.className = 'v ' + (cn >= 0 ? 'pos' : 'neg');
+  // the captions name the period on screen, so a past month never reads
+  // as "this month"
+  const when = sel === ms[ms.length - 1] ? 'this month' : fmtYM(sel);
+  $('kpiSpendK').textContent = `Spent ${when}`;
+  $('kpiIncomeK').textContent = `Income ${when}`;
+  $('kpiNetK').textContent = `Cash flow ${when}`;
+  const part = d.partial;
+  if (part && part.month === sel) {
+    // compare against the SAME period of the previous month (day-for-day)
+    // when the current month is partial — 9 days vs a full month misleads
+    const cfYms = Object.keys(d.cashflow || {}).sort();
+    const prevYm = cfYms[cfYms.length - 2];
+    const dd = `day ${part.day} of ${part.days}`;
+    $('kpiSpendD').textContent =
+      `vs $${fmtMoney(Number(part.prev_spent))} same days in ${fmtYM(prevYm || '')} · ${dd}`;
+    const inc = Number(part.income);
+    const pinc = Number(part.prev_income);
+    const pincStr = (pinc < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(pinc));
+    const pincNote = pinc < 0
+      ? 'no income recorded in the same period last month'
+      : `vs ${pincStr} same days in ${fmtYM(prevYm || '')}`;
+    $('kpiIncomeD').textContent = inc < 100
+      ? `${dd} · no payroll recorded yet (${pincNote})`
+      : `${pincNote} · ${dd}`;
+    $('kpiNetD').textContent = dd + ' · pace, not final';
+  } else {
+    // a full month, measured against the full month before it
+    const cf = d.cashflow || {};
+    const i = ms.indexOf(sel);
+    const prevYm = i > 0 ? ms[i - 1] : null;
+    const prev = prevYm && cf[prevYm] ? cf[prevYm] : null;
+    // a previous month with no rows is a gap in the data, not a zero month:
+    // say so rather than printing a comparison that implies otherwise
+    const spendNote = prev
+      ? `vs $${fmtMoney(Number(prev.expense_total))} in ${fmtYM(prevYm)}`
+      : (prevYm ? `no data in ${fmtYM(prevYm)}` : fmtYM(sel));
+    const incomeNote = prev
+      ? `vs $${fmtMoney(Number(prev.income))} in ${fmtYM(prevYm)}`
+      : (prevYm ? `no data in ${fmtYM(prevYm)}` : fmtYM(sel));
+    $('kpiSpendD').textContent = spendNote;
+    $('kpiIncomeD').textContent = incomeNote;
+    $('kpiNetD').textContent = fmtYM(sel);
+  }
+}
+
+function renderDashDonut(){
+  const sel = DASH_MONTH;
+  const entry = dashEntry(sel);
+  // the same top-8 + 'Other' roll-up and palette as before, now framed on
+  // the selected month instead of a rolling 6M/1Y/All window
+  const cats = Object.entries(entry.expenses || {})
+    .map(([name, v]) => ({ name, total: String(v) }))
+    .sort((a, b) => Number(b.total) - Number(a.total));
+  // the status strip's 'Other' note describes this donut, so it follows it
+  window.__lastSpendCats = cats;
+  const catTotal = cats.reduce((s, c) => s + Number(c.total), 0);
+  const top = cats.slice(0, 8);
+  const restTotal = cats.slice(8).reduce((s, c) => s + Number(c.total), 0);
+  const pieData = top.map(c => ({
+    name: c.name, value: Number(c.total),
+    share: (Number(c.total) / Math.max(1, catTotal) * 100).toFixed(1),
+  }));
+  if (restTotal > 0) pieData.push({
+    name: 'Other', value: restTotal,
+    share: (restTotal / Math.max(1, catTotal) * 100).toFixed(1),
+  });
+  $('dashCatSub').textContent = cats.length
+    ? `${fmtYM(sel)} · $${fmtMoney(catTotal)} spent · top 8 shown, rest roll into Other`
+    : `no spending recorded in ${fmtYM(sel)}`;
+  if (window.__dashPieChart) { window.__dashPieChart.dispose(); window.__dashPieChart = null; }
+  $('dashCategories').innerHTML = pieData.length
+    ? `<div id="dashCatPie" style="width:100%;height:215px"></div>`
+    : `<div class="muted" style="padding:4.5rem 0;text-align:center">` +
+      `no spending recorded in ${fmtYM(sel)}</div>`;
+  if (!pieData.length) return;
+  window.__dashPieChart = echarts.init($('dashCatPie'));
+  window.__dashPieChart.setOption({
+    color: PALETTE,
+    tooltip: {
+      trigger: 'item',
+      formatter: p => `${esc(p.name)}<br>$${fmtMoney(p.value)} (${p.data.share}%)`,
+    },
+    series: [{
+      type: 'pie',
+      radius: ['42%', '72%'],
+      center: ['50%', '50%'],
+      itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
+      label: {
+        fontSize: 11, color: '#3c4250',
+        formatter: p => `${p.name}  ${p.data.share}%`,
+      },
+      data: pieData.map(c => c.name === 'Other'
+        ? { ...c, itemStyle: { color: OTHER_COLOR } } : c),
+    }],
+  });
+}
+
+function renderDashCashflow(){
+  const sel = DASH_MONTH;
+  if (!dashMonths().length){
+    $('dashCashflow').innerHTML = '<div class="muted">no categorized activity yet</div>';
+    return;
+  }
+  // a single-month frame: the card shows the month on screen, nothing else
+  const row = dashEntry(sel);
+  const inc = Number(row.income), exp = Number(row.expense_total);
+  const net = Number(row.net);
+  const top = Object.entries(row.expenses || {}).slice(0, 2)
+    .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
+  $('dashCashflow').innerHTML =
+    `<div class="row" style="justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--line)">` +
+    `<div><b>${fmtYM(sel)}${dashIsPartial(sel) ? " †" : ""}</b><div class="muted" style="font-size:.8em">${top || 'no categorized spending'}</div></div>` +
+    `<div style="text-align:right">` +
+    `<span class="${inc < 1 ? 'muted' : 'ok'}">${inc >= 1 ? '+' : ''}$${fmtMoney(inc)}</span> ` +
+    `<span>−$${fmtMoney(exp)}</span>` +
+    `<div class="${Math.abs(net) < 1 ? 'muted' : 'ok'}" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
+}
+
+function renderDashStatus(d, bits){
+  // one slim status strip: two all-clear cards taking a full row of the
+  // page is dead space — a single line of truth instead
+  const s = d.summary || {};
+  const rev = d.review_count || 0;
+  const up = d.unpaired_transfers || [];
+  const statusBits = [];
+  statusBits.push(rev
+    ? `<span class="wait"><b>${pl(rev, "row")}</b> with no category — ` +
+      `<a href="#" onclick="showTab('review');return false">decide the edge cases →</a></span>`
+    : '<span class="ok">✓ everything categorized</span>');
+  bits.push(up.length
+    ? `<span class="wait"><b>${pl(up.length, "unpaired leg")}</b> — ` +
+      `<a href="#" onclick="showTab('transfers');return false">resolve →</a></span>`
+    : `<span class="ok">✓ ${s.transfers_paired ?? 0} transfers paired, no open legs</span>`);
+  if (d.partial && Number(d.partial.prev_income) > 500
+      && Number(d.partial.income) < 0.1 * Number(d.partial.prev_income)) {
+    statusBits.push(`<span class="wait"><b>No income recorded yet</b> ` +
+      `(by day ${d.partial.day} last month: $${fmtMoney(Number(d.partial.prev_income))})` +
+      ` — payroll may post later.</span>`);
+  }
+  // the donut's 'Other' is the long tail (top-8 roll-up) — when it is a
+  // large share, that is the actionable signal, not the uncategorized bucket
+  const allCatsAll = (window.__lastSpendCats || []).slice()
+    .sort((a, b) => Number(b.total) - Number(a.total));
+  if (allCatsAll.length) {
+    const tot = allCatsAll.reduce((x, c) => x + Number(c.total), 0);
+    const tail = allCatsAll.slice(8).reduce((x, c) => x + Number(c.total), 0);
+    if (tot > 0 && tail / tot > 0.15) {
+      statusBits.push(`<span class="muted"><b>${(tail / tot * 100).toFixed(0)}% of ` +
+        `spending sits in ${pl(allCatsAll.length - 8, "small category", "small categories")}</b> ` +
+        `(the “Other” roll-up) — see the Spending tab for the tail.</span>`);
+    }
+  }
+  const lt = d.largest_transfer;
+  if (lt && Math.abs(Number(lt.amount)) >= 5000) {
+    const to = lt.to_account_path ? ` → ${esc(dispPath(lt.to_account_path))}` : '';
+    statusBits.push(`<span class="muted">largest single transfer, last 30 days: ` +
+      `<b>$${fmtMoney(Math.abs(Number(lt.amount)))}</b> ` +
+      `(${esc(dispPath(lt.account_path))}${to}, ${fmtDate(lt.date)})</span>`);
+  }
+  $('dashStatus').innerHTML = statusBits.join('');
+}
+
 async function loadDashboard(){
   let d;
   try { d = await api(`/dashboard?env=${ENV}`); } catch(e){ return; }
+  DASH = d;   // the month-driven views render from this payload
   const s = d.summary || {};
   const items = d.items || [];
   $('dashEnvName').textContent = ENV;
@@ -923,159 +1180,17 @@ async function loadDashboard(){
     }
   }
 
-  // KPIs: the current month from the cash-flow series
-  const cfAll = d.cashflow || {};
-  const cfYms = Object.keys(cfAll).sort();
-  const curYm = cfYms[cfYms.length - 1];
-  const prevYm = cfYms[cfYms.length - 2];
-  if (curYm) {
-    const cur = cfAll[curYm], prev = prevYm ? cfAll[prevYm] : null;
-    const cs = Number(cur.expense_total), ci = Number(cur.income);
-    const cn = Number(cur.net);
-    $('kpiSpend').textContent = '$' + fmtMoney(cs);
-    $('kpiIncome').textContent = '$' + fmtMoney(ci);
-    // "Net" duplicates "Spent" whenever income is ~0 — the third slot
-    // does real work as the period-over-period comparison
-    const kn = $('kpiNet');
-    kn.textContent = (cn >= 0 ? '+$' : '−$') + fmtMoney(Math.abs(cn));
-    kn.className = 'v ' + (cn >= 0 ? 'pos' : 'neg');
-    // compare against the SAME period of the previous month (day-for-day)
-    // when the current month is partial — 9 days vs a full month misleads
-    const part = d.partial;
-    const isPartial = part && part.month === curYm;
-    if (isPartial) {
-      const dd = `day ${part.day} of ${part.days}`;
-      $('kpiSpendD').textContent =
-        `vs $${fmtMoney(Number(part.prev_spent))} same days in ${fmtYM(prevYm || '')} · ${dd}`;
-      const inc = Number(part.income);
-      const pinc = Number(part.prev_income);
-      const pincStr = (pinc < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(pinc));
-      const pincNote = pinc < 0
-        ? 'no income recorded in the same period last month'
-        : `vs ${pincStr} same days in ${fmtYM(prevYm || '')}`;
-      $('kpiIncomeD').textContent = inc < 100
-        ? `${dd} · no payroll recorded yet (${pincNote})`
-        : `${pincNote} · ${dd}`;
-      $('kpiNetD').textContent = dd + ' · pace, not final';
-    } else {
-      $('kpiSpendD').textContent =
-        prev ? `vs $${fmtMoney(Number(prev.expense_total))} in ${fmtYM(prevYm)}` : fmtYM(curYm);
-      $('kpiIncomeD').textContent =
-        prev ? `vs $${fmtMoney(Number(prev.income))} in ${fmtYM(prevYm)}` : fmtYM(curYm);
-      $('kpiNetD').textContent = fmtYM(curYm);
-    }
-  }
-
-  // top categories: donut with the SAME frame toggle as the Spending tab
-  // (default 1Y) — the dashboard and the tab must tell one consistent story
-  const toggle = $('dashCatToggle');
-  toggle.innerHTML = ['6', '12', '0'].map(m =>
-    `<button class="mini ${String(m) === '6' ? 'on' : ''}"
-      data-m="${m}">${m === '0' ? 'All' : (m === '12' ? '1Y' : '6M')}</button>`).join('');
-  toggle.querySelectorAll('button').forEach(b => b.onclick = () => {
-    toggle.querySelectorAll('button').forEach(x => x.classList.remove('on'));
-    b.classList.add('on');
-    loadDashDonut(b.dataset.m);
-  });
-  await loadDashDonut('6');
-
-  async function loadDashDonut(months){
-    const sd = await api(`/spending?env=${ENV}&investments=0&months=${months}`);
-    const allCats = sd.categories || [];
-    window.__lastSpendCats = allCats;
-    const catTotal = allCats.reduce((s, c) => s + Number(c.total), 0);
-    // the roll-up is identical to the Spending tab's treemap: same
-    // categories, same denominator — Uncategorized stays in the tail
-    const cats = allCats;
-    const ms = sd.months || [];
-    const frame = months === '0'
-      ? `all time · $${fmtMoney(catTotal)} across ${cats.length} categories`
-      : ms.length
-        ? `${fmtYM(ms[0])} – ${fmtYM(ms[ms.length - 1])} · $${fmtMoney(catTotal)} spent`
-        : 'no categorized spending yet';
-    $('dashCatSub').textContent = frame + ' · top 8 shown, rest roll into Other';
-    const top = cats.slice(0, 8);
-    const restTotal = cats.slice(8).reduce((s, c) => s + Number(c.total), 0);
-    const pieData = top.map(c => ({
-      name: c.name, value: Number(c.total),
-      share: (Number(c.total) / Math.max(1, catTotal) * 100).toFixed(1),
-    }));
-    if (restTotal > 0) pieData.push({
-      name: 'Other', value: restTotal,
-      share: (restTotal / Math.max(1, catTotal) * 100).toFixed(1),
-    });
-    $('dashCategories').innerHTML =
-      `<div id="dashCatPie" style="width:100%;height:215px"></div>`;
-    if (pieData.length) {
-      if (window.__dashPieChart) window.__dashPieChart.dispose();
-      window.__dashPieChart = echarts.init($('dashCatPie'));
-      window.__dashPieChart.setOption({
-        color: PALETTE,
-        tooltip: {
-          trigger: 'item',
-          formatter: p => `${esc(p.name)}<br>$${fmtMoney(p.value)} (${p.data.share}%)`,
-        },
-        series: [{
-          type: 'pie',
-          radius: ['42%', '72%'],
-          center: ['50%', '50%'],
-          itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
-          label: {
-            fontSize: 11, color: '#3c4250',
-            formatter: p => `${p.name}  ${p.data.share}%`,
-          },
-          data: pieData.map(c => c.name === 'Other'
-            ? { ...c, itemStyle: { color: OTHER_COLOR } } : c),
-        }],
-      });
-    }
-  }
+  // The month selector drives the KPI row, the "Spending by category"
+  // donut and the "Cash flow by month" card. Everything else on this page
+  // stays anchored to the newest data: net worth is a point in time, not a
+  // month, and the attention strip is about now, not about October.
+  dashClampMonth();
+  renderDashMonth();
 
   // recent
   $('dashRecent').innerHTML = (d.recent || []).length
     ? d.recent.slice(0, 15).map(txRow).join('')
     : '<span class="muted">no rows yet</span>';
-
-  // one slim status strip: two all-clear cards taking a full row of the
-  // page is dead space — a single line of truth instead
-  const rev = d.review_count || 0;
-  const up = d.unpaired_transfers || [];
-  const statusBits = [];
-  statusBits.push(rev
-    ? `<span class="wait"><b>${pl(rev, "row")}</b> with no category — ` +
-      `<a href="#" onclick="showTab('review');return false">decide the edge cases →</a></span>`
-    : '<span class="ok">✓ everything categorized</span>');
-  bits.push(up.length
-    ? `<span class="wait"><b>${pl(up.length, "unpaired leg")}</b> — ` +
-      `<a href="#" onclick="showTab('transfers');return false">resolve →</a></span>`
-    : `<span class="ok">✓ ${s.transfers_paired ?? 0} transfers paired, no open legs</span>`);
-  if (d.partial && Number(d.partial.prev_income) > 500
-      && Number(d.partial.income) < 0.1 * Number(d.partial.prev_income)) {
-    statusBits.push(`<span class="wait"><b>No income recorded yet</b> ` +
-      `(by day ${d.partial.day} last month: $${fmtMoney(Number(d.partial.prev_income))})` +
-      ` — payroll may post later.</span>`);
-  }
-  // the donut's 'Other' is the long tail (top-8 roll-up) — when it is a
-  // large share, that is the actionable signal, not the uncategorized bucket
-  const allCatsAll = (window.__lastSpendCats || []).slice()
-    .sort((a, b) => Number(b.total) - Number(a.total));
-  if (allCatsAll.length) {
-    const tot = allCatsAll.reduce((x, c) => x + Number(c.total), 0);
-    const tail = allCatsAll.slice(8).reduce((x, c) => x + Number(c.total), 0);
-    if (tot > 0 && tail / tot > 0.15) {
-      statusBits.push(`<span class="muted"><b>${(tail / tot * 100).toFixed(0)}% of ` +
-        `spending sits in ${pl(allCatsAll.length - 8, "small category", "small categories")}</b> ` +
-        `(the “Other” roll-up) — see the Spending tab for the tail.</span>`);
-    }
-  }
-  const lt = d.largest_transfer;
-  if (lt && Math.abs(Number(lt.amount)) >= 5000) {
-    const to = lt.to_account_path ? ` → ${esc(dispPath(lt.to_account_path))}` : '';
-    statusBits.push(`<span class="muted">largest single transfer, last 30 days: ` +
-      `<b>$${fmtMoney(Math.abs(Number(lt.amount)))}</b> ` +
-      `(${esc(dispPath(lt.account_path))}${to}, ${fmtDate(lt.date)})</span>`);
-  }
-  $('dashStatus').innerHTML = statusBits.join('');
 
   // reconciliation: derived opening balances (ledger vs reported balance)
   const opens = d.openings || [];
@@ -1086,26 +1201,6 @@ async function loadDashboard(){
         `<div class="muted">· ${esc(dispPath(o.path))} — opening $${fmtMoney(o.amount)} @ ${esc(o.date)} (reported $${fmtMoney(o.reported)})</div>`).join('') +
       (oWarn.length ? `<div class="err">⚠ ${pl(oWarn.length, "implausible opening")} — shallow history, expected</div>` : '')
     : '<div class="muted">no balance snapshots yet (run a sync)</div>';
-
-  // cash flow by month (newest last, so the latest month is at the bottom)
-  const cf = d.cashflow || {};
-  const cfMonths = Object.keys(cf).sort().slice(-6);
-  $('dashCashflow').innerHTML = cfMonths.length
-    ? cfMonths.map(m => {
-        const row = cf[m];
-        const inc = Number(row.income), exp = Number(row.expense_total);
-        const net = Number(row.net);
-                const isPartial = m === (d.partial && d.partial.month);
-        const top = Object.entries(row.expenses || []).slice(0, 2)
-          .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
-        return `<div class="row" style="justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--line)">` +
-          `<div><b>${fmtYM(m)}${isPartial ? " †" : ""}</b><div class="muted" style="font-size:.8em">${top}</div></div>` +
-          `<div style="text-align:right">` +
-          `<span class="${inc < 1 ? 'muted' : 'ok'}">${inc >= 1 ? '+' : ''}$${fmtMoney(inc)}</span> ` +
-          `<span>−$${fmtMoney(exp)}</span>` +
-          `<div class="${Math.abs(net) < 1 ? 'muted' : 'ok'}" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
-      }).join('')
-    : '<div class="muted">no categorized activity yet</div>';
 
   // accounts: grouped by institution (a flat 19-row list with five
   // $0.00 rows is a spreadsheet, not a dashboard)
