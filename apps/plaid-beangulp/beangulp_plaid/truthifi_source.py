@@ -261,15 +261,19 @@ def _window(oldest: str, newest: str,
     """The date range this run should fetch.
 
     - no floor: first run, the full available range
-    - floor above the bottom: history load in progress — continue below
-      the floor (the first page may re-read the boundary date; row
-      hashes make that a no-op)
+    - floor above the bottom: history load in progress — continue
+      STRICTLY below the floor. The floor date is loaded by definition
+      ("oldest date loaded so far"); re-reading it returns only the
+      already-ingested boundary rows, which pins the floor forever
+      (live stall of 2025-11-10: two boundary rows returned daily,
+      floor never advanced).
     - floor at the bottom: history complete — recent activity only
     """
     if floor is None:
         return oldest, newest
     if floor > oldest:
-        return oldest, floor
+        hi = (date.fromisoformat(floor) - timedelta(days=1)).isoformat()
+        return oldest, max(oldest, hi)
     d = date.fromisoformat(newest) - timedelta(days=RECENT_WINDOW_DAYS)
     return max(oldest, d.isoformat()), newest
 
@@ -285,10 +289,26 @@ def sync(env: str, with_balances: bool = False) -> dict:
     """
     from . import pipeline
     session = tf.open_session()
-    data = session.call_tool("get_accounts", {"include": [
-        "accountId", "providerName", "name", "type", "subType",
-        "maxAvailableDateRange",
-    ]})
+    try:
+        data = session.call_tool("get_accounts", {"include": [
+            "accountId", "providerName", "name", "type", "subType",
+            "maxAvailableDateRange",
+        ]})
+    except tf.TruthifiError as e:
+        if not _is_quota_error(e):
+            raise
+        # the credit allowance is spent before anything can be fetched:
+        # a clean no-op — state untouched, the next run continues
+        st = state.load_state(env)
+        floor = (st.get("items") or {}).get(ITEM_ID, {}).get("cursor")
+        return {
+            "quota_exhausted": True, "accounts": 0, "rows_fetched": 0,
+            "depository": 0, "investment": 0, "stopped_early": True,
+            "floor": floor, "history_complete": False, "balances": 0,
+            "quota_message": str(e),
+            "rows": 0, "posted": 0, "review": 0,
+            "changed": False, "hash": None,
+        }
     accounts = data.get("output", data) if isinstance(data, dict) else data
     if not accounts:
         raise tf.TruthifiError("Truthifi reports no linked accounts")

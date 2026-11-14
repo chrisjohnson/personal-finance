@@ -90,6 +90,7 @@ class MockMcp(BaseHTTPRequestHandler):
     ALL_TXS = _mk_txs()
     quota_calls = 100  # get_transactions calls allowed before a quota error
     tx_calls = 0  # get_transactions calls made (assert windowing)
+    quota_on_accounts = False  # emulate monthly-credit exhaustion
 
     def log_message(self, *args):
         pass
@@ -136,6 +137,15 @@ class MockMcp(BaseHTTPRequestHandler):
             name = msg["params"]["name"]
             args = msg["params"].get("arguments") or {}
             if name == "get_accounts":
+                if MockMcp.quota_on_accounts:
+                    self._json({"jsonrpc": "2.0", "id": msg["id"],
+                                "result": {"isError": True,
+                                           "content": [{"type": "text",
+                                                        "text":
+                                                        "monthly credit "
+                                                        "quota "
+                                                        "exhausted"}]}})
+                    return
                 self._json({"jsonrpc": "2.0", "id": msg["id"], "result": {
                     "content": [{"type": "text",
                                  "text": json.dumps(ACCOUNTS)}]}})
@@ -230,6 +240,17 @@ class TruthifiSourceTests(unittest.TestCase):
          config.ACCOUNTS_MAP_FILE, config.RULES_FILE) = self._old_cfg
         self._tmp.cleanup()
 
+    def test_quota_exhausted_is_a_clean_noop(self):
+        # the monthly allowance is spent before the first fetch: the
+        # sync must report, not raise, and must touch nothing
+        MockMcp.quota_on_accounts = True
+        r = tfs.sync("sandbox")
+        self.assertTrue(r["quota_exhausted"])
+        self.assertEqual(r["rows_fetched"], 0)
+        self.assertFalse(r["changed"])
+        self.assertIsNone(r["hash"])
+        MockMcp.quota_on_accounts = False
+
     def test_sync_full_history(self):
         r = tfs.sync("sandbox")
         self.assertEqual(r["accounts"], 2)
@@ -292,6 +313,23 @@ class TruthifiSourceTests(unittest.TestCase):
         self.assertEqual(MockMcp.tx_calls, 1)
         self.assertTrue(r2["changed"])
         self.assertNotEqual(r2["hash"], full_hash)
+
+    def test_window_excludes_floor_date(self):
+        # regression: an inclusive upper bound re-read the boundary date
+        # forever — the live backfill pinned its floor at 2025-11-10 for
+        # days because the API kept returning the two boundary rows,
+        # which deduped to no-ops and never advanced the floor
+        lo, hi = tfs._window("2025-08-01", "2026-11-14", "2025-11-10")
+        self.assertEqual(lo, "2025-08-01")
+        self.assertEqual(hi, "2025-11-09")
+        # floor one day above the bottom: the window collapses to the
+        # bottom day, not an inverted range
+        lo, hi = tfs._window("2025-08-01", "2026-11-14", "2025-08-02")
+        self.assertEqual((lo, hi), ("2025-08-01", "2025-08-01"))
+        # floor at the bottom: history complete, recent window only
+        lo, hi = tfs._window("2025-08-01", "2026-11-14", "2025-08-01")
+        self.assertGreater(hi, "2025-08-01")
+        self.assertLessEqual(lo, hi)
 
     def test_balance_snapshots_feed_openings(self):
         r = tfs.sync("sandbox", with_balances=True)

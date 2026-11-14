@@ -207,6 +207,11 @@ def cmd_truthifi_sync(args) -> None:
                                  with_balances=args.with_balances)
     except Exception as e:  # surfaced verbatim, including quota stops
         raise SystemExit(f"truthifi sync failed: {e}")
+    if r.get("quota_exhausted"):
+        print(f"truthifi-sync({args.env}): credit quota exhausted — "
+              f"nothing fetched, state unchanged; the next run "
+              f"continues automatically once credits reset")
+        return
     print(f"truthifi-sync({args.env}): {r['accounts']} account(s), "
           f"{r['rows_fetched']} row(s) fetched "
           f"({r['depository']} depository, {r['investment']} investment)")
