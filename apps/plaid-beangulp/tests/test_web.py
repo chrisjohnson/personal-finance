@@ -213,5 +213,143 @@ class TransferEndpointsTests(unittest.TestCase):
         self.assertEqual(status, 404)
 
 
+class DashboardCreditCardTests(unittest.TestCase):
+    """/dashboard's credit_cards contract, on an ISOLATED data store.
+
+    Synthetic throughout (Rule 1): an invented bank, invented amounts,
+    invented dates. One depository and one credit account, two credit
+    balance snapshots on different days, one posted card payment and
+    one card purchase — the minimum that exercises the direction, the
+    dates, the days-since arithmetic and the payload shape together.
+    """
+
+    def setUp(self):
+        import json as _json
+        import tempfile
+        from pathlib import Path
+        from beangulp_plaid import config, pipeline, rawlog, state
+        self.json = _json
+        self._tmp = tempfile.TemporaryDirectory(prefix="pf-webcc-")
+        tmp = Path(self._tmp.name)
+        self._old = (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+                     config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+                     config.PAIRS_FILE)
+        config.OUT_DIR = tmp / "out"
+        config.STATE_DIR = tmp / "state"
+        config.CONFIG_DIR = tmp / "config"
+        config.ACCOUNTS_MAP_FILE = config.CONFIG_DIR / "accounts.json"
+        config.RULES_FILE = config.CONFIG_DIR / "rules.json"
+        config.PAIRS_FILE = config.CONFIG_DIR / "pairs.json"
+        st = state._empty("sandbox")
+        st["items"]["itemA"] = {
+            "access_token": "t", "institution": "Test Bank",
+            "accounts": {
+                "acc1": {"name": "TB Checking", "type": "depository",
+                         "subtype": "checking", "mask": "1111",
+                         "balance": "1000.00", "currency": "USD"},
+                "acc2": {"name": "TB Card", "type": "credit",
+                         "subtype": "credit card", "mask": "2222",
+                         "balance": "412.75", "currency": "USD"},
+            },
+        }
+        state.save_state("sandbox", st)
+        config.save_account_map({
+            "acc1": "Assets:Bank:test:checking",
+            "acc2": "Liabilities:CreditCard:test",
+        })
+        # the payment is a posted negative transfer on the liability
+        # path; the purchase is a positive row (a review row unrulled)
+        rawlog.append_batch("sandbox", "itemA", {
+            "request_id": "r",
+            "added": [
+                {"transaction_id": "pay1", "date": "2026-11-02",
+                 "name": "CARD PAYMENT", "amount": "-327.25",
+                 "account_id": "acc2", "iso_currency_code": "USD"},
+                {"transaction_id": "buy1", "date": "2026-11-05",
+                 "name": "TEST STORE", "amount": "40.00",
+                 "account_id": "acc2", "iso_currency_code": "USD"},
+            ],
+            "modified": [], "removed": [],
+        }, endpoint="transactions/sync")
+        rawlog.append_batch("sandbox", "itemA", {},
+                            endpoint="accounts/get (balance snapshots)",
+                            snapshots=[
+                                {"record_type": "balance_snapshot",
+                                 "snapshot_id": "s1", "account_id": "acc2",
+                                 "balance": "740.00", "currency": "USD",
+                                 "fetched_at": "2026-10-15T09:00:00Z"},
+                                {"record_type": "balance_snapshot",
+                                 "snapshot_id": "s2", "account_id": "acc2",
+                                 "balance": "412.75", "currency": "USD",
+                                 "fetched_at": "2026-11-14T09:00:00Z"},
+                            ])
+        pipeline.recompute("sandbox")
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        from beangulp_plaid import config
+        (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+         config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+         config.PAIRS_FILE) = self._old
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, raw
+
+    def test_dashboard_credit_cards_field(self):
+        status, raw = self._get("/dashboard?env=sandbox")
+        self.assertEqual(status, 200)
+        d = self.json.loads(raw)
+        self.assertIn("credit_cards", d)
+        self.assertEqual(len(d["credit_cards"]), 1)   # the card only
+        e = d["credit_cards"][0]
+        self.assertEqual(e["account_id"], "acc2")
+        self.assertEqual(e["name"], "TB Card")
+        self.assertEqual(e["institution"], "Test Bank")
+        self.assertEqual(e["path"], "Liabilities:CreditCard:test")
+        self.assertEqual(e["balance"], "412.75")
+        self.assertEqual(e["as_of"], "2026-11-14")
+        self.assertEqual(e["prev"], {"balance": "740.00",
+                                     "as_of": "2026-10-15"})
+        self.assertEqual(e["delta"], "-327.25")
+        self.assertEqual(e["reading"], "paying_down")
+        self.assertEqual(e["last_payment"], {"date": "2026-11-02",
+                                             "days_since": 12})
+
+    def test_dashboard_credit_cards_is_absent_when_no_credit_account(self):
+        # the empty state is an empty list, not a missing field: the UI
+        # hides the card rather than showing a placeholder
+        from beangulp_plaid import config, pipeline, state
+        st = state.load_state("sandbox")
+        st["items"]["itemA"]["accounts"] = {
+            k: v for k, v in st["items"]["itemA"]["accounts"].items()
+            if v["type"] != "credit"}
+        state.save_state("sandbox", st)
+        config.save_account_map({"acc1": "Assets:Bank:test:checking"})
+        pipeline.recompute("sandbox")
+        status, raw = self._get("/dashboard?env=sandbox")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.json.loads(raw)["credit_cards"], [])
+
+    def test_served_page_has_the_credit_card_element(self):
+        import beangulp_plaid.web.ui as ui
+        self.assertIn('id="dashCredit"', ui.PAGE)
+        self.assertIn("renderDashCredit", ui.PAGE)
+        status, raw = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'dashCredit', raw)
+
+
 if __name__ == "__main__":
     unittest.main()

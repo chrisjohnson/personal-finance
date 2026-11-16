@@ -64,7 +64,13 @@ PAGE = r"""<!doctype html>
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;
           align-items: start; }
   @media (max-width: 50rem) { .grid2 { grid-template-columns: 1fr; } }
-  .grid2 > .card { margin-bottom: 1rem; }
+  /* A grid track's automatic minimum is its content's min-content width, and
+     an ECharts canvas reports the pixel width it was created at — so the two
+     dashboard cards used to fight over the row: the Investments canvas pinned
+     the right track wide and squeezed the donut card to 386px on some months
+     and 548px on others, which is far too little room for a category label.
+     min-width:0 lets the tracks stay 1fr 1fr and the canvases size to them. */
+  .grid2 > .card { margin-bottom: 1rem; min-width: 0; }
   /* hero + KPIs */
   .hero { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; }
   .hero-label { font-size: .8rem; font-weight: 600; text-transform: uppercase;
@@ -167,6 +173,10 @@ PAGE = r"""<!doctype html>
   .badge.income { background: var(--ok-soft); color: var(--ok); }
   .badge.pending { background: #eef0f4; color: var(--muted); }
   .badge.default { opacity: .75; }
+  /* the credit card's computed reading — a direction, not a verdict */
+  .badge.cc-down { background: var(--ok-soft); color: var(--ok); }
+  .badge.cc-up { background: var(--err-soft); color: var(--err); }
+  .badge.cc-flat { background: #eef0f4; color: var(--muted); }
   .preview { border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
              display: flex; flex-direction: column; background: var(--card); }
   .preview-head { padding: .6rem .9rem; font-size: .85rem; border-bottom: 1px solid var(--line);
@@ -223,6 +233,15 @@ PAGE = r"""<!doctype html>
         <div class="hero-delta" id="heroDelta"></div>
       </div>
       <div class="hero-chart" id="heroNwChart"></div>
+    </div>
+    <!-- credit card status: balance, trend vs the previous snapshot day,
+         days since the last posted payment (hidden when there is no
+         credit-type account) -->
+    <div class="card" id="dashCredit" hidden>
+      <h3 style="margin:0">Credit card</h3>
+      <div class="sub">from balance snapshots and posted payments &middot; the
+        feed carries no due date, so none is invented</div>
+      <div id="dashCreditRows"></div>
     </div>
     <div class="monthnav" id="dashMonthNav" hidden>
       <button class="mini" id="dashMonthPrev" title="Previous month"
@@ -857,6 +876,70 @@ function renderDashMonth(){
   renderDashStatus(DASH, []);
 }
 
+// Credit card status, computed server-side in views.credit_card_status.
+// The feed has no reliable due date, so this says what the data CAN say
+// for each credit-type account: the amount owed and the day it was
+// snapshotted, the change against the previous snapshot day (both dates
+// shown), the direction as a word, and how long ago a payment posted.
+// Every gap is stated rather than skipped — a first snapshot has no
+// trend, and a card with no payment in the log says so.
+function renderDashCredit(d){
+  const cc = d.credit_cards || [];
+  const card = $('dashCredit');
+  card.hidden = !cc.length;
+  if (!cc.length) return;
+  const money = v => '$' + fmtMoney(Math.abs(Number(v)));
+  // a credit balance is the amount OWED, so a negative one is an
+  // overpayment — the bank owing the household. Keep the sign (the hero
+  // composition does too) rather than folding it into a debt.
+  const owed = v => (Number(v) < 0 ? '−' : '') + money(v);
+  const CHIP = {paying_down: '<span class="badge cc-down">paying down</span>',
+                growing: '<span class="badge cc-up">growing</span>',
+                unchanged: '<span class="badge cc-flat">unchanged</span>'};
+  $('dashCreditRows').innerHTML = cc.map((a, i) => {
+    const label = [a.institution, a.name].filter(Boolean).join(' · ')
+      || dispPath(a.path) || 'Credit card';
+    const right = a.balance == null
+      ? '<span class="muted">no balance snapshot yet</span>'
+      : `<b>${owed(a.balance)}</b> ` +
+        `<span class="muted">as of ${fmtDate(a.as_of)}</span>`;
+    let trend = '';
+    if (a.balance != null) {
+      trend = a.prev
+        ? `<span class="${a.reading === 'paying_down' ? 'ok'
+              : a.reading === 'growing' ? 'err' : 'muted'}">` +
+          (a.reading === 'unchanged' ? 'no change'
+           : `${a.reading === 'paying_down' ? 'down' : 'up'} ` +
+             money(a.delta)) +
+          `</span> <span class="muted">from ${money(a.prev.balance)} on ` +
+          `${fmtDate(a.prev.as_of)}</span> ${CHIP[a.reading] || ''}`
+        : '<span class="muted">no prior snapshot to compare yet</span>';
+    }
+    const lp = a.last_payment;
+    const pay = !lp
+      ? '<span class="muted">no payment in the data</span>'
+      : lp.days_since == null
+        ? `Last payment ${fmtDate(lp.date)}`
+        : lp.days_since < 0
+          ? `Payment posted ${pl(-lp.days_since, 'day')} after the last snapshot`
+          : lp.days_since === 0
+            ? `Last payment posted on the snapshot day ` +
+              `<span class="muted">(${fmtDate(lp.date)})</span>`
+            : `${pl(lp.days_since, 'day')} since last payment ` +
+              `<span class="muted">(${fmtDate(lp.date)})</span>`;
+    return `<div style="padding:.5rem 0;${i < cc.length - 1
+        ? 'border-bottom:1px solid var(--line)' : ''}">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <span style="font-weight:600">${esc(label)}</span>
+        <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
+          ${right}</span>
+      </div>
+      ${trend ? `<div style="font-size:.83rem;margin-top:.15rem">${trend}</div>` : ''}
+      <div style="font-size:.83rem;margin-top:.15rem">${pay}</div>
+    </div>`;
+  }).join('');
+}
+
 function renderDashNav(){
   const ms = dashMonths();
   const nav = $('dashMonthNav');
@@ -967,11 +1050,41 @@ function renderDashDonut(){
     ? `${fmtYM(sel)} · $${fmtMoney(catTotal)} spent · top 8 shown, rest roll into Other`
     : `no spending recorded in ${fmtYM(sel)}`;
   if (window.__dashPieChart) { window.__dashPieChart.dispose(); window.__dashPieChart = null; }
+  // Panel round 11: the donut is the primary chart on this tab, and it was
+  // the least legible thing on the page. Half a dozen ~7px leader labels
+  // stacked on top of each other on one side of the ring, and every slice
+  // said only "x%", so reading the actual money meant walking to the
+  // Spending tab. Two changes:
+  //
+  //   - a slice worth >= 5% of the month keeps a leader label, and that
+  //     label now carries the dollar amount next to the share;
+  //   - a slice below that is too thin to label honestly, so it loses its
+  //     leader line and moves to a legend row under the donut, in the same
+  //     idiom as the Spending tab's #spendLegend. The tooltip still has
+  //     full detail for every slice.
+  //
+  // The pie gets more height so the remaining leaders have room to breathe.
+  // Colors, the top-8 + Other roll-up, and the subtext line are untouched.
   $('dashCategories').innerHTML = pieData.length
-    ? `<div id="dashCatPie" style="width:100%;height:215px"></div>`
+    ? `<div id="dashCatPie" style="width:100%;height:300px"></div>` +
+      `<div id="dashCatLegend" style="margin-top:.55rem;display:flex;` +
+      `flex-wrap:wrap;gap:.35rem .9rem"></div>`
     : `<div class="muted" style="padding:4.5rem 0;text-align:center">` +
       `no spending recorded in ${fmtYM(sel)}</div>`;
   if (!pieData.length) return;
+  // the legend lists exactly the slices that lost their leader label; the
+  // swatch color is keyed on rank (the same index the palette is applied in)
+  const small = pieData.map((c, i) => ({ ...c, rank: i }))
+    .filter(c => Number(c.share) < 5);
+  const legend = $('dashCatLegend');
+  legend.style.display = small.length ? 'flex' : 'none';
+  legend.innerHTML = small.map(c =>
+    `<span style="display:inline-flex;align-items:center;gap:.4rem;
+      font-size:.78rem;color:#3c4250">
+      <span style="width:.65rem;height:.65rem;border-radius:3px;
+        background:${c.name === 'Other' ? OTHER_COLOR : PALETTE[c.rank % PALETTE.length]}"></span>
+      ${esc(c.name)} <span class="muted">$${fmtMoney(c.value)} · ${c.share}%</span>
+    </span>`).join('');
   window.__dashPieChart = echarts.init($('dashCatPie'));
   window.__dashPieChart.setOption({
     color: PALETTE,
@@ -984,12 +1097,33 @@ function renderDashDonut(){
       radius: ['42%', '72%'],
       center: ['50%', '50%'],
       itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
-      label: {
-        fontSize: 11, color: '#3c4250',
-        formatter: p => `${p.name}  ${p.data.share}%`,
-      },
-      data: pieData.map(c => c.name === 'Other'
-        ? { ...c, itemStyle: { color: OTHER_COLOR } } : c),
+      // safety net: if two kept labels still collide at some month's
+      // distribution, hide the later one rather than overprint it
+      labelLayout: { hideOverlap: true },
+      data: pieData.map((c, i) => {
+        const share = Number(c.share);
+        const item = {
+          ...c,
+          label: share >= 5
+            ? {
+                show: true, fontSize: 12, color: '#3c4250',
+                // Name over amount+share, not on one line: the card gives a
+                // label about 140px beside the ring, and a single-line
+                // "Name  $x,xxx.xx · y.y%" needs about 200px, so ECharts
+                // truncated it back to "Name ..." — the money hidden all
+                // over again. Two lines fit, and the second line is the same
+                // shape the Spending treemap labels use. `width` is what
+                // lifts ECharts' truncation cap; alignTo/edgeDistance pin
+                // the text to the card edges so it cannot grow back over
+                // the ring.
+                width: 130, alignTo: 'edge', edgeDistance: 8, overflow: 'truncate',
+                formatter: p => `${p.name}\n$${fmtMoney(p.value)} · ${p.data.share}%`,
+              }
+            : { show: false },
+        };
+        return c.name === 'Other'
+          ? { ...item, itemStyle: { color: OTHER_COLOR } } : item;
+      }),
     }],
   });
 }
@@ -1190,6 +1324,10 @@ async function loadDashboard(){
     });
     }
   }
+
+  // credit card status: a point-in-time reading of the snapshots and the
+  // payment log, like the hero — not driven by the month selector
+  renderDashCredit(d);
 
   // The month selector drives the KPI row, the "Spending by category"
   // donut and the "Cash flow by month" card. Everything else on this page

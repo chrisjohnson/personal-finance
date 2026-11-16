@@ -21,10 +21,17 @@ TOP-LEVEL category (``Expenses:Shopping:Amazon`` buckets as
 sub-category sources — paystub withholdings, Amazon breakdowns — slot
 in without view changes) and, optionally, investment outflows
 (fund purchases + fees, bucketed per security).
+
+Credit card status reads each mapped ``credit``-type account from the
+raw balance snapshots (current balance and the change against the
+previous snapshot day) plus the payment rows already in the derived
+log — what the data CAN say about payoff, without inventing a due date
+the aggregators do not provide.
 """
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 
@@ -300,3 +307,144 @@ def portfolio_allocation(rows: list[dict]) -> list[dict]:
         for s, v in sorted(net.items(), key=lambda kv: (-kv[1], kv[0]))
         if v != 0
     ]
+
+
+#: What counts as a card payment. ``pipeline.categorize_all`` books an
+#: inflow to a liability (negative amount) as a transfer leg, and
+#: ``pair_transfers`` relabels it once its counterparty is found — so a
+#: payment is a posted negative transfer on a ``Liabilities:`` path.
+#: A rule-matched refund is an ``expense`` row by classification, so it
+#: is excluded here by construction rather than by a name filter.
+PAYMENT_KINDS = frozenset({"transfer", "transfer-paired"})
+
+
+def _days_between(later: str, earlier: str) -> int | None:
+    """Calendar days from ``earlier`` to ``later`` (both YYYY-MM-DD).
+
+    None when either string is not a real date. Negative is a valid
+    answer and is kept: it means the payment is dated after the
+    snapshot the balance came from, which is honest, not an error.
+    """
+    try:
+        return (date.fromisoformat(later) - date.fromisoformat(earlier)).days
+    except (TypeError, ValueError):
+        return None
+
+
+def credit_card_status(accounts: list[dict], snapshots: list[dict],
+                       rows: list[dict]) -> list[dict]:
+    """Credit-type accounts -> balance, trend vs the previous snapshot
+    day, days since the last posted payment, and a computed reading.
+
+    Derived only — account type from the Plaid ``type`` field (the same
+    bucketing the hero composition uses), balances from the raw
+    balance-snapshot records, payments from the categorized rows. No
+    new data source, no wall clock, exact Decimal, so the result stays a
+    pure function of (raw log, config) like every other view here.
+
+    For each mapped ``credit`` account:
+
+    ``balance`` / ``as_of``
+        the latest snapshot's amount owed and the day it was fetched.
+        ``None`` when the account has no snapshot at all, so the UI can
+        say "no balance snapshot yet" instead of showing a zero.
+    ``prev`` / ``delta`` / ``reading``
+        the latest snapshot on a day STRICTLY earlier than ``as_of``
+        (several same-day syncs collapse to the day's last one), the
+        exact signed change, and its sign as a word: ``paying_down``,
+        ``growing``, ``unchanged``. All ``None`` when there is no
+        earlier snapshot day — a first snapshot has no trend, and
+        pretending otherwise would be a fabricated number.
+    ``last_payment``
+        the newest posted payment row for the account (see
+        ``PAYMENT_KINDS``), with ``days_since`` measured from ``as_of``
+        so the answer does not move when nobody is looking. ``None``
+        when the log holds no payment.
+
+    Sorted by balance magnitude descending, then name, then account id
+    (accounts with no snapshot sort last).
+    """
+    snaps_by_acct: dict[str, list[dict]] = {}
+    for s in snapshots or []:
+        aid = str(s.get("account_id") or "")
+        if aid:
+            snaps_by_acct.setdefault(aid, []).append(s)
+
+    # newest payment per account, decided on (date, row id) so the
+    # answer never depends on the order the rows arrived in
+    pay_by_acct: dict[str, tuple[str, str]] = {}
+    for r in rows or []:
+        if r.get("pending") or r.get("kind") not in PAYMENT_KINDS:
+            continue
+        if not str(r.get("account_path") or "").startswith("Liabilities:"):
+            continue
+        if _dec(r.get("amount")) >= 0:
+            continue  # a charge, not a payment
+        d = str(r.get("date") or "")[:10]
+        if len(d) < 10:
+            continue
+        key = (d, str(r.get("id") or ""))
+        aid = str(r.get("account_id") or "")
+        cur = pay_by_acct.get(aid)
+        if cur is None or key > cur:
+            pay_by_acct[aid] = key
+
+    out: list[dict] = []
+    for a in accounts or []:
+        if str(a.get("type") or "") != "credit" or not a.get("mapped"):
+            continue
+        aid = str(a.get("id") or "")
+        entry = {
+            "account_id": aid,
+            "name": str(a.get("name") or ""),
+            "institution": str(a.get("institution") or ""),
+            "path": str(a.get("path") or ""),
+            "balance": None,
+            "as_of": None,
+            "prev": None,
+            "delta": None,
+            "reading": None,
+            "last_payment": None,
+        }
+        # a snapshot record with no balance carries no information — it
+        # is skipped, never read as a zero the institution never reported
+        ordered = sorted((s for s in snaps_by_acct.get(aid, [])
+                          if s.get("balance") is not None),
+                         key=lambda s: str(s.get("fetched_at") or ""))
+        if ordered:
+            latest = ordered[-1]
+            bal = _dec(latest.get("balance"))
+            as_of = str(latest.get("fetched_at") or "")[:10]
+            entry["balance"] = str(bal)
+            entry["as_of"] = as_of or None
+            earlier = [s for s in ordered
+                       if str(s.get("fetched_at") or "")[:10] < as_of]
+            if earlier:
+                prev = earlier[-1]
+                prev_bal = _dec(prev.get("balance"))
+                prev_as_of = str(prev.get("fetched_at") or "")[:10]
+                delta = bal - prev_bal
+                entry["prev"] = {"balance": str(prev_bal),
+                                 "as_of": prev_as_of}
+                entry["delta"] = str(delta)
+                entry["reading"] = ("paying_down" if delta < 0
+                                    else "growing" if delta > 0
+                                    else "unchanged")
+        pay = pay_by_acct.get(aid)
+        if pay is not None:
+            pdate = pay[0]
+            entry["last_payment"] = {
+                "date": pdate,
+                "days_since": (_days_between(entry["as_of"], pdate)
+                               if entry["as_of"] else None),
+            }
+        out.append(entry)
+
+    def sort_key(e: dict):
+        # no-snapshot accounts last, then biggest balance first
+        missing = 0 if e["balance"] is not None else 1
+        mag = abs(_dec(e["balance"])) if not missing else Decimal(0)
+        return (missing, -mag, e["name"], e["account_id"])
+
+    out.sort(key=sort_key)
+    return out

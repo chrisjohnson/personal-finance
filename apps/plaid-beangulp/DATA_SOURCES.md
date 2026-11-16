@@ -244,3 +244,30 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   changes. `categorized.json` rows now carry `inv_kind` + `security`
   for investment rows (pure function of raw + config; ledger bytes
   unchanged).
+- 2026-11-16: **credit card status view.** The aggregators do not supply
+  a reliable due date or payoff figure for a card, so the dashboard says
+  what the data CAN say rather than inventing one.
+  `views.credit_card_status` is a pure function of (raw log, config)
+  like every other view: for each mapped account whose Plaid `type` is
+  `credit` (the same bucketing the hero composition uses), the current
+  balance is the latest raw balance-snapshot record, dated by that
+  record's `fetched_at` day. The trend compares it against the latest
+  snapshot on a STRICTLY earlier day — several same-day syncs collapse to
+  the day's last one, so an intra-day re-sync never masquerades as a
+  trend — reported as an exact signed Decimal plus both dates and a
+  computed reading (`paying_down` / `growing` / `unchanged`: a direction,
+  not a verdict). A **payment** is a posted (non-pending) negative
+  transfer leg on a `Liabilities:` path — the pipeline's own
+  classification, so a rule-matched refund is excluded by construction
+  rather than by a payee-name filter. Days since the last payment are
+  measured from the snapshot day, never from a wall clock, so the card
+  does not silently change between syncs. Empty states are stated, not
+  skipped: fewer than two distinct snapshot days yields no prior
+  comparison, no qualifying payment row yields no payment line, and a
+  credit account with no snapshot at all — or only snapshot records that
+  carry no balance — is still listed with a null balance so the UI can
+  say "no balance snapshot yet" rather than show a zero the institution
+  never reported. Served as `credit_cards` on the existing
+  `/dashboard` payload (the handler already reads every snapshot for net
+  worth — one raw-log read now feeds both views) and rendered as a slim
+  card under the hero.
