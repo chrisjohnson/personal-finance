@@ -173,6 +173,10 @@ PAGE = r"""<!doctype html>
   .badge.income { background: var(--ok-soft); color: var(--ok); }
   .badge.pending { background: #eef0f4; color: var(--muted); }
   .badge.default { opacity: .75; }
+  /* the credit card's computed reading — a direction, not a verdict */
+  .badge.cc-down { background: var(--ok-soft); color: var(--ok); }
+  .badge.cc-up { background: var(--err-soft); color: var(--err); }
+  .badge.cc-flat { background: #eef0f4; color: var(--muted); }
   .preview { border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
              display: flex; flex-direction: column; background: var(--card); }
   .preview-head { padding: .6rem .9rem; font-size: .85rem; border-bottom: 1px solid var(--line);
@@ -229,6 +233,15 @@ PAGE = r"""<!doctype html>
         <div class="hero-delta" id="heroDelta"></div>
       </div>
       <div class="hero-chart" id="heroNwChart"></div>
+    </div>
+    <!-- credit card status: balance, trend vs the previous snapshot day,
+         days since the last posted payment (hidden when there is no
+         credit-type account) -->
+    <div class="card" id="dashCredit" hidden>
+      <h3 style="margin:0">Credit card</h3>
+      <div class="sub">from balance snapshots and posted payments &middot; the
+        feed carries no due date, so none is invented</div>
+      <div id="dashCreditRows"></div>
     </div>
     <div class="monthnav" id="dashMonthNav" hidden>
       <button class="mini" id="dashMonthPrev" title="Previous month"
@@ -863,6 +876,70 @@ function renderDashMonth(){
   renderDashStatus(DASH, []);
 }
 
+// Credit card status, computed server-side in views.credit_card_status.
+// The feed has no reliable due date, so this says what the data CAN say
+// for each credit-type account: the amount owed and the day it was
+// snapshotted, the change against the previous snapshot day (both dates
+// shown), the direction as a word, and how long ago a payment posted.
+// Every gap is stated rather than skipped — a first snapshot has no
+// trend, and a card with no payment in the log says so.
+function renderDashCredit(d){
+  const cc = d.credit_cards || [];
+  const card = $('dashCredit');
+  card.hidden = !cc.length;
+  if (!cc.length) return;
+  const money = v => '$' + fmtMoney(Math.abs(Number(v)));
+  // a credit balance is the amount OWED, so a negative one is an
+  // overpayment — the bank owing the household. Keep the sign (the hero
+  // composition does too) rather than folding it into a debt.
+  const owed = v => (Number(v) < 0 ? '−' : '') + money(v);
+  const CHIP = {paying_down: '<span class="badge cc-down">paying down</span>',
+                growing: '<span class="badge cc-up">growing</span>',
+                unchanged: '<span class="badge cc-flat">unchanged</span>'};
+  $('dashCreditRows').innerHTML = cc.map((a, i) => {
+    const label = [a.institution, a.name].filter(Boolean).join(' · ')
+      || dispPath(a.path) || 'Credit card';
+    const right = a.balance == null
+      ? '<span class="muted">no balance snapshot yet</span>'
+      : `<b>${owed(a.balance)}</b> ` +
+        `<span class="muted">as of ${fmtDate(a.as_of)}</span>`;
+    let trend = '';
+    if (a.balance != null) {
+      trend = a.prev
+        ? `<span class="${a.reading === 'paying_down' ? 'ok'
+              : a.reading === 'growing' ? 'err' : 'muted'}">` +
+          (a.reading === 'unchanged' ? 'no change'
+           : `${a.reading === 'paying_down' ? 'down' : 'up'} ` +
+             money(a.delta)) +
+          `</span> <span class="muted">from ${money(a.prev.balance)} on ` +
+          `${fmtDate(a.prev.as_of)}</span> ${CHIP[a.reading] || ''}`
+        : '<span class="muted">no prior snapshot to compare yet</span>';
+    }
+    const lp = a.last_payment;
+    const pay = !lp
+      ? '<span class="muted">no payment in the data</span>'
+      : lp.days_since == null
+        ? `Last payment ${fmtDate(lp.date)}`
+        : lp.days_since < 0
+          ? `Payment posted ${pl(-lp.days_since, 'day')} after the last snapshot`
+          : lp.days_since === 0
+            ? `Last payment posted on the snapshot day ` +
+              `<span class="muted">(${fmtDate(lp.date)})</span>`
+            : `${pl(lp.days_since, 'day')} since last payment ` +
+              `<span class="muted">(${fmtDate(lp.date)})</span>`;
+    return `<div style="padding:.5rem 0;${i < cc.length - 1
+        ? 'border-bottom:1px solid var(--line)' : ''}">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <span style="font-weight:600">${esc(label)}</span>
+        <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
+          ${right}</span>
+      </div>
+      ${trend ? `<div style="font-size:.83rem;margin-top:.15rem">${trend}</div>` : ''}
+      <div style="font-size:.83rem;margin-top:.15rem">${pay}</div>
+    </div>`;
+  }).join('');
+}
+
 function renderDashNav(){
   const ms = dashMonths();
   const nav = $('dashMonthNav');
@@ -1247,6 +1324,10 @@ async function loadDashboard(){
     });
     }
   }
+
+  // credit card status: a point-in-time reading of the snapshots and the
+  // payment log, like the hero — not driven by the month selector
+  renderDashCredit(d);
 
   // The month selector drives the KPI row, the "Spending by category"
   // donut and the "Cash flow by month" card. Everything else on this page

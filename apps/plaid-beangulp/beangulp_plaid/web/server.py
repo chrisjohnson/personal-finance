@@ -426,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
                 cashflow = dict(list(
                     views.cashflow_by_month(
                         doc.get("rows") or []).items())[-12:])
+                # one raw-log read feeds both snapshot-driven views
+                snaps = rawlog.all_snapshots(env)
                 self._json({
                     "items": st["items"],
                     "accounts": st["accounts"],
@@ -441,8 +443,12 @@ class Handler(BaseHTTPRequestHandler):
                     # between the oldest and newest month it can speak for
                     "months": _month_span(cashflow),
                     "networth": views.networth_series(
-                        rawlog.all_snapshots(env),
+                        snaps,
                         config.load_account_map()),
+                    # per credit-type account: balance, trend vs the
+                    # previous snapshot day, days since the last payment
+                    "credit_cards": views.credit_card_status(
+                        st["accounts"], snaps, doc.get("rows") or []),
                     "partial": views.partial_month(doc.get("rows") or []),
                     "largest_transfer": _largest_transfer(
                         doc.get("rows") or [], 30),
