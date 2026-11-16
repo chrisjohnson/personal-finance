@@ -64,7 +64,13 @@ PAGE = r"""<!doctype html>
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;
           align-items: start; }
   @media (max-width: 50rem) { .grid2 { grid-template-columns: 1fr; } }
-  .grid2 > .card { margin-bottom: 1rem; }
+  /* A grid track's automatic minimum is its content's min-content width, and
+     an ECharts canvas reports the pixel width it was created at — so the two
+     dashboard cards used to fight over the row: the Investments canvas pinned
+     the right track wide and squeezed the donut card to 386px on some months
+     and 548px on others, which is far too little room for a category label.
+     min-width:0 lets the tracks stay 1fr 1fr and the canvases size to them. */
+  .grid2 > .card { margin-bottom: 1rem; min-width: 0; }
   /* hero + KPIs */
   .hero { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; }
   .hero-label { font-size: .8rem; font-weight: 600; text-transform: uppercase;
@@ -967,11 +973,41 @@ function renderDashDonut(){
     ? `${fmtYM(sel)} · $${fmtMoney(catTotal)} spent · top 8 shown, rest roll into Other`
     : `no spending recorded in ${fmtYM(sel)}`;
   if (window.__dashPieChart) { window.__dashPieChart.dispose(); window.__dashPieChart = null; }
+  // Panel round 11: the donut is the primary chart on this tab, and it was
+  // the least legible thing on the page. Half a dozen ~7px leader labels
+  // stacked on top of each other on one side of the ring, and every slice
+  // said only "x%", so reading the actual money meant walking to the
+  // Spending tab. Two changes:
+  //
+  //   - a slice worth >= 5% of the month keeps a leader label, and that
+  //     label now carries the dollar amount next to the share;
+  //   - a slice below that is too thin to label honestly, so it loses its
+  //     leader line and moves to a legend row under the donut, in the same
+  //     idiom as the Spending tab's #spendLegend. The tooltip still has
+  //     full detail for every slice.
+  //
+  // The pie gets more height so the remaining leaders have room to breathe.
+  // Colors, the top-8 + Other roll-up, and the subtext line are untouched.
   $('dashCategories').innerHTML = pieData.length
-    ? `<div id="dashCatPie" style="width:100%;height:215px"></div>`
+    ? `<div id="dashCatPie" style="width:100%;height:300px"></div>` +
+      `<div id="dashCatLegend" style="margin-top:.55rem;display:flex;` +
+      `flex-wrap:wrap;gap:.35rem .9rem"></div>`
     : `<div class="muted" style="padding:4.5rem 0;text-align:center">` +
       `no spending recorded in ${fmtYM(sel)}</div>`;
   if (!pieData.length) return;
+  // the legend lists exactly the slices that lost their leader label; the
+  // swatch color is keyed on rank (the same index the palette is applied in)
+  const small = pieData.map((c, i) => ({ ...c, rank: i }))
+    .filter(c => Number(c.share) < 5);
+  const legend = $('dashCatLegend');
+  legend.style.display = small.length ? 'flex' : 'none';
+  legend.innerHTML = small.map(c =>
+    `<span style="display:inline-flex;align-items:center;gap:.4rem;
+      font-size:.78rem;color:#3c4250">
+      <span style="width:.65rem;height:.65rem;border-radius:3px;
+        background:${c.name === 'Other' ? OTHER_COLOR : PALETTE[c.rank % PALETTE.length]}"></span>
+      ${esc(c.name)} <span class="muted">$${fmtMoney(c.value)} · ${c.share}%</span>
+    </span>`).join('');
   window.__dashPieChart = echarts.init($('dashCatPie'));
   window.__dashPieChart.setOption({
     color: PALETTE,
@@ -984,12 +1020,33 @@ function renderDashDonut(){
       radius: ['42%', '72%'],
       center: ['50%', '50%'],
       itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 2 },
-      label: {
-        fontSize: 11, color: '#3c4250',
-        formatter: p => `${p.name}  ${p.data.share}%`,
-      },
-      data: pieData.map(c => c.name === 'Other'
-        ? { ...c, itemStyle: { color: OTHER_COLOR } } : c),
+      // safety net: if two kept labels still collide at some month's
+      // distribution, hide the later one rather than overprint it
+      labelLayout: { hideOverlap: true },
+      data: pieData.map((c, i) => {
+        const share = Number(c.share);
+        const item = {
+          ...c,
+          label: share >= 5
+            ? {
+                show: true, fontSize: 12, color: '#3c4250',
+                // Name over amount+share, not on one line: the card gives a
+                // label about 140px beside the ring, and a single-line
+                // "Name  $x,xxx.xx · y.y%" needs about 200px, so ECharts
+                // truncated it back to "Name ..." — the money hidden all
+                // over again. Two lines fit, and the second line is the same
+                // shape the Spending treemap labels use. `width` is what
+                // lifts ECharts' truncation cap; alignTo/edgeDistance pin
+                // the text to the card edges so it cannot grow back over
+                // the ring.
+                width: 130, alignTo: 'edge', edgeDistance: 8, overflow: 'truncate',
+                formatter: p => `${p.name}\n$${fmtMoney(p.value)} · ${p.data.share}%`,
+              }
+            : { show: false },
+        };
+        return c.name === 'Other'
+          ? { ...item, itemStyle: { color: OTHER_COLOR } } : item;
+      }),
     }],
   });
 }
