@@ -191,6 +191,40 @@ PAGE = r"""<!doctype html>
   a:hover { text-decoration: underline; }
   footer { margin-top: 2rem; font-size: .78rem; color: var(--muted);
            font-variant-numeric: tabular-nums; text-align: center; }
+  /* completeness: progress bar + month×account heatmap */
+  .cmpbar { height: .55rem; border-radius: 99px; background: #e9ebf0;
+            overflow: hidden; margin-top: .35rem; }
+  .cmpbar > div { height: 100%; background: var(--ok); border-radius: 99px;
+                  min-width: 0; }
+  .cmpdot { display: inline-block; width: .65rem; height: .65rem;
+            border-radius: 3px; vertical-align: baseline; }
+  .cmpscroll { overflow-x: auto; padding-bottom: .3rem; }
+  .cmpgrid { display: grid; gap: 3px; min-width: max-content; }
+  .cmprowlabel { min-width: 15rem; max-width: 15rem; padding-right: .6rem;
+                 font-size: .78rem; line-height: 1.3; }
+  .cmprowlabel .nm { font-weight: 600; display: block; overflow: hidden;
+                     text-overflow: ellipsis; white-space: nowrap; }
+  .cmprowlabel .pt { color: var(--muted); font-size: .7rem; display: block;
+                     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmphead { font-size: .6rem; color: var(--muted); text-align: center;
+             font-variant-numeric: tabular-nums; line-height: 1.2;
+             align-self: end; }
+  .cmpcell { width: 1.55rem; height: 1.55rem; border-radius: 4px; }
+  .cmpcell.verified { background: var(--ok); }
+  .cmpcell.live { background: #2563eb; }
+  .cmpcell.statement { background: #d97706; }
+  .cmpcell.gap { background: #e4e7ec; border: 1px dashed #aeb5c2; }
+  .cmpcell.current { background: repeating-linear-gradient(45deg,
+       #b9c0cc 0 3px, #e8ebf0 3px 6px); }
+  .cmpcell.none { background: transparent; }
+  .cmplegend { display: inline-flex; align-items: center; gap: .3rem;
+               color: var(--muted); white-space: nowrap; }
+  .goalcard { border: 1px solid var(--line); border-radius: 12px;
+              padding: .7rem .95rem; margin-bottom: .6rem; background: var(--card); }
+  .goalcard summary { cursor: pointer; font-size: .8rem; color: var(--muted); }
+  .goalcard pre { margin: .5rem 0 0; font-size: .76rem; background: #0000000a;
+                  padding: .6rem .8rem; border-radius: 8px; overflow-x: auto;
+                  white-space: pre-wrap; }
 </style>
 <script src="/static/echarts.min.js"></script>
 </head>
@@ -206,6 +240,7 @@ PAGE = r"""<!doctype html>
 <nav id="tabs">
   <button data-tab="dashboard" class="on">Dashboard</button>
   <button data-tab="spending">Spending</button>
+  <button data-tab="completeness">Completeness</button>
   <button data-tab="accounts">Accounts</button>
   <button data-tab="transfers">Transfers</button>
   <button data-tab="review">Review</button>
@@ -281,7 +316,11 @@ PAGE = r"""<!doctype html>
       <div class="card">
         <div class="row" style="justify-content:space-between">
           <h3 style="margin:0">Recent activity</h3>
-          <button class="ghost" onclick="showTab('ledger')">History</button>
+          <div class="row" style="gap:.7rem">
+            <a href="#" onclick="showTab('completeness');return false"
+               style="font-size:.83rem;font-weight:600">Completeness →</a>
+            <button class="ghost" onclick="showTab('ledger')">History</button>
+          </div>
         </div>
         <div id="dashRecent" style="margin-top:.5rem"></div>
       </div>
@@ -378,6 +417,44 @@ PAGE = r"""<!doctype html>
     </div>
   </div>
 </div>
+
+<!-- COMPLETENESS (data-coverage heatmap + goals) -->
+<section id="tab-completeness" class="view">
+  <div class="card">
+    <div class="hero" style="align-items:flex-start">
+      <div style="min-width:15rem">
+        <div class="hero-label">100% verified</div>
+        <div class="hero-num" id="cmpThrough" style="font-size:2rem">—</div>
+        <div class="sub" id="cmpThroughSub" style="margin:0"></div>
+      </div>
+      <div style="flex:1;min-width:17rem">
+        <div class="row" style="justify-content:space-between;font-size:.85rem">
+          <span class="muted">verified share of all in-scope account-months</span>
+          <b id="cmpPct" style="font-variant-numeric:tabular-nums">—</b>
+        </div>
+        <div class="cmpbar"><div id="cmpBarFill" style="width:0"></div></div>
+        <div class="row" id="cmpCounts" style="gap:1rem;margin-top:.55rem;font-size:.8rem"></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div>
+        <h3 style="margin:0">Coverage heatmap</h3>
+        <div class="sub" id="cmpHeatSub"></div>
+      </div>
+      <div class="row" id="cmpLegend" style="gap:.8rem;font-size:.74rem;flex-wrap:wrap;justify-content:flex-end"></div>
+    </div>
+    <div id="cmpHeat" class="cmpscroll"></div>
+  </div>
+  <div class="card">
+    <h3>Goals</h3>
+    <div class="sub">what would move the heatmap: download the bank statements
+      behind live-only months; chase a source for months neither feed reaches.
+      The newest data month is never a goal — its statement cannot exist yet.</div>
+    <div id="cmpGoals"></div>
+  </div>
+</section>
 
 <!-- ACCOUNTS (management) -->
 <section id="tab-accounts" class="view">
@@ -682,6 +759,7 @@ function showTab(name){
     s.classList.toggle('on', s.id === 'tab-' + name));
   if (name === 'dashboard') loadDashboard();
   if (name === 'spending') loadSpending();
+  if (name === 'completeness') loadCompleteness();
   if (name === 'accounts') { loadItems(); loadAccounts(); }
   if (name === 'rules') { loadRules(); loadPreview(); }
   if (name === 'review') loadReview();
@@ -701,7 +779,9 @@ function setEnv(env){
   document.querySelectorAll('#envtoggle button').forEach(b =>
     b.classList.toggle('on', b.dataset.env === env));
   poll();
-  if (document.querySelector('section.view.on')?.id === 'tab-dashboard') loadDashboard();
+  const on = document.querySelector('section.view.on')?.id;
+  if (on === 'tab-dashboard') loadDashboard();
+  if (on === 'tab-completeness') loadCompleteness();
 }
 document.querySelectorAll('#envtoggle button').forEach(b =>
   b.addEventListener('click', () => setEnv(b.dataset.env)));
@@ -2051,6 +2131,130 @@ function closeSpendDialog(){ $('spendDialog').hidden = true; }
 $('spendDialog').addEventListener('click', e => {
   if (e.target === $('spendDialog')) closeSpendDialog();
 });
+
+/* --- completeness (data-coverage heatmap + goals) ------------------------------ */
+
+const CMP_STATUS = {
+  verified:  { label: 'verified',       text: 'live feed + bank statement' },
+  live:      { label: 'live only',      text: 'the statement for this month is still owed' },
+  statement: { label: 'statement only', text: 'the statement covers it, no live rows' },
+  gap:       { label: 'gap',            text: 'neither source reaches this month' },
+  current:   { label: 'current',        text: 'newest data month — its statement cannot exist yet' },
+  none:      { label: 'no data',        text: 'outside this account\u2019s data span' },
+};
+const CMP_COLORS = { verified: 'var(--ok)', live: '#2563eb', statement: '#d97706',
+                     gap: '#e4e7ec', current: '#cdd3dc', none: 'transparent' };
+
+async function loadCompleteness(){
+  let d;
+  try { d = await api(`/completeness?env=${ENV}`); }
+  catch(e){ $('cmpHeat').innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  renderCompleteness(d);
+}
+
+function renderCompleteness(d){
+  const o = d.overall || {};
+  const months = d.months || [];
+  const current = d.current_month || null;
+  const prev = months.length > 1 ? months[months.length - 2] : null;
+  // the headline claim, stated honestly: the contiguous run of months
+  // where every account with data is double-attested, reaching the
+  // month before the newest data month (None until such a run exists)
+  if (o.verified_through && prev) {
+    $('cmpThrough').textContent =
+      `${fmtYM(o.verified_through)} → ${fmtYM(prev)}`;
+    $('cmpThroughSub').textContent =
+      `every account with data is verified from ${fmtYM(o.verified_through)} ` +
+      `through ${fmtYM(prev)}` +
+      (current ? ` · ${fmtYM(current)} is the newest data month — its ` +
+       'statement cannot exist yet' : '');
+  } else {
+    $('cmpThrough').textContent = '—';
+    $('cmpThroughSub').textContent =
+      'no month is verified across every account yet — the goals below drain this';
+  }
+  const pct = Number(o.pct || '0');
+  $('cmpPct').textContent = `${o.pct || '0.00'}%`;
+  $('cmpBarFill').style.width = `${Math.min(100, Math.max(0, pct))}%`;
+  const dot = c => `<span class="cmpdot" style="background:${c};` +
+    (c === '#e4e7ec' ? 'border:1px dashed #aeb5c2;' : '') + '"></span>';
+  $('cmpCounts').innerHTML =
+    `<span>${dot(CMP_COLORS.verified)} ${o.verified || 0} verified</span>` +
+    `<span>${dot(CMP_COLORS.live)} ${o.live_only || 0} live only</span>` +
+    `<span>${dot(CMP_COLORS.statement)} ${o.statement_only || 0} statement only</span>` +
+    `<span>${dot(CMP_COLORS.gap)} ${o.gap || 0} gap</span>` +
+    `<span class="muted">${(d.goals || []).length} open goal(s)</span>`;
+
+  // legend: every cell color the heatmap can paint, named
+  $('cmpLegend').innerHTML = Object.keys(CMP_STATUS).map(k =>
+    `<span class="cmplegend"><span class="cmpcell ${k}" ` +
+    `style="width:.8rem;height:.8rem;display:inline-block"></span>` +
+    `${CMP_STATUS[k].label}</span>`).join('');
+
+  const heat = $('cmpHeat');
+  if (!months.length){
+    $('cmpHeatSub').textContent = '';
+    heat.innerHTML = '<span class="muted">no data in this environment yet — ' +
+      'sync a source or import a bank CSV first.</span>';
+  } else {
+    $('cmpHeatSub').textContent =
+      `${fmtYM(months[0])} – ${fmtYM(months[months.length - 1])} · ` +
+      `${(d.accounts || []).length} account(s) · hover a cell for detail`;
+    const cols = `15rem repeat(${months.length}, 1.55rem)`;
+    let html = `<div class="cmpgrid" style="grid-template-columns:${cols}">`;
+    html += '<div></div>' + months.map(m => {
+      const [y, mm] = m.split('-');
+      return `<div class="cmphead" title="${esc(fmtYM(m))}">` +
+        `${MONTHS[+mm - 1] || mm}<br>${y.slice(2)}</div>`;
+    }).join('');
+    for (const a of d.accounts || []) {
+      const badge = a.verified_through
+        ? ` <span class="badge cat" title="verified from ` +
+          `${esc(fmtYM(a.verified_through))} through the month before ` +
+          `the newest data month">✓ ${esc(fmtYM(a.verified_through))} →</span>` : '';
+      html += `<div class="cmprowlabel" title="${esc(a.name)} · ${esc(a.path || 'unmapped')}">` +
+        `<span class="nm">${esc(a.name)}</span>` +
+        `<span class="pt">${esc(dispPath(a.path) || 'unmapped')}</span>${badge}</div>`;
+      html += months.map(m => {
+        const s = CMP_STATUS[(a.cells || {})[m]] ? (a.cells || {})[m] : 'none';
+        const tip = `${fmtYM(m)} · ${a.name} · ${CMP_STATUS[s].label} — ` +
+          CMP_STATUS[s].text;
+        return `<div class="cmpcell ${s}" title="${esc(tip)}"></div>`;
+      }).join('');
+    }
+    heat.innerHTML = html + '</div>';
+  }
+
+  // goals: one card per (account, kind), collapsed month ranges, and a
+  // generic CLI hint (placeholders only — Rule 1 keeps real names out)
+  const goals = d.goals || [];
+  const hint =
+    `# 1. download the account's statement CSVs from the bank's website\n` +
+    `# 2. import them into the raw log (idempotent — re-imports dedup):\n` +
+    `python3 -m beangulp_plaid --env <env> csv-import <statements.csv> \\\n` +
+    `  --item <source-item-id> --account <account-slug> \\\n` +
+    `  --name "<Account Name>" --type <depository|credit|investment> \\\n` +
+    `  --map <mapping.json>\n` +
+    `# for months no live source reaches, link that source first:\n` +
+    `#   the Accounts tab (Plaid Link) or: python3 -m beangulp_plaid backfill`;
+  $('cmpGoals').innerHTML = goals.length ? goals.map(g => {
+    const ranges = (g.ranges || []).map(r => r[0] === r[1]
+      ? fmtYM(r[0]) : `${fmtYM(r[0])} – ${fmtYM(r[1])}`).join(', ');
+    const kindBadge = g.kind === 'statements-needed'
+      ? '<span class="badge transfer">statements needed</span>'
+      : '<span class="badge nocat">no data</span>';
+    return `<div class="goalcard">` +
+      `<div class="row" style="justify-content:space-between">` +
+      `<span><b>${esc(g.name)}</b> ${kindBadge}</span>` +
+      `<span class="muted" style="font-size:.8rem">${pl(g.months, 'month')}</span></div>` +
+      `<div class="kv" style="margin-top:.25rem">${esc(ranges)}</div>` +
+      `<details style="margin-top:.4rem"><summary>how to fill this in</summary>` +
+      `<pre>${esc(hint)}</pre></details></div>`;
+  }).join('')
+    : '<div class="allclear">Nothing owed — every in-scope month is ' +
+      'verified by both the live feed and a statement.</div>';
+}
+
 
 async function loadReview(){
   let d;

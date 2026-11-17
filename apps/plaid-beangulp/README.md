@@ -111,6 +111,13 @@ the LAN, or pass `--bind 127.0.0.1`). Tabs:
   stats, last recompute hash), top categories, recent activity with category
   badges, the needs-review count, the transfer pair status, and your
   connections.
+- **Completeness** — the data-coverage heatmap: per account and month,
+  whether the live feed (Plaid/Truthifi) and the bank-statement CSVs both
+  attest that month (verified), only one does, or neither does (gap). The
+  newest data month is marked *current* — its statement cannot exist yet.
+  Below the map: how far back the 100%-verified record goes, overall
+  progress, and a draining goal list (statements to download, sources to
+  connect) with the `csv-import` command to run.
 - **Accounts** — your banks (connect, disconnect), and the Plaid account →
   beancount path mapping (edit per row, or draft paths for unmapped
   accounts).

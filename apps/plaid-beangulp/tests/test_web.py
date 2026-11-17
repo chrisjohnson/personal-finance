@@ -1,20 +1,36 @@
 """Web server contract tests: status/headers over a live socket.
 
-Only exercises endpoints that are pure (no config/state reads), so no
-isolation is needed: / (static UI page) and /healthz (fixed payload).
+The pure endpoints (/ static UI page, /healthz fixed payload) read no
+stores, but the request logger writes out/server.log — so every class
+here points the app's dirs at temp storage: the real data stores are
+never touched (operating protocol, tier 3).
 """
 
 import http.client
 import threading
 import unittest
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 from beangulp_plaid.web.server import Handler
 
 
 class WebServerTests(unittest.TestCase):
+    """Pure static/ping endpoints over a live socket.
+
+    The endpoints themselves read no stores, but the request logger
+    writes out/server.log — so even these tests point config.OUT_DIR at
+    a temp dir: the app's real data stores are never touched
+    (operating protocol, tier 3).
+    """
+
     @classmethod
     def setUpClass(cls):
+        import tempfile
+        from beangulp_plaid import config
+        cls._tmp = tempfile.TemporaryDirectory(prefix="pf-webpure-")
+        cls._old_out = config.OUT_DIR
+        config.OUT_DIR = Path(cls._tmp.name) / "out"
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever,
@@ -23,8 +39,11 @@ class WebServerTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        from beangulp_plaid import config
+        config.OUT_DIR = cls._old_out
         cls.httpd.shutdown()
         cls.httpd.server_close()
+        cls._tmp.cleanup()
 
     def _request(self, method, path):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -349,6 +368,150 @@ class DashboardCreditCardTests(unittest.TestCase):
         status, raw = self._get("/")
         self.assertEqual(status, 200)
         self.assertIn(b'dashCredit', raw)
+
+
+class CompletenessEndpointTests(unittest.TestCase):
+    """GET /completeness contract on an ISOLATED synthetic store.
+
+    One live item (two accounts) and one source=='csv' item whose
+    statements attest the checking account and cover a statement-only
+    account — the minimum that produces every cell status. The handler
+    must be read-only: no Plaid calls (the fixture token would fail
+    loudly), no state writes, no derived files.
+    """
+
+    def setUp(self):
+        import json as _json
+        import tempfile
+        from pathlib import Path
+        from beangulp_plaid import config, rawlog, state
+        self.json = _json
+        self._tmp = tempfile.TemporaryDirectory(prefix="pf-webcmp-")
+        tmp = Path(self._tmp.name)
+        self._old = (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+                     config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+                     config.PAIRS_FILE)
+        config.OUT_DIR = tmp / "out"
+        config.STATE_DIR = tmp / "state"
+        config.CONFIG_DIR = tmp / "config"
+        config.ACCOUNTS_MAP_FILE = config.CONFIG_DIR / "accounts.json"
+        config.RULES_FILE = config.CONFIG_DIR / "rules.json"
+        config.PAIRS_FILE = config.CONFIG_DIR / "pairs.json"
+        st = state._empty("sandbox")
+        st["items"]["itemA"] = {
+            "access_token": "t", "institution": "Test Bank",
+            "accounts": {
+                "acc1": {"name": "TB Checking", "type": "depository",
+                         "subtype": "checking", "mask": "1111",
+                         "balance": "100.00", "currency": "USD"},
+                "acc2": {"name": "TB Savings", "type": "depository",
+                         "subtype": "savings", "mask": "2222",
+                         "balance": "200.00", "currency": "USD"},
+            },
+        }
+        st["items"]["itemCSV"] = {
+            "access_token": None, "institution": "Old Broker",
+            "linked": "csv-import", "cursor": None, "source": "csv",
+            "accounts": {
+                "stmtacc": {"name": "Old Statement Acct",
+                            "type": "investment", "subtype": None,
+                            "mask": None, "balance": None,
+                            "currency": "USD"},
+            },
+        }
+        state.save_state("sandbox", st)
+        config.save_account_map({"acc1": "Assets:Bank:test:checking"})
+        rawlog.append_batch("sandbox", "itemA", {
+            "request_id": "r",
+            "added": [
+                {"transaction_id": "a1", "date": "2026-01-10",
+                 "name": "PAYROLL", "amount": "-900.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "a2", "date": "2026-02-10",
+                 "name": "PAYROLL", "amount": "-900.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "a3", "date": "2026-03-10",
+                 "name": "PAYROLL", "amount": "-900.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "a4", "date": "2026-04-05",
+                 "name": "PAYROLL", "amount": "-900.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "b1", "date": "2026-01-15",
+                 "name": "TRANSFER IN", "amount": "-50.00",
+                 "account_id": "acc2", "iso_currency_code": "USD"},
+                {"transaction_id": "b2", "date": "2026-03-15",
+                 "name": "TRANSFER IN", "amount": "-50.00",
+                 "account_id": "acc2", "iso_currency_code": "USD"},
+            ],
+            "modified": [], "removed": [],
+        }, endpoint="transactions/sync")
+        rawlog.append_batch("sandbox", "itemCSV", {
+            "request_id": "r",
+            "added": [
+                {"transaction_id": "c1", "date": "2026-01-20",
+                 "name": "STATEMENT ROW", "amount": "10.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "c2", "date": "2026-02-20",
+                 "name": "STATEMENT ROW", "amount": "10.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "c3", "date": "2026-03-20",
+                 "name": "STATEMENT ROW", "amount": "10.00",
+                 "account_id": "acc1", "iso_currency_code": "USD"},
+                {"transaction_id": "d1", "date": "2026-01-05",
+                 "name": "STATEMENT ROW", "amount": "10.00",
+                 "account_id": "stmtacc", "iso_currency_code": "USD"},
+                {"transaction_id": "d2", "date": "2026-03-25",
+                 "name": "STATEMENT ROW", "amount": "10.00",
+                 "account_id": "stmtacc", "iso_currency_code": "USD"},
+            ],
+            "modified": [], "removed": [],
+        }, endpoint="transactions/sync")
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        from beangulp_plaid import config
+        (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+         config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+         config.PAIRS_FILE) = self._old
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._tmp.cleanup()
+
+    def _get(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        return resp.status, raw
+
+    def test_completeness_payload_contract(self):
+        status, raw = self._get("/completeness?env=sandbox")
+        self.assertEqual(status, 200)
+        d = self.json.loads(raw)
+        for key in ("months", "current_month", "accounts", "goals",
+                    "overall"):
+            self.assertIn(key, d)
+        self.assertEqual(d["months"], ["2026-01", "2026-02", "2026-03",
+                                       "2026-04"])
+        self.assertEqual(d["current_month"], "2026-04")
+        by_id = {a["id"]: a for a in d["accounts"]}
+        self.assertEqual(by_id["acc1"]["cells"]["2026-01"], "verified")
+        self.assertEqual(by_id["acc1"]["cells"]["2026-04"], "current")
+        self.assertEqual(by_id["acc2"]["cells"]["2026-02"], "gap")
+        self.assertEqual(by_id["stmtacc"]["cells"]["2026-02"], "statement")
+        self.assertIn("verified_through", d["overall"])
+        self.assertIn("pct", d["overall"])
+
+    def test_index_has_the_completeness_tab_marker(self):
+        status, raw = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'data-tab="completeness"', raw)
+        self.assertIn(b'id="tab-completeness"', raw)
 
 
 if __name__ == "__main__":

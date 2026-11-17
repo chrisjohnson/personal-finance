@@ -373,6 +373,44 @@ class Handler(BaseHTTPRequestHandler):
                     doc.get("rows") or [],
                     months=months if months > 0 else 9999,
                     include_investments=qs.get("investments", "0") == "1"))
+            elif path == "/completeness":
+                # Read-only view of how far back the double-attested
+                # record goes: state + raw log only — no API calls, no
+                # state writes, no derived files.
+                st = state.load_state(env)
+                mappings = config.load_account_map()
+                # source kind per item, decided from state: the synthetic
+                # CSV items carry source == "csv"; Plaid/Truthifi items
+                # are the live feed.
+                item_kind = {
+                    item_id: ("csv" if item.get("source") == "csv"
+                              else "live")
+                    for item_id, item in st["items"].items()
+                }
+                # the account list, same shape the /accounts handler
+                # builds (minus its API refresh — this view must not
+                # touch the network)
+                accounts = []
+                for item_id, item in sorted(st["items"].items()):
+                    for acct_id, brief in sorted(
+                            (item.get("accounts") or {}).items()):
+                        accounts.append({
+                            "id": acct_id,
+                            "item_id": item_id,
+                            "institution": item.get("institution"),
+                            **brief,
+                            "path": mappings.get(acct_id),
+                            "mapped": acct_id in mappings,
+                        })
+                # fold the raw log into account -> item -> months, then
+                # merge each item's months into its source-kind bucket
+                coverage: dict[str, dict[str, set]] = {}
+                for acct_id, per_item in rawlog.source_coverage(env).items():
+                    merged = {"live": set(), "csv": set()}
+                    for item_id, months in per_item.items():
+                        merged[item_kind.get(item_id, "live")] |= months
+                    coverage[acct_id] = merged
+                self._json(views.completeness_view(accounts, coverage))
             elif path == "/transfers":
                 doc = self._derived_doc(env)
                 # paired: one ROW per pair — both legs, so the list shows

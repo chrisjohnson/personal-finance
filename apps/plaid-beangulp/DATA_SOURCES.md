@@ -299,3 +299,51 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   would be noise dressed as insight. Served as `pace` on the existing
   `/dashboard` payload and appended to the Spent KPI caption — one place,
   not two, so the number cannot disagree with itself.
+- 2026-11-17: **completeness view (gamified data coverage).** The live
+  feeds (Plaid, Truthifi) deliver data in realtime but only as far back
+  as each link reaches; bank-statement CSVs carry the history the feeds
+  never will. The two sources attest each other, so at any moment the
+  household's coverage is partial in known ways — and "where are the
+  gaps, and what do I do next" became a first-class view: the
+  **Completeness** tab (`GET /completeness`). Decisions:
+
+  - **Month-level coverage semantics.** `rawlog.source_coverage(env)`
+    folds the raw log (deterministic replay order) into
+    account → item → set(YYYY-MM) of months each source's transaction
+    stream touches; `removed` rows are excluded exactly as the replay
+    fold excludes them, and balance snapshots are *not* transaction
+    coverage (a balance on a day is not activity in a month). A month
+    is **statement-backed** when the account's CSV date span covers it:
+    a statement reaching March–September attests every month between,
+    including a no-activity month. The live source gets no span-fill —
+    a month the feed has no rows for is precisely a month it has not
+    delivered.
+  - **verified = live AND statement-backed.** The heatmap paints each
+    account×month cell verified / live-only / statement-only / gap
+    (neither, inside the account's own first..last data span) / current
+    / no-data (outside the span). `verified_through` is the start of
+    the contiguous verified run that reaches the month before the
+    newest data month — how far back the double-attested record goes
+    without holes, per account and household-wide (the household claim
+    is decided only by accounts that have data at all).
+  - **The newest data month is `current` and out of scope** for goals
+    and progress counts: the statement for a month still in progress
+    cannot exist yet, so counting it would be a goal nobody can
+    complete. "Current" is the newest month present in the data, never
+    a wall clock — the view stays a pure function of (raw log, state)
+    like every other view, byte-stable over unchanged data.
+  - **Goal kinds.** live-only months drain as `statements-needed`
+    (download that statement; consecutive months collapse to one
+    range); gap months are `no-data` (no source reaches there yet).
+    Progress is exact-Decimal: verified ÷ in-scope cells at two
+    decimals, never float noise.
+  - **Import stays CLI.** The page shows a generic `csv-import` command
+    hint (placeholders only — Rule 1); it does not upload files or
+    drive the import from the browser. The view is computed at request
+    time from the raw log + state — no new derived files, no state
+    writes, no API calls.
+  - **Cross-source row-level dedup remains the documented, not-yet-
+    implemented policy** (Plaid wins over CSV, per the 2026-11-09
+    entry). This view measures *coverage* per source, not row identity:
+    a month attested by both sources is verified regardless of whether
+    the individual rows were ever deduped.
