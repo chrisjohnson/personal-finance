@@ -28,6 +28,13 @@ previous snapshot day) plus the payment rows already in the derived
 log — what the data CAN say about payoff, without inventing a due date
 the aggregators do not provide.
 
+Spend pace answers "am I spending too much?" without asking anyone for a
+budget: it projects the current partial month to a full month at the
+rate so far and compares that projection against the same month last
+year and the mean of the three months before it. The baselines are the
+household's own history, so the signal needs no configuration to exist
+(a budget input can layer on top of it later).
+
 Completeness folds per-account per-source month coverage (live feed vs
 bank-statement CSV) into a month×account status matrix with
 "verified through" dates, a draining goal list, and overall progress —
@@ -36,8 +43,9 @@ how far back the double-attested record goes and where the gaps are.
 
 from __future__ import annotations
 
+import calendar
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 
 def _dec(value) -> Decimal:
@@ -453,6 +461,138 @@ def credit_card_status(accounts: list[dict], snapshots: list[dict],
 
     out.sort(key=sort_key)
     return out
+
+
+def _days_in_month(year: int, month: int) -> int:
+    """Calendar days in ``YYYY-MM``, leap years included.
+
+    Stdlib ``calendar.monthrange`` rather than a hand-rolled table, so the
+    29-Feb case is the standard library's problem and not ours.
+    """
+    return calendar.monthrange(year, month)[1]
+
+
+#: A projection this close to the baseline is noise, not a trend: three
+#: months of personal spending swings by more than ten percent on its own.
+PACE_IN_LINE_PCT = Decimal(10)
+
+
+def spend_pace(rows: list[dict]) -> dict | None:
+    """Budget-lite "am I spending too much?" signal, from history alone.
+
+    No budget is configured, requested, or invented. The baseline is the
+    household's own past spending, so the answer is a comparison rather
+    than a target. Pure function of the rows: no wall clock (the "current"
+    month is the newest month in the data), exact ``Decimal`` throughout,
+    byte-stable over unchanged input.
+
+    **Projection.** The newest month is usually mid-month, so its raw
+    total cannot be read against a full month. ``projected`` scales what
+    has been spent through day ``D`` to the whole month at the same rate::
+
+        projected = spent * days_in_month / day
+
+    where ``spent`` and ``day`` come from :func:`partial_month` and
+    ``days_in_month`` from :func:`_days_in_month`. It is labelled a
+    projection because that is all it is: a month that front-loads its
+    rent projects high, and nothing here pretends otherwise.
+
+    **Baselines.** ``yoy`` is the same calendar month last year, when the
+    data has any rows for it. ``avg3`` is the mean expense total of the
+    three calendar months immediately before the current one.
+
+    **Gap rule.** A month with no rows at all is a hole in the data, not a
+    $0 month, and is excluded from the average instead of averaged as
+    zero — averaged as zero it drags the baseline down, so every month
+    after the hole reads as overspending. ``months`` lists the three
+    calendar months considered and ``months_used`` the ones that had
+    data, so what was left out stays visible; when none had data ``avg3``
+    is ``None`` and no baseline is claimed at all. A month that does have
+    rows totalling $0 of expenses IS a real zero and does count.
+
+    **Comparison.** ``delta_pct`` is ``((projected - base) / base) * 100``
+    computed at full precision and quantized to 0.1 (ROUND_HALF_UP) for
+    display; it is ``None`` when ``base`` is 0, since there is no
+    percentage of zero to report. ``direction`` reads the quantized value:
+    above ``+10`` is ``'above'``, below ``-10`` is ``'below'``, anything
+    inside ±10 is ``'in_line'``. A zero baseline with positive projected
+    spend is ``'above'`` with no percentage; both zero is ``'in_line'``.
+
+    Returns ``None`` when there is no dated, non-pending row to speak for
+    the present — the same condition under which :func:`partial_month`
+    declines — and also when the newest row carries a date that cannot be
+    a real day of a real month (see the guard below). Amounts are strings,
+    as in every other view here.
+    """
+    part = partial_month(rows)
+    if part is None:
+        return None
+    month = str(part["month"])
+    year, mon = int(month[:4]), int(month[5:7])
+    day = int(part["day"])
+    if not 1 <= mon <= 12 or day < 1:
+        # A date like 2026-00-05 or 2026-11-00 is not a real day of a real
+        # month. partial_month tolerates such a row (it only compares and
+        # indexes), but this view divides by `day` and asks monthrange for
+        # `mon`, so decline instead of raising: one malformed record must
+        # not turn /dashboard into a 500 that the views beside it survive.
+        return None
+    days = _days_in_month(year, mon)
+    spent = _dec(part["spent"])
+    projected = spent * Decimal(days) / Decimal(day)
+
+    cf = cashflow_by_month(rows)
+
+    def compare(base: Decimal) -> tuple[Decimal | None, str]:
+        """``(delta_pct | None, direction)`` for projected vs one baseline."""
+        if base == 0:
+            return (None, "in_line" if projected == 0 else "above")
+        pct = ((projected - base) / base * Decimal(100)).quantize(
+            Decimal("0.1"), ROUND_HALF_UP)
+        direction = ("above" if pct > PACE_IN_LINE_PCT
+                     else "below" if pct < -PACE_IN_LINE_PCT
+                     else "in_line")
+        return (pct, direction)
+
+    # (a) the same month last year — only if the data reaches back that far
+    yoy: dict | None = None
+    yoy_ym = f"{year - 1:04d}-{mon:02d}"
+    if yoy_ym in cf:
+        pct, direction = compare(_dec(cf[yoy_ym]["expense_total"]))
+        yoy = {"month": yoy_ym,
+               "total": cf[yoy_ym]["expense_total"],
+               "delta_pct": None if pct is None else str(pct),
+               "direction": direction}
+
+    # (b) the mean of the three calendar months before this one, over the
+    # months that have data (see the gap rule in the docstring)
+    avg3: dict | None = None
+    prev_ym = (f"{year:04d}-{mon - 1:02d}" if mon > 1
+               else f"{year - 1:04d}-12")
+    window = _month_range(prev_ym, 3)
+    used = [ym for ym in window if ym in cf]
+    if used:
+        total = sum((_dec(cf[ym]["expense_total"]) for ym in used),
+                    Decimal(0))
+        average = total / Decimal(len(used))
+        pct, direction = compare(average)
+        avg3 = {"months": window,
+                "months_used": used,
+                # stored quantized for display; compared at full precision
+                "average": str(average.quantize(Decimal("0.01"),
+                                                ROUND_HALF_UP)),
+                "delta_pct": None if pct is None else str(pct),
+                "direction": direction}
+
+    return {
+        "month": month,
+        "day": day,
+        "days": days,
+        "spent": str(spent),
+        "projected": str(projected.quantize(Decimal("0.01"), ROUND_HALF_UP)),
+        "yoy": yoy,
+        "avg3": avg3,
+    }
 
 
 # ---------------------------------------------------------------------------

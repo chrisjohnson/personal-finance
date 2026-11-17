@@ -471,3 +471,205 @@ class CreditCardStatusTests(unittest.TestCase):
 
     def test_credit_card_empty_inputs(self):
         self.assertEqual(views.credit_card_status([], [], []), [])
+
+
+def pace_rows(*pairs):
+    """(date, amount) pairs -> categorized expense rows, one per pair."""
+    return [row(d, a, "Expenses:Groceries") for d, a in pairs]
+
+
+class PaceTests(unittest.TestCase):
+    """spend_pace: the budget-lite projection and its two baselines.
+
+    Synthetic throughout (Rule 1) — invented months, invented round
+    amounts, nothing read out of ``out/`` or ``data/``.
+    """
+
+    # --- the projection itself -----------------------------------------
+
+    def test_projection_scales_day_to_full_month(self):
+        rows = pace_rows(("2026-11-04", "120.00"),
+                         ("2026-11-10", "180.00"))
+        p = views.spend_pace(rows)
+        self.assertEqual(p["month"], "2026-11")
+        self.assertEqual(p["day"], 10)
+        self.assertEqual(p["days"], 30)
+        self.assertEqual(p["spent"], "300.00")
+        # 300.00 in 10 of 30 days projects to 900.00 at the same rate
+        self.assertEqual(p["projected"], "900.00")
+
+    def test_leap_year_february_projection(self):
+        # 2028 is a leap year: day 10 of 29, not of 28
+        rows = pace_rows(("2028-02-10", "100.00"))
+        p = views.spend_pace(rows)
+        self.assertEqual((p["day"], p["days"]), (10, 29))
+        self.assertEqual(p["projected"], "290.00")   # 100.00 * 29 / 10
+        # 2000 is a leap year (divisible by 400), 2100 is not (by 100 only)
+        self.assertEqual(views.spend_pace(
+            pace_rows(("2000-02-10", "100.00")))["days"], 29)
+        self.assertEqual(views.spend_pace(
+            pace_rows(("2100-02-10", "100.00")))["days"], 28)
+        self.assertEqual(views.spend_pace(
+            pace_rows(("2026-02-10", "100.00")))["projected"], "280.00")
+
+    def test_full_month_projects_to_itself(self):
+        # day == days: the projection is the month's own total, and it is
+        # still labelled a projection rather than passed off as final
+        rows = pace_rows(("2026-11-30", "300.00"))
+        p = views.spend_pace(rows)
+        self.assertEqual((p["day"], p["days"]), (30, 30))
+        self.assertEqual(p["projected"], "300.00")
+
+    def test_pending_rows_do_not_move_the_projection(self):
+        rows = pace_rows(("2026-11-10", "300.00"))
+        # a pending charge dated later would drag day 10 out to day 28 and
+        # add 500.00 of spending if it were counted
+        rows.append(row("2026-11-28", "500.00", "Expenses:Groceries",
+                        "pending", pending=True))
+        p = views.spend_pace(rows)
+        self.assertEqual(p["day"], 10)
+        self.assertEqual(p["spent"], "300.00")
+        self.assertEqual(p["projected"], "900.00")
+
+    # --- baselines: presence, gaps, and honest absence ------------------
+
+    def test_year_boundary_baselines_cross_the_year(self):
+        rows = pace_rows(
+            ("2026-01-15", "300.00"),    # current partial month: day 15 of 31
+            ("2025-01-20", "400.00"),    # the same month last year
+            ("2025-10-05", "200.00"),    # the three months before January,
+            ("2025-11-05", "300.00"),    # all of them in the prior year
+            ("2025-12-05", "400.00"),
+        )
+        p = views.spend_pace(rows)
+        self.assertEqual(p["month"], "2026-01")
+        self.assertEqual(p["projected"], "620.00")   # 300.00 * 31 / 15
+        self.assertEqual(p["yoy"]["month"], "2025-01")
+        self.assertEqual(p["yoy"]["total"], "400.00")
+        self.assertEqual(p["yoy"]["delta_pct"], "55.0")     # 620 vs 400
+        self.assertEqual(p["yoy"]["direction"], "above")
+        self.assertEqual(p["avg3"]["months"],
+                         ["2025-10", "2025-11", "2025-12"])
+        self.assertEqual(p["avg3"]["months_used"],
+                         ["2025-10", "2025-11", "2025-12"])
+        self.assertEqual(p["avg3"]["average"], "300.00")
+        self.assertEqual(p["avg3"]["delta_pct"], "106.7")   # 620 vs 300
+        self.assertEqual(p["avg3"]["direction"], "above")
+
+    def test_no_history_month_still_projects(self):
+        # the first month ever synced: there is nothing to compare against,
+        # so the signal says so instead of fabricating a baseline
+        rows = pace_rows(("2026-11-10", "300.00"))
+        p = views.spend_pace(rows)
+        self.assertEqual(p["projected"], "900.00")
+        self.assertIsNone(p["yoy"])
+        self.assertIsNone(p["avg3"])
+
+    def test_all_zero_history_absent_months_are_not_averaged_as_zero(self):
+        # the Dec-2025–Jun-2026 shape: the months before the current one
+        # hold no rows at all. Averaging them as $0 would report a $0
+        # baseline and call the current month a runaway.
+        rows = pace_rows(("2026-07-10", "300.00"))
+        p = views.spend_pace(rows)
+        self.assertIsNone(p["avg3"])
+        self.assertIsNone(p["yoy"])
+        self.assertEqual(p["days"], 31)
+        self.assertEqual(p["projected"], "930.00")   # 300.00 * 31 / 10
+
+    def test_gap_month_is_excluded_from_the_average(self):
+        rows = pace_rows(
+            ("2026-11-10", "300.00"),    # projected 900.00
+            ("2026-08-05", "200.00"),
+            # September has no rows at all: a data gap, not a $0 month
+            ("2026-10-05", "400.00"),
+        )
+        p = views.spend_pace(rows)
+        self.assertEqual(p["avg3"]["months"],
+                         ["2026-08", "2026-09", "2026-10"])
+        self.assertEqual(p["avg3"]["months_used"], ["2026-08", "2026-10"])
+        self.assertEqual(p["avg3"]["average"], "300.00")    # (200 + 400) / 2
+        self.assertEqual(p["avg3"]["delta_pct"], "200.0")   # 900 vs 300
+        self.assertEqual(p["avg3"]["direction"], "above")
+
+    def test_month_with_rows_but_no_expense_is_a_real_zero(self):
+        rows = pace_rows(("2026-11-10", "300.00"))
+        # August has a payroll row and no spending: present in the data,
+        # so it counts as a genuine $0 month rather than a gap
+        rows.append(row("2026-08-01", "-1000.00", "Income:Salary", "income"))
+        p = views.spend_pace(rows)
+        self.assertEqual(p["avg3"]["months_used"], ["2026-08"])
+        self.assertEqual(p["avg3"]["average"], "0.00")
+        # zero baseline with a positive projection: above, no ratio to quote
+        self.assertEqual(p["avg3"]["direction"], "above")
+        self.assertIsNone(p["avg3"]["delta_pct"])
+
+    def test_zero_projected_against_zero_baseline_is_in_line(self):
+        rows = [row("2026-10-01", "-500.00", "Income:Salary", "income"),
+                row("2026-11-10", "-5.00", "Income:Refunds", "income")]
+        p = views.spend_pace(rows)
+        self.assertEqual(p["spent"], "0")
+        self.assertEqual(p["projected"], "0.00")
+        self.assertEqual(p["avg3"]["average"], "0.00")
+        self.assertIsNone(p["avg3"]["delta_pct"])
+        self.assertEqual(p["avg3"]["direction"], "in_line")
+
+    # --- the ±10% band -------------------------------------------------
+
+    def test_direction_bands_around_ten_percent(self):
+        # one prior month with data, 100.00 of spending, so the baseline is
+        # exactly 100.00 and each percentage is readable by hand.
+        # Current month: day 15 of 30, so projected = spent * 2.
+        base = pace_rows(("2026-10-05", "100.00"))
+        for spent, projected, pct, direction in [
+            ("60.00", "120.00", "20.0", "above"),
+            ("55.00", "110.00", "10.0", "in_line"),   # exactly +10 is in line
+            ("50.00", "100.00", "0.0", "in_line"),
+            ("45.00", "90.00", "-10.0", "in_line"),   # exactly -10 is in line
+            ("44.00", "88.00", "-12.0", "below"),
+        ]:
+            with self.subTest(spent=spent):
+                p = views.spend_pace(base + pace_rows(("2026-11-15", spent)))
+                self.assertEqual(p["projected"], projected)
+                self.assertEqual(p["avg3"]["average"], "100.00")
+                self.assertEqual(p["avg3"]["delta_pct"], pct)
+                self.assertEqual(p["avg3"]["direction"], direction)
+
+    # --- purity ---------------------------------------------------------
+
+    def test_pure_and_byte_stable(self):
+        rows = pace_rows(("2026-11-10", "300.00"),
+                         ("2026-10-05", "200.00"),
+                         ("2026-09-05", "150.00"),
+                         ("2025-11-05", "175.00"))
+        a = json.dumps(views.spend_pace(rows), sort_keys=True)
+        b = json.dumps(views.spend_pace(rows), sort_keys=True)
+        c = json.dumps(views.spend_pace(list(reversed(rows))), sort_keys=True)
+        self.assertEqual(a, b)
+        self.assertEqual(a, c)
+
+    def test_empty_input_returns_none(self):
+        self.assertIsNone(views.spend_pace([]))
+        # a store whose only rows are pending has no present to speak for
+        self.assertIsNone(views.spend_pace(
+            [row("2026-11-10", "50.00", "Expenses:Groceries", "pending",
+                 pending=True)]))
+
+    def test_malformed_date_declines_rather_than_raising(self):
+        # partial_month tolerates a date that is not a real day of a real
+        # month (it only compares and indexes), but the projection divides
+        # by the day and asks monthrange for the month. Neither may turn
+        # /dashboard into a 500 the neighbouring views survive.
+        for bad in ("2026-11-00",   # day 00 -> would divide by zero
+                    "2026-00-05"):  # month 00 -> monthrange would raise
+            with self.subTest(date=bad):
+                self.assertIsNotNone(views.partial_month(
+                    [row(bad, "10.00", "Expenses:Groceries")]))
+                self.assertIsNone(views.spend_pace(
+                    [row(bad, "10.00", "Expenses:Groceries")]))
+        # a malformed row that is not the newest does not blind the view:
+        # the newest good date still decides the present (its day is <=
+        # the newest day, so partial_month folds it in as it always has --
+        # amount 0.00 here keeps this assertion about the guard alone)
+        mixed = pace_rows(("2026-11-10", "300.00"))
+        mixed.append(row("2026-11-00", "0.00", "Expenses:Groceries"))
+        self.assertEqual(views.spend_pace(mixed)["projected"], "900.00")

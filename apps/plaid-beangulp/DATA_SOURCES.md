@@ -271,6 +271,34 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   `/dashboard` payload (the handler already reads every snapshot for net
   worth — one raw-log read now feeds both views) and rendered as a slim
   card under the hero.
+- 2026-11-17: **spend pace view (budget-lite).** The app could answer
+  "what did I spend" but not "am I spending too much", because the only
+  comparisons were raw month-over-month numbers. Deliberately **no budget
+  input**: nobody is asked for a figure, so the baseline is the household's
+  own history and the signal works from the first sync.
+  `views.spend_pace` is a pure function of the rows like every other view
+  — no wall clock (the "current" month is the newest month in the data),
+  exact `Decimal`, byte-stable. It composes `partial_month` and
+  `cashflow_by_month` rather than re-deriving either, so there is one
+  source of truth for what "spent so far this month" means.
+  The **projection** is `spent * days_in_month / day`, with
+  `days_in_month` from stdlib `calendar.monthrange` (leap-year correct);
+  it is labelled a projection wherever it is shown, because a month that
+  front-loads its rent genuinely projects high and the view does not
+  pretend otherwise. Two baselines: the same calendar month last year, and
+  the mean of the three calendar months before the current one. The **gap
+  rule** is the load-bearing decision: a month with no rows is a hole in
+  the data, not a $0 month, so it is excluded from the average and
+  reported (`months` vs `months_used`) rather than averaged as zero —
+  averaged as zero the gap drags the baseline down and inflates every
+  later "over pace" claim out of nothing but missing data. A month that has rows totalling $0 of expenses
+  IS a real zero and does count. `delta_pct` is `None` when the baseline
+  is zero (no percentage of zero exists); `direction` is `above` /
+  `below` / `in_line` with a ±10% band, because three months of personal
+  spending swings by more than that on its own and calling it a trend
+  would be noise dressed as insight. Served as `pace` on the existing
+  `/dashboard` payload and appended to the Spent KPI caption — one place,
+  not two, so the number cannot disagree with itself.
 - 2026-11-17: **completeness view (gamified data coverage).** The live
   feeds (Plaid, Truthifi) deliver data in realtime but only as far back
   as each link reaches; bank-statement CSVs carry the history the feeds

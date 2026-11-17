@@ -488,6 +488,9 @@ class Handler(BaseHTTPRequestHandler):
                     "credit_cards": views.credit_card_status(
                         st["accounts"], snaps, doc.get("rows") or []),
                     "partial": views.partial_month(doc.get("rows") or []),
+                    # budget-lite pace: the partial month projected to a
+                    # full one, against last year and the 3-month mean
+                    "pace": views.spend_pace(doc.get("rows") or []),
                     "largest_transfer": _largest_transfer(
                         doc.get("rows") or [], 30),
                     "portfolio": views.portfolio_allocation(
