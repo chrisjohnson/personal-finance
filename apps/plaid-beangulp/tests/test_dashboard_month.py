@@ -435,8 +435,10 @@ class DashboardPaceGapContractTests(_PaceStoreCase):
     Same store as DashboardPaceContractTests minus August, so the three
     calendar months considered are 2026-08 (no rows), 2026-09 (400.00) and
     2026-10 (500.00): the mean is (400.00 + 500.00) / 2 = 450.00, and
-    900.00 projects 100.0% above it. Averaging the gap as zero would have
-    reported a 266.67 mean and a flattering, wrong 237.5%.
+    900.00 projects 100.0% above it. Zero-filling the gap instead would
+    have divided (0.00 + 400.00 + 500.00) by 3 for a 300.00 mean, and
+    reported the month 200.0% over pace — a false alarm raised by nothing
+    but a hole in the data.
     """
 
     ADDED = PACE_ADDED

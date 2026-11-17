@@ -653,3 +653,23 @@ class PaceTests(unittest.TestCase):
         self.assertIsNone(views.spend_pace(
             [row("2026-11-10", "50.00", "Expenses:Groceries", "pending",
                  pending=True)]))
+
+    def test_malformed_date_declines_rather_than_raising(self):
+        # partial_month tolerates a date that is not a real day of a real
+        # month (it only compares and indexes), but the projection divides
+        # by the day and asks monthrange for the month. Neither may turn
+        # /dashboard into a 500 the neighbouring views survive.
+        for bad in ("2026-11-00",   # day 00 -> would divide by zero
+                    "2026-00-05"):  # month 00 -> monthrange would raise
+            with self.subTest(date=bad):
+                self.assertIsNotNone(views.partial_month(
+                    [row(bad, "10.00", "Expenses:Groceries")]))
+                self.assertIsNone(views.spend_pace(
+                    [row(bad, "10.00", "Expenses:Groceries")]))
+        # a malformed row that is not the newest does not blind the view:
+        # the newest good date still decides the present (its day is <=
+        # the newest day, so partial_month folds it in as it always has --
+        # amount 0.00 here keeps this assertion about the guard alone)
+        mixed = pace_rows(("2026-11-10", "300.00"))
+        mixed.append(row("2026-11-00", "0.00", "Expenses:Groceries"))
+        self.assertEqual(views.spend_pace(mixed)["projected"], "900.00")

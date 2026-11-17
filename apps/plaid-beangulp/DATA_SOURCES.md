@@ -290,8 +290,8 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
   rule** is the load-bearing decision: a month with no rows is a hole in
   the data, not a $0 month, so it is excluded from the average and
   reported (`months` vs `months_used`) rather than averaged as zero —
-  otherwise a sync gap reads as a miracle of thrift and inflates every
-  later "over pace" claim. A month that has rows totalling $0 of expenses
+  averaged as zero the gap drags the baseline down and inflates every
+  later "over pace" claim out of nothing but missing data. A month that has rows totalling $0 of expenses
   IS a real zero and does count. `delta_pct` is `None` when the baseline
   is zero (no percentage of zero exists); `direction` is `above` /
   `below` / `in_line` with a ±10% band, because three months of personal

@@ -498,12 +498,12 @@ def spend_pace(rows: list[dict]) -> dict | None:
 
     **Gap rule.** A month with no rows at all is a hole in the data, not a
     $0 month, and is excluded from the average instead of averaged as
-    zero — otherwise a sync gap reads as a miracle of thrift. ``months``
-    lists the three calendar months considered and ``months_used`` the
-    ones that had data, so what was left out stays visible; when none had
-    data ``avg3`` is ``None`` and no baseline is claimed at all. A month
-    that does have rows totalling $0 of expenses IS a real zero and does
-    count.
+    zero — averaged as zero it drags the baseline down, so every month
+    after the hole reads as overspending. ``months`` lists the three
+    calendar months considered and ``months_used`` the ones that had
+    data, so what was left out stays visible; when none had data ``avg3``
+    is ``None`` and no baseline is claimed at all. A month that does have
+    rows totalling $0 of expenses IS a real zero and does count.
 
     **Comparison.** ``delta_pct`` is ``((projected - base) / base) * 100``
     computed at full precision and quantized to 0.1 (ROUND_HALF_UP) for
@@ -515,7 +515,9 @@ def spend_pace(rows: list[dict]) -> dict | None:
 
     Returns ``None`` when there is no dated, non-pending row to speak for
     the present — the same condition under which :func:`partial_month`
-    declines. Amounts are strings, as in every other view here.
+    declines — and also when the newest row carries a date that cannot be
+    a real day of a real month (see the guard below). Amounts are strings,
+    as in every other view here.
     """
     part = partial_month(rows)
     if part is None:
@@ -523,10 +525,15 @@ def spend_pace(rows: list[dict]) -> dict | None:
     month = str(part["month"])
     year, mon = int(month[:4]), int(month[5:7])
     day = int(part["day"])
+    if not 1 <= mon <= 12 or day < 1:
+        # A date like 2026-00-05 or 2026-11-00 is not a real day of a real
+        # month. partial_month tolerates such a row (it only compares and
+        # indexes), but this view divides by `day` and asks monthrange for
+        # `mon`, so decline instead of raising: one malformed record must
+        # not turn /dashboard into a 500 that the views beside it survive.
+        return None
     days = _days_in_month(year, mon)
     spent = _dec(part["spent"])
-    # day is at least 1: partial_month derives it from a real date's
-    # day-of-month, so the divisor can never be zero
     projected = spent * Decimal(days) / Decimal(day)
 
     cf = cashflow_by_month(rows)
