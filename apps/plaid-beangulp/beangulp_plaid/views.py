@@ -27,6 +27,11 @@ raw balance snapshots (current balance and the change against the
 previous snapshot day) plus the payment rows already in the derived
 log — what the data CAN say about payoff, without inventing a due date
 the aggregators do not provide.
+
+Completeness folds per-account per-source month coverage (live feed vs
+bank-statement CSV) into a month×account status matrix with
+"verified through" dates, a draining goal list, and overall progress —
+how far back the double-attested record goes and where the gaps are.
 """
 
 from __future__ import annotations
@@ -448,3 +453,235 @@ def credit_card_status(accounts: list[dict], snapshots: list[dict],
 
     out.sort(key=sort_key)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Completeness: how much of the household's history is covered, per source
+# ---------------------------------------------------------------------------
+
+#: Cell statuses the completeness matrix can hold. A month is one of:
+#: ``verified`` (live AND statement), ``live`` (live only — the statement
+#: is still owed), ``statement`` (statement only), ``gap`` (neither,
+#: inside the account's own data span), ``current`` (the newest data
+#: month — its statement cannot exist yet), ``none`` (outside the
+#: account's span: the account had no data to cover that month).
+COMPLETENESS_STATUSES = ("verified", "live", "statement", "gap",
+                        "current", "none")
+
+
+def _prev_month(ym: str) -> str:
+    y, m = int(ym[:4]), int(ym[5:7])
+    return f"{y - 1:04d}-12" if m == 1 else f"{y:04d}-{m - 1:02d}"
+
+
+def _months_between(start_ym: str, end_ym: str) -> list[str]:
+    """Every calendar month from start_ym to end_ym inclusive, oldest
+    first (empty when start is after end)."""
+    out = []
+    cur = start_ym
+    while cur <= end_ym:
+        out.append(cur)
+        y, m = int(cur[:4]), int(cur[5:7])
+        cur = f"{y + 1:04d}-01" if m == 12 else f"{y:04d}-{m + 1:02d}"
+    return out
+
+
+def _collapse_months(months: list[str]) -> list[list[str]]:
+    """Sorted month list -> [[start, end], …] runs of consecutive months.
+    A lone month collapses to [m, m]."""
+    runs: list[list[str]] = []
+    for m in sorted(set(months)):
+        if runs and runs[-1][1] == _prev_month(m):
+            runs[-1][1] = m
+        else:
+            runs.append([m, m])
+    return runs
+
+
+def completeness_view(accounts: list[dict],
+                      coverage: dict[str, dict[str, set]]) -> dict:
+    """Accounts + per-source month coverage -> the completeness matrix.
+
+    A pure function of (raw log, state) folded into its inputs — no wall
+    clock, no writes, byte-stable over unchanged data. The "current
+    month" is the newest month present in the data (the app's
+    data-driven window convention), never today's date.
+
+    ``accounts``: the account list the /accounts handler builds — dicts
+    with ``id``, ``name``, ``institution``, ``type``, ``path``,
+    ``mapped``. ``coverage``: ``{account_id: {'live': set(YYYY-MM),
+    'csv': set(YYYY-MM)}}`` — months each source's transaction stream
+    touches for that account.
+
+    Semantics (see the DATA_SOURCES.md decisions log, 2026-11-17):
+
+    - A month is **statement-backed** when the account's CSV date span
+      covers it: a bank statement that reaches from March to September
+      attests to every month between, even a month with no rows (a
+      statement with no activity is still a statement). The live source
+      gets no such span-fill — a month Plaid has no rows for is a month
+      Plaid has not delivered, which is exactly the gap being measured.
+    - **verified** = live AND statement-backed.
+    - The newest data month is **current** (when the account has data
+      there) and is excluded from goals and progress counts: the
+      statement for a month still in progress cannot exist yet, so
+      counting it would be a goal nobody can complete.
+    - ``verified_through`` (per account) is the oldest month M before
+      the current one such that every month from M through the month
+      before the current one is verified — the start of the contiguous
+      double-attested run that reaches the present, i.e. how far back
+      the verified record goes. None when the month before the current
+      one is not verified (the run is empty).
+    - ``verified_through`` (overall) is the household-wide version of
+      the same walk: the oldest M such that every account that has any
+      data at all is verified for every month from M through the month
+      before the current one.
+    - Goals: an account's in-scope ``live`` months are a
+      ``statements-needed`` goal (download those statements); its
+      ``gap`` months are a ``no-data`` goal (neither source reaches
+      there). Consecutive months collapse to [start, end] ranges, one
+      goal per account per kind.
+
+    Output is JSON-serializable with deterministic ordering: months
+    oldest→newest, accounts in input order, goals sorted by account
+    name then kind.
+    """
+    # normalize coverage: live months as-is; csv months span-filled.
+    # Accounts are deduped by id (first occurrence wins): the same real
+    # account can be listed under two items — the live one and the CSV
+    # item whose statements attest it — and the heatmap shows one row.
+    live_by: dict[str, set[str]] = {}
+    csv_by: dict[str, set[str]] = {}
+    seen_ids: set[str] = set()
+    acct_rows: list[dict] = []
+    for a in accounts or []:
+        aid = str(a.get("id") or "")
+        if aid in seen_ids:
+            continue
+        seen_ids.add(aid)
+        acct_rows.append(a)
+        cov = coverage.get(aid) or {}
+        live = {str(m) for m in (cov.get("live") or set())}
+        raw_csv = {str(m) for m in (cov.get("csv") or set())}
+        csv = (set(_months_between(min(raw_csv), max(raw_csv)))
+               if raw_csv else set())
+        live_by[aid] = live
+        csv_by[aid] = csv
+
+    all_months = set()
+    for aid in live_by:
+        all_months |= live_by[aid] | csv_by[aid]
+    # global gap-filled axis: every calendar month from the oldest to
+    # the newest month the data touches (a month nobody has rows for is
+    # still a month on the map — that is how a gap becomes visible)
+    months = (_months_between(min(all_months), max(all_months))
+              if all_months else [])
+    current = months[-1] if months else None
+
+    out_accounts: list[dict] = []
+    goals: list[dict] = []
+    counts = {"verified": 0, "live_only": 0, "statement_only": 0, "gap": 0}
+    # per-account cell lookup for the overall pass: aid -> {month: status}
+    cells_by: dict[str, dict[str, str]] = {}
+    has_data: list[str] = []
+
+    for a in acct_rows:
+        aid = str(a.get("id") or "")
+        live, csv = live_by[aid], csv_by[aid]
+        own = live | csv
+        first = min(own) if own else None
+        last = max(own) if own else None
+        cells: dict[str, str] = {}
+        for m in months:
+            if first is None or m < first or m > last:
+                cells[m] = "none"
+            elif m == current:
+                cells[m] = "current"
+            elif m in live and m in csv:
+                cells[m] = "verified"
+            elif m in live:
+                cells[m] = "live"
+            elif m in csv:
+                cells[m] = "statement"
+            else:
+                cells[m] = "gap"
+        cells_by[aid] = cells
+        if own:
+            has_data.append(aid)
+
+        # verified_through: oldest M < current with M..month-before-
+        # current all verified (walk back from the month before current
+        # while the run holds; the last month reached is the run start)
+        verified_through = None
+        if first and current:
+            probe = _prev_month(current)
+            while probe >= first and cells.get(probe) == "verified":
+                verified_through = probe
+                probe = _prev_month(probe)
+
+        in_scope = [m for m in months
+                    if cells[m] in ("verified", "live", "statement", "gap")]
+        verified_n = sum(1 for m in in_scope if cells[m] == "verified")
+        for m in in_scope:
+            s = cells[m]
+            counts[{"verified": "verified", "live": "live_only",
+                    "statement": "statement_only", "gap": "gap"}[s]] += 1
+
+        # goals: in-scope live months -> statements-needed; gaps -> no-data
+        for kind, status in (("statements-needed", "live"),
+                             ("no-data", "gap")):
+            ms = [m for m in in_scope if cells[m] == status]
+            if ms:
+                goals.append({
+                    "account_id": aid,
+                    "name": str(a.get("name") or ""),
+                    "kind": kind,
+                    "ranges": _collapse_months(ms),
+                    "months": len(ms),
+                })
+
+        out_accounts.append({
+            "id": aid,
+            "name": str(a.get("name") or ""),
+            "institution": str(a.get("institution") or ""),
+            "type": str(a.get("type") or ""),
+            "path": str(a.get("path") or ""),
+            "mapped": bool(a.get("mapped")),
+            "cells": cells,
+            "verified_through": verified_through,
+            "in_scope_months": len(in_scope),
+            "verified_months": verified_n,
+        })
+
+    # overall verified_through: walk back from the month before the
+    # current one while EVERY account that has any data is verified —
+    # the oldest month of the household-wide contiguous run
+    overall_through = None
+    if has_data and current:
+        probe = _prev_month(current)
+        while (probe >= months[0]
+               and all(cells_by[aid].get(probe) == "verified"
+                       for aid in has_data)):
+            overall_through = probe
+            probe = _prev_month(probe)
+
+    total = sum(counts.values())
+    pct = (Decimal(counts["verified"]) * 100 / Decimal(total)
+           ).quantize(Decimal("0.01")) if total else Decimal("0.00")
+
+    goals.sort(key=lambda g: (g["name"], g["kind"]))
+    return {
+        "months": months,
+        "current_month": current,
+        "accounts": out_accounts,
+        "goals": goals,
+        "overall": {
+            "verified_through": overall_through,
+            "verified": counts["verified"],
+            "live_only": counts["live_only"],
+            "statement_only": counts["statement_only"],
+            "gap": counts["gap"],
+            "total": total,
+            "pct": str(pct),
+        },
+    }
