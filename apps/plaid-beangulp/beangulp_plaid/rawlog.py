@@ -215,6 +215,68 @@ def all_snapshots(env: str) -> list[dict]:
     return out
 
 
+_YM = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def source_coverage(env: str) -> dict[str, dict[str, set[str]]]:
+    """Fold the raw log into account_id -> item_id -> set of YYYY-MM months.
+
+    Month-level coverage per source item: which months each item's
+    transaction stream actually touches, keyed by account so the
+    completeness view can compare sources. Uses the same deterministic
+    replay order as ``replay`` (see ``batch_files``) and counts
+    transaction rows from the ``added`` and ``modified`` entries plus
+    ``investment_transactions`` — the rows that carry a date and an
+    account_id.
+
+    Two exclusions, both deliberate:
+
+    - ``removed`` rows are excluded, matching the replay fold: a row the
+      bank deleted is dropped from the fold, so a month whose only row
+      was removed is not coverage either. (A month keeps its coverage
+      as long as some surviving row lands in it.)
+    - balance snapshots are not transaction coverage: they attest a
+      balance on a fetch day, not activity in a month.
+
+    Read-only over ``out/raw/<env>``: nothing is written, torn batch
+    files are skipped exactly as ``replay`` skips them.
+    """
+    # tid -> (item_id, account_id, YYYY-MM) for the surviving rows,
+    # folded in replay order exactly like _fold does
+    rows: dict[str, tuple[str, str, str]] = {}
+    inv_rows: dict[str, tuple[str, str, str]] = {}
+    for path in batch_files(env):
+        item_id = path.parent.name
+        try:
+            record = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue  # a torn write from a crash: skip, the next batch heals
+        for key in ("added", "modified"):
+            for tx in record.get(key) or []:
+                if not isinstance(tx, dict):
+                    continue
+                tid = str(tx.get("transaction_id") or "")
+                if tid:
+                    rows[tid] = (item_id, str(tx.get("account_id") or ""),
+                                 str(tx.get("date") or "")[:7])
+        for r in record.get("removed") or []:
+            tid = str(r.get("transaction_id") if isinstance(r, dict) else r)
+            rows.pop(tid, None)
+        for it in record.get("investment_transactions") or []:
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("investment_transaction_id") or "")
+            if iid:
+                inv_rows[iid] = (item_id, str(it.get("account_id") or ""),
+                                 str(it.get("date") or "")[:7])
+    out: dict[str, dict[str, set[str]]] = {}
+    for item_id, aid, ym in list(rows.values()) + list(inv_rows.values()):
+        if not aid or not _YM.match(ym):
+            continue
+        out.setdefault(aid, {}).setdefault(item_id, set()).add(ym)
+    return out
+
+
 def log_stats(env: str) -> dict:
     """Small summary for the UI: batches, raw row count, current row count."""
     files = batch_files(env)
