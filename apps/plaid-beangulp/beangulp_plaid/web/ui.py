@@ -326,9 +326,10 @@ PAGE = r"""<!doctype html>
       </div>
       <div class="card">
         <h3>Cash flow by month</h3>
-        <div id="dashCashflow" class="kv"></div>
+        <div id="dashCashflow" style="width:100%;height:230px"></div>
         <div class="muted" style="font-size:.75rem;margin-top:.5rem">
-          the selected month · a month with no transactions shows 0 · † partial month</div>
+          the 6 months up to the selected month
+          · a month with no transactions shows 0 · † partial month</div>
       </div>
     </div>
     <div class="card">
@@ -1237,24 +1238,107 @@ function renderDashDonut(){
 }
 
 function renderDashCashflow(){
-  const sel = DASH_MONTH;
+  const box = $('dashCashflow');
+  // same dispose/re-init idiom as the donut: one live chart per container,
+  // disposed before the container is reused for the empty-state text
+  if (window.__dashCashflowChart) {
+    window.__dashCashflowChart.dispose(); window.__dashCashflowChart = null;
+  }
   if (!dashMonths().length){
-    $('dashCashflow').innerHTML = '<div class="muted">no categorized activity yet</div>';
+    box.innerHTML = '<div class="muted">no categorized activity yet</div>';
     return;
   }
-  // a single-month frame: the card shows the month on screen, nothing else
-  const row = dashEntry(sel);
-  const inc = Number(row.income), exp = Number(row.expense_total);
-  const net = Number(row.net);
-  const top = Object.entries(row.expenses || {}).slice(0, 2)
-    .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
-  $('dashCashflow').innerHTML =
-    `<div class="row" style="justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--line)">` +
-    `<div><b>${fmtYM(sel)}${dashIsPartial(sel) ? " †" : ""}</b><div class="muted" style="font-size:.8em">${top || 'no categorized spending'}</div></div>` +
-    `<div style="text-align:right">` +
-    `<span class="${inc < 1 ? 'muted' : 'ok'}">${inc >= 1 ? '+' : ''}$${fmtMoney(inc)}</span> ` +
-    `<span>−$${fmtMoney(exp)}</span>` +
-    `<div class="${Math.abs(net) < 1 ? 'muted' : 'ok'}" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
+  // Panel round: this card was a single line of signed text and the most
+  // scannable real estate on the dashboard was spent on prose. It is now a
+  // grouped bar chart — income up, spending down, a thin net line over the
+  // pair — showing the 6 calendar months ending at the selected month, so
+  // the month navigation slides it the way it already slides the KPI row
+  // and the donut.
+  //
+  // The window is computed from DASH_MONTH, not from the newest data month:
+  // stepping back must move the six bars, not leave them frozen on "now".
+  // dashMonths() is the gap-filled range, so a month with no rows still
+  // gets a bar — an honest zero (muted label, no ink) rather than a hole in
+  // the axis the reader has to notice is missing.
+  const ms = dashMonths();
+  const at = ms.indexOf(DASH_MONTH);
+  const end = at < 0 ? ms.length : at + 1;
+  const win = ms.slice(Math.max(0, end - 6), end);
+  const rows = win.map(ym => {
+    const e = dashEntry(ym);
+    return { ym, e, inc: Number(e.income), exp: Number(e.expense_total),
+             net: Number(e.net) };
+  });
+  const empty = r => r.inc === 0 && r.exp === 0;
+  // axis ticks are round money, so thousands read as "$2k"; below a
+  // thousand the k rounding would flatten everything to "$0k"
+  const kfmt = v => {
+    const s = v < 0 ? '−' : '', a = Math.abs(v);
+    return a >= 1000 ? `${s}$${Math.round(a / 100) / 10}k` : `${s}$${Math.round(a)}`;
+  };
+  box.innerHTML = '';
+  const chart = echarts.init(box);
+  window.__dashCashflowChart = chart;
+  chart.setOption({
+    grid: { left: 48, right: 8, top: 10, bottom: 34 },
+    legend: {
+      bottom: 0, left: 'center', itemWidth: 10, itemHeight: 8, itemGap: 14,
+      textStyle: { fontSize: 9, color: '#69707d' },
+      data: ['Income', 'Spending', 'Net'],
+    },
+    // The tooltip carries the detail the removed text rows used to: exact
+    // Decimal amounts formatted from the payload strings (never from the
+    // float the bars are drawn with) plus the month's top-2 categories.
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: ps => {
+        const r = rows[ps && ps[0] ? ps[0].dataIndex : 0] || rows[0];
+        const cats = Object.entries(r.e.expenses || {}).slice(0, 2)
+          .map(([k, v]) => `${esc(k)} $${fmtMoney(v)}`).join(' · ');
+        const line = (label, v, color) =>
+          `<div style="display:flex;gap:.8rem;justify-content:space-between">` +
+          `<span style="color:${color}">${label}</span>` +
+          `<b style="font-variant-numeric:tabular-nums">${v}</b></div>`;
+        return `<div style="font-weight:650;margin-bottom:.2rem">` +
+               `${fmtYM(r.ym)}${dashIsPartial(r.ym) ? ' †' : ''}</div>` +
+          line('Income', (r.inc > 0 ? '+' : '') + '$' + fmtMoney(r.e.income), '#0f766e') +
+          line('Spending', '−$' + fmtMoney(r.e.expense_total), '#b0564a') +
+          line('Net', (r.net >= 0 ? '+' : '−') + '$' + fmtMoney(Math.abs(r.net)), '#3c4250') +
+          `<div style="color:#69707d;margin-top:.25rem;font-size:.85em">` +
+          `${cats || 'no categorized spending'}</div>`;
+      },
+    },
+    xAxis: {
+      type: 'category',
+      // per-label color: a month with nothing in it is grayed out on the
+      // axis, so the zero reads as "no data", not "no money"
+      data: rows.map(r => ({
+        value: fmtYM(r.ym) + (dashIsPartial(r.ym) ? ' †' : ''),
+        textStyle: { color: empty(r) ? '#aeb5c2' : '#69707d' },
+      })),
+      axisTick: { alignWithLabel: true, lineStyle: { color: '#d7dae0' } },
+      axisLine: { lineStyle: { color: '#d7dae0' } },
+      axisLabel: { fontSize: 9, interval: 0 },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { fontSize: 9, color: '#69707d', formatter: kfmt },
+      splitLine: { lineStyle: { color: '#eceef1' } },
+    },
+    series: [
+      { name: 'Income', type: 'bar', data: rows.map(r => r.inc),
+        maxBarWidth: 24, barGap: '12%', barCategoryGap: '38%',
+        itemStyle: { color: '#0f766e', borderRadius: [3, 3, 0, 0] } },
+      { name: 'Spending', type: 'bar', data: rows.map(r => r.exp ? -r.exp : 0),
+        maxBarWidth: 24,
+        itemStyle: { color: '#b0564a', borderRadius: [0, 0, 3, 3] } },
+      { name: 'Net', type: 'line', data: rows.map(r => r.net),
+        z: 3, showSymbol: false, symbol: 'circle', symbolSize: 5,
+        lineStyle: { width: 1.5, type: 'dashed', color: '#3c4250' },
+        itemStyle: { color: '#3c4250' } },
+    ],
+  });
 }
 
 function renderDashStatus(d, bits){

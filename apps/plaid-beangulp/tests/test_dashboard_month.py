@@ -11,6 +11,10 @@ partial-month record naming the newest month.
 A second contract class covers the budget-lite pace field the same payload
 carries: the projection of the partial month and its two history baselines.
 
+A third static class covers the "Cash flow by month" card after it stopped
+being a line of text and became a chart: what the served script must build,
+and what the removed text rows used to be responsible for.
+
 Everything here is invented. No real payee, account or amount appears in
 this file (Rule 1).
 """
@@ -129,6 +133,116 @@ class DashboardPageMonthNavTests(unittest.TestCase):
                         "the empty-range guard must run before any month is formatted")
         # and the server really does hand back an empty range for no months
         self.assertEqual(_month_span([]), [])
+
+
+class DashboardCashflowChartTests(unittest.TestCase):
+    """The "Cash flow by month" card is a chart, not a line of text.
+
+    Panel review said the dashboard read as reports rather than a visual
+    overview, and this card was the most scannable real estate spent on
+    prose. These assertions pin the replacement down: a grouped bar chart
+    (income up, spending down) with a net line, drawn over the six months
+    ending at the selected month, keeping the two honesty markers the text
+    version carried — the dagger on a partial month and the muted zero for
+    a month with no transactions — and keeping the detail the text rows used
+    to show inside the tooltip.
+    """
+
+    @staticmethod
+    def body():
+        """The source of renderDashCashflow, same idiom as the donut test."""
+        return ui.PAGE.split("function renderDashCashflow(){", 1)[1]\
+            .split("\n}", 1)[0]
+
+    def test_chart_container_replaces_the_text_list(self):
+        # the card keeps its heading and its id, but the id now holds a
+        # fixed-height chart box (the height matches the Investments card
+        # sharing the grid row) instead of a .kv text list
+        self.assertIn("<h3>Cash flow by month</h3>", ui.PAGE)
+        self.assertIn('<div id="dashCashflow" style="width:100%;height:230px">',
+                      ui.PAGE)
+        self.assertNotIn('<div id="dashCashflow" class="kv">', ui.PAGE)
+
+    def test_three_series_two_bars_and_a_net_line(self):
+        b = self.body()
+        self.assertGreaterEqual(b.count("type: 'bar'"), 2,
+                                "income and spending must both be bars")
+        self.assertIn("type: 'line'", b, "net rides over the bars as a line")
+        self.assertIn("'Income'", b)
+        self.assertIn("'Spending'", b)
+        self.assertIn("'Net'", b)
+        # income plots positive, spending plots negative: the two read
+        # against each other around the zero line rather than stacked
+        self.assertIn("data: rows.map(r => r.inc)", b)
+        self.assertIn("r.exp ? -r.exp : 0", b)
+
+    def test_window_is_six_months_ending_at_the_selection(self):
+        # computed from DASH_MONTH, not from the newest data month, so
+        # stepping the month navigation slides the chart with the KPI row
+        b = self.body()
+        self.assertIn("ms.indexOf(DASH_MONTH)", b)
+        self.assertIn("ms.slice(Math.max(0, end - 6), end)", b)
+        self.assertIn("const ms = dashMonths();", b)
+
+    def test_gap_months_plot_as_honest_zeros(self):
+        # dashMonths() is the gap-filled range and dashEntry() backfills a
+        # missing month with zeros, so the axis never shows a hole
+        b = self.body()
+        self.assertIn("dashEntry(ym)", b)
+        self.assertIn("const empty = r => r.inc === 0 && r.exp === 0;", b)
+        # and a zero month is muted on the axis, so "no data" does not read
+        # as "spent nothing"
+        self.assertIn("empty(r) ? '#aeb5c2' : '#69707d'", b)
+
+    def test_partial_month_keeps_its_dagger(self):
+        b = self.body()
+        self.assertIn("dashIsPartial(r.ym) ? ' †' : ''", b,
+                      "the axis label must mark the partial month")
+        self.assertIn("a month with no transactions shows 0 · † partial month",
+                      ui.PAGE, "the card footnote must survive the rewrite")
+
+    def test_tooltip_carries_what_the_text_rows_used_to(self):
+        # exact Decimal amounts formatted from the payload strings (not the
+        # float the bars are drawn with) plus the top-2 categories
+        b = self.body()
+        self.assertIn("trigger: 'axis'", b)
+        self.assertIn("fmtMoney(r.e.income)", b)
+        self.assertIn("fmtMoney(r.e.expense_total)", b)
+        self.assertIn("fmtMoney(Math.abs(r.net))", b)
+        self.assertIn("Object.entries(r.e.expenses || {}).slice(0, 2)", b)
+        self.assertIn("no categorized spending", b)
+
+    def test_empty_range_guard_still_speaks_in_words(self):
+        b = self.body()
+        self.assertIn("if (!dashMonths().length){", b)
+        self.assertIn("no categorized activity yet", b)
+        self.assertLess(b.index("no categorized activity yet"),
+                        b.index("echarts.init(box)"),
+                        "the guard must return before a chart is built")
+
+    def test_chart_follows_the_dispose_re_init_pattern(self):
+        # same lifecycle as the donut: one live instance per container, and
+        # the container is reusable for the empty-state text
+        b = self.body()
+        self.assertIn("window.__dashCashflowChart.dispose()", b)
+        self.assertIn("window.__dashCashflowChart = chart;", b)
+        self.assertLess(b.index("window.__dashCashflowChart.dispose()"),
+                        b.index("echarts.init(box)"))
+
+    def test_old_text_row_markup_is_gone(self):
+        # the removed row: a bold month, a muted category line, and three
+        # signed money spans
+        b = self.body()
+        for gone in ("net ${net >= 0", "padding:.3rem 0;border-bottom",
+                     "${inc < 1 ? 'muted' : 'ok'}"):
+            self.assertNotIn(gone, b, f"{gone!r} belonged to the text list")
+
+    def test_cashflow_renders_through_the_month_navigation(self):
+        # no new wiring: the card is re-rendered by the same call chain the
+        # prev/next buttons already drive
+        render = ui.PAGE.split("function renderDashMonth(){", 1)[1]\
+            .split("\n}", 1)[0]
+        self.assertIn("renderDashCashflow();", render)
 
 
 class DashboardMonthContractTests(unittest.TestCase):
