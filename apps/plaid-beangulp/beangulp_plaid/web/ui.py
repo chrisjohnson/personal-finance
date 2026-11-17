@@ -954,6 +954,33 @@ function renderDashNav(){
   $('dashMonthNote').textContent = dashIsPartial(DASH_MONTH) ? '† partial month' : '';
 }
 
+// The pace clause appended to the Spent caption, from /dashboard's `pace`.
+// A budget-lite comparison — the household's own history is the baseline,
+// nobody was ever asked for a budget. The word 'projected' and the '~' are
+// the honesty: a partial month scaled to a full one is an estimate, not a
+// promise. Returns '' for a payload with no pace, or a pace that is not
+// about the month on screen, so the caption falls back to the old text.
+function dashPaceNote(pace, sel){
+  if (!pace || pace.month !== sel) return '';
+  let s = ` · projected ~$${fmtMoney(Number(pace.projected))}`;
+  const a = pace.avg3, y = pace.yoy;
+  if (a && (a.months_used || []).length){
+    const n = a.months_used.length;
+    const word = a.direction === 'above' ? 'above'
+               : a.direction === 'below' ? 'below' : 'in line with';
+    // no percentage for 'in line' (the band is the point, not the number)
+    // and none when the baseline was zero and there is no ratio to take
+    const pct = (a.direction === 'in_line' || a.delta_pct == null)
+      ? '' : `${Math.abs(Number(a.delta_pct))}% `;
+    s += ` — ${pct}${word} your ${n}-month average`;
+  } else if (y){
+    s += ` — vs $${fmtMoney(Number(y.total))} in ${fmtYM(y.month)} (same month last year)`;
+  } else {
+    s += ' — no prior history to compare';
+  }
+  return s;
+}
+
 function renderDashKpis(){
   const d = DASH || {};
   const ms = dashMonths();
@@ -983,7 +1010,8 @@ function renderDashKpis(){
     const prevYm = cfYms[cfYms.length - 2];
     const dd = `day ${part.day} of ${part.days}`;
     $('kpiSpendD').textContent =
-      `vs $${fmtMoney(Number(part.prev_spent))} same days in ${fmtYM(prevYm || '')} · ${dd}`;
+      `vs $${fmtMoney(Number(part.prev_spent))} same days in ${fmtYM(prevYm || '')} · ${dd}` +
+      dashPaceNote(d.pace, sel);
     const inc = Number(part.income);
     const pinc = Number(part.prev_income);
     const pincStr = (pinc < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(pinc));

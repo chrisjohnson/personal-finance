@@ -8,6 +8,9 @@ and asserts what /dashboard promises the selector: a continuous month range
 bounded by the data, one cash-flow entry per month that has rows, and a
 partial-month record naming the newest month.
 
+A second contract class covers the budget-lite pace field the same payload
+carries: the projection of the partial month and its two history baselines.
+
 Everything here is invented. No real payee, account or amount appears in
 this file (Rule 1).
 """
@@ -90,6 +93,19 @@ class DashboardPageMonthNavTests(unittest.TestCase):
         self.assertIn("`vs $${fmtMoney(Number(prev.expense_total))} in ${fmtYM(prevYm)}`",
                       ui.PAGE)
         self.assertIn("`no data in ${fmtYM(prevYm)}`", ui.PAGE)
+
+    def test_pace_clause_wired_into_the_spent_kpi(self):
+        # the pace note is appended to the Spent caption only, and only
+        # while the partial month is the one on screen
+        self.assertIn("dashPaceNote(d.pace, sel)", ui.PAGE)
+        # the projection is labelled as a projection, in the words
+        self.assertIn("projected ~$", ui.PAGE)
+        self.assertIn("-month average", ui.PAGE)
+        self.assertIn("(same month last year)", ui.PAGE)
+        # and an honest fallback when there is nothing to compare against
+        self.assertIn("no prior history to compare", ui.PAGE)
+        # a payload without `pace` must render the old text unchanged
+        self.assertIn("if (!pace || pace.month !== sel) return '';", ui.PAGE)
 
     def test_donut_and_cashflow_follow_the_selection(self):
         self.assertIn("entry.expenses", ui.PAGE)
@@ -249,6 +265,212 @@ class DashboardMonthContractTests(unittest.TestCase):
         # and a recompute over unchanged raw data reproduces it exactly
         pipeline.recompute("sandbox")
         self.assertEqual(self._get(), self.payload)
+
+
+def _pace_tx(tid, date, name, amount, pending=False):
+    """One synthetic Plaid transaction record for the pace store."""
+    return {"transaction_id": tid, "date": date, "name": name,
+            "amount": amount, "account_id": "acc1",
+            "iso_currency_code": "USD", "pending": pending}
+
+
+#: The full history the signal wants: the same month last year, all three
+#: calendar months before the current one, and a partial current month
+#: (through the 10th) plus a pending charge dated after it.
+PACE_ADDED = [
+    _pace_tx("p1", "2025-11-20", "FAKE GROCER MARKET", "500.00"),
+    _pace_tx("p2", "2026-08-05", "FAKE GROCER MARKET", "300.00"),
+    _pace_tx("p3", "2026-09-05", "FAKE FUEL STATION", "400.00"),
+    _pace_tx("p4", "2026-10-05", "FAKE GROCER MARKET", "500.00"),
+    _pace_tx("p5", "2026-11-04", "FAKE GROCER MARKET", "100.00"),
+    _pace_tx("p6", "2026-11-10", "FAKE FUEL STATION", "200.00"),
+    # pending: dated after the 10th, so counting it would move the day
+    # count and add spending the institution has not posted
+    _pace_tx("p7", "2026-11-28", "FAKE GROCER MARKET", "900.00",
+             pending=True),
+]
+
+
+class _PaceStoreCase(unittest.TestCase):
+    """Shared boilerplate: an isolated synthetic store and a live server.
+
+    Subclasses set ``ADDED`` and, optionally, ``REMOVED`` (transaction ids
+    a later batch deletes, which turns that month into a data gap). Tier
+    3 of the operating protocol: the app is pointed at a throwaway
+    directory — the real config, state and out are never touched.
+    """
+
+    ADDED: list[dict] = []
+    REMOVED: list[str] = []
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="pf-dashpace-")
+        tmp = Path(cls._tmp.name)
+        cls._old = (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+                    config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+                    config.PAIRS_FILE)
+        config.OUT_DIR = tmp / "out"
+        config.STATE_DIR = tmp / "state"
+        config.CONFIG_DIR = tmp / "config"
+        config.ACCOUNTS_MAP_FILE = config.CONFIG_DIR / "accounts.json"
+        config.RULES_FILE = config.CONFIG_DIR / "rules.json"
+        config.PAIRS_FILE = config.CONFIG_DIR / "pairs.json"
+        st = state._empty("sandbox")
+        st["items"]["itemA"] = {
+            "access_token": "t", "institution": "Test Bank",
+            "accounts": {
+                "acc1": {"name": "TB Checking", "type": "depository",
+                         "subtype": "checking", "mask": "1111",
+                         "balance": "1000.00", "currency": "USD"},
+            },
+        }
+        state.save_state("sandbox", st)
+        config.save_account_map({"acc1": "Assets:Bank:test:checking"})
+        config.save_rules([
+            {"name": "synthetic-groceries", "match": "FAKE GROCER",
+             "account": "Expenses:Groceries"},
+            {"name": "synthetic-fuel", "match": "FAKE FUEL",
+             "account": "Expenses:Auto"},
+        ])
+        rawlog.append_batch("sandbox", "itemA", {
+            "request_id": "r", "added": list(cls.ADDED),
+            "modified": [], "removed": [],
+        }, endpoint="transactions/sync")
+        if cls.REMOVED:
+            rawlog.append_batch("sandbox", "itemA", {
+                "request_id": "r2", "added": [], "modified": [],
+                "removed": list(cls.REMOVED),
+            }, endpoint="transactions/sync")
+        pipeline.recompute("sandbox")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever,
+                                      daemon=True)
+        cls.thread.start()
+        cls.payload = cls._get()
+
+    @classmethod
+    def tearDownClass(cls):
+        (config.OUT_DIR, config.STATE_DIR, config.CONFIG_DIR,
+         config.ACCOUNTS_MAP_FILE, config.RULES_FILE,
+         config.PAIRS_FILE) = cls._old
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls._tmp.cleanup()
+
+    @classmethod
+    def _get(cls):
+        conn = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=10)
+        conn.request("GET", "/dashboard?env=sandbox")
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert resp.status == 200, resp.status
+        return json.loads(body)
+
+
+class DashboardPaceContractTests(_PaceStoreCase):
+    """/dashboard's ``pace`` field, on a store with a complete history.
+
+    Hand arithmetic for every number asserted below. The current month is
+    2026-11 through the 10th: 100.00 + 200.00 = 300.00 spent, so the
+    projection is 300.00 * 30 / 10 = 900.00. The three prior months total
+    300.00 + 400.00 + 500.00 = 1200.00, a mean of 400.00, and 900.00 is
+    125.0% above it. Last November spent 500.00, and 900.00 is 80.0% above
+    that. All invented (Rule 1) — no real payee, account or amount.
+    """
+
+    ADDED = PACE_ADDED
+
+    def test_pace_names_the_partial_month_and_projects_it(self):
+        pace = self.payload["pace"]
+        self.assertIsNotNone(pace)
+        self.assertEqual(pace["month"], self.payload["months"][-1])
+        self.assertEqual(pace["month"], "2026-11")
+        self.assertEqual(pace["day"], 10)      # the pending 28th is ignored
+        self.assertEqual(pace["days"], 30)
+        self.assertEqual(pace["spent"], "300.00")
+        self.assertEqual(pace["projected"], "900.00")
+        # the same source of truth as the partial-month record beside it
+        part = self.payload["partial"]
+        for k in ("month", "day", "days", "spent"):
+            self.assertEqual(pace[k], part[k])
+
+    def test_pace_three_month_average_baseline(self):
+        avg3 = self.payload["pace"]["avg3"]
+        self.assertEqual(avg3["months"], ["2026-08", "2026-09", "2026-10"])
+        self.assertEqual(avg3["months_used"],
+                         ["2026-08", "2026-09", "2026-10"])
+        self.assertEqual(avg3["average"], "400.00")
+        self.assertEqual(avg3["delta_pct"], "125.0")
+        self.assertEqual(avg3["direction"], "above")
+
+    def test_pace_year_over_year_baseline(self):
+        yoy = self.payload["pace"]["yoy"]
+        self.assertEqual(yoy["month"], "2025-11")
+        self.assertEqual(yoy["total"], "500.00")
+        self.assertEqual(yoy["delta_pct"], "80.0")
+        self.assertEqual(yoy["direction"], "above")
+
+    def test_pace_amounts_are_strings_not_floats(self):
+        # Rule 2: money is an exact decimal end to end, and the payload
+        # keeps it that way rather than rounding through a float
+        pace = self.payload["pace"]
+        for v in (pace["spent"], pace["projected"],
+                  pace["avg3"]["average"], pace["avg3"]["delta_pct"],
+                  pace["yoy"]["total"], pace["yoy"]["delta_pct"]):
+            self.assertIsInstance(v, str)
+
+    def test_pace_is_a_pure_function_of_the_rows(self):
+        self.assertEqual(self._get(), self.payload)
+        # and a recompute over unchanged raw data reproduces it exactly
+        pipeline.recompute("sandbox")
+        self.assertEqual(self._get()["pace"], self.payload["pace"])
+
+
+class DashboardPaceGapContractTests(_PaceStoreCase):
+    """A prior month with no rows is a gap, not a $0 month.
+
+    Same store as DashboardPaceContractTests minus August, so the three
+    calendar months considered are 2026-08 (no rows), 2026-09 (400.00) and
+    2026-10 (500.00): the mean is (400.00 + 500.00) / 2 = 450.00, and
+    900.00 projects 100.0% above it. Averaging the gap as zero would have
+    reported a 266.67 mean and a flattering, wrong 237.5%.
+    """
+
+    ADDED = PACE_ADDED
+    REMOVED = ["p2"]
+
+    def test_gap_month_is_excluded_from_the_payload_average(self):
+        avg3 = self.payload["pace"]["avg3"]
+        self.assertEqual(avg3["months"], ["2026-08", "2026-09", "2026-10"])
+        self.assertEqual(avg3["months_used"], ["2026-09", "2026-10"])
+        self.assertEqual(avg3["average"], "450.00")
+        self.assertEqual(avg3["delta_pct"], "100.0")
+        self.assertEqual(avg3["direction"], "above")
+        # August is still navigable in the month range: the gap is visible,
+        # not silently dropped from the calendar
+        self.assertIn("2026-08", self.payload["months"])
+        self.assertNotIn("2026-08", self.payload["cashflow"])
+
+
+class DashboardPaceNoHistoryContractTests(_PaceStoreCase):
+    """The first month ever synced: a projection with nothing to compare to.
+
+    Only the partial current month has rows, so both baselines are absent
+    and the payload says so with ``None`` rather than inventing a zero
+    baseline the data never supported.
+    """
+
+    ADDED = [t for t in PACE_ADDED if str(t["date"]).startswith("2026-11")]
+
+    def test_no_history_yields_projection_without_baselines(self):
+        pace = self.payload["pace"]
+        self.assertEqual(pace["month"], "2026-11")
+        self.assertEqual(pace["projected"], "900.00")
+        self.assertIsNone(pace["yoy"])
+        self.assertIsNone(pace["avg3"])
 
 
 if __name__ == "__main__":
