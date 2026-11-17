@@ -1245,7 +1245,10 @@ function renderDashCashflow(){
     window.__dashCashflowChart.dispose(); window.__dashCashflowChart = null;
   }
   if (!dashMonths().length){
-    box.innerHTML = '<div class="muted">no categorized activity yet</div>';
+    // the box is a fixed 230px now, so the empty state centers inside it
+    // rather than sitting at the top of a tall card
+    box.innerHTML = '<div class="muted" style="height:100%;display:flex;' +
+      'align-items:center;justify-content:center">no categorized activity yet</div>';
     return;
   }
   // Panel round: this card was a single line of signed text and the most
@@ -1303,8 +1306,8 @@ function renderDashCashflow(){
         return `<div style="font-weight:650;margin-bottom:.2rem">` +
                `${fmtYM(r.ym)}${dashIsPartial(r.ym) ? ' †' : ''}</div>` +
           line('Income', (r.inc > 0 ? '+' : '') + '$' + fmtMoney(r.e.income), '#0f766e') +
-          line('Spending', '−$' + fmtMoney(r.e.expense_total), '#b0564a') +
-          line('Net', (r.net >= 0 ? '+' : '−') + '$' + fmtMoney(Math.abs(r.net)), '#3c4250') +
+          line('Spending', (r.exp > 0 ? '−' : '') + '$' + fmtMoney(r.e.expense_total), '#b0564a') +
+          line('Net', (r.net > 0 ? '+' : r.net < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(r.net)), '#3c4250') +
           `<div style="color:#69707d;margin-top:.25rem;font-size:.85em">` +
           `${cats || 'no categorized spending'}</div>`;
       },
@@ -1319,7 +1322,10 @@ function renderDashCashflow(){
       })),
       axisTick: { alignWithLabel: true, lineStyle: { color: '#d7dae0' } },
       axisLine: { lineStyle: { color: '#d7dae0' } },
-      axisLabel: { fontSize: 9, interval: 0 },
+      // the label interval is left on its automatic default: on a narrow
+      // card six "Sep 2026" labels do not fit side by side, and ECharts
+      // then thins them to every other month rather than overprinting them
+      axisLabel: { fontSize: 9, hideOverlap: true },
     },
     yAxis: {
       type: 'value',

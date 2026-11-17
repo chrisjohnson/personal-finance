@@ -237,6 +237,29 @@ class DashboardCashflowChartTests(unittest.TestCase):
                      "${inc < 1 ? 'muted' : 'ok'}"):
             self.assertNotIn(gone, b, f"{gone!r} belonged to the text list")
 
+    def test_zero_month_tooltip_says_zero_not_signed_zero(self):
+        # a month with nothing in it reads "$0.00", not "−$0.00" for
+        # spending and not "+$0.00" for net: a sign on a zero implies a
+        # direction the data does not have
+        b = self.body()
+        self.assertIn("(r.exp > 0 ? '−' : '') + '$' + fmtMoney(r.e.expense_total)", b)
+        self.assertIn("(r.net > 0 ? '+' : r.net < 0 ? '−' : '')", b)
+
+    def test_axis_labels_thin_rather_than_overprint(self):
+        # the card is half a grid row and can get narrow; forcing every
+        # label (interval: 0) made "Sep 2026" labels collide, so ECharts
+        # now hides the ones that do not fit
+        b = self.body()
+        self.assertIn("hideOverlap: true", b)
+        self.assertNotIn("interval: 0", b)
+
+    def test_empty_state_centers_in_the_chart_box(self):
+        # the container is a fixed 230px now; the "no activity" line must
+        # not sit at the top of a tall empty card
+        b = self.body()
+        self.assertIn("height:100%;display:flex;", b)
+        self.assertIn("align-items:center;justify-content:center", b)
+
     def test_cashflow_renders_through_the_month_navigation(self):
         # no new wiring: the card is re-rendered by the same call chain the
         # prev/next buttons already drive
