@@ -399,6 +399,7 @@ PAGE = r"""<!doctype html>
   <div class="card">
     <h3>Monthly trend</h3>
     <div class="sub">total + top 3 categories; the rest roll into “Other” <span id="trendPartial"></span></div>
+    <div class="sub" id="trendYoyNote" style="margin:.15rem 0 0"></div>
     <div id="spendLines" style="width:100%;height:380px"></div>
   </div>
 </section>
@@ -694,6 +695,9 @@ const PALETTE = ['#0f766e','#3b6ea5','#c98a2c','#b0564a','#7d6b9e',
                  '#7a8450','#6e6259'];
 // the roll-up cell is deliberately neutral gray (it is not a category)
 const OTHER_COLOR = '#b6bac2';
+// the prior-year line is muted on purpose: it is context, not the number
+// the eye should land on (that is the solid ink Total line)
+const YOY_COLOR = '#9aa1ad';
 const fmtDate = d => {
   const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return String(d || '');
@@ -2025,7 +2029,7 @@ async function loadSpending(){
     ? `${fmtYM(d.months[0])} – ${fmtYM(d.months[d.months.length - 1])} · ` +
       `$${fmtMoney(total)} spent` : '';
   renderSpendTreemap(d);
-  renderSpendLines(d);
+  renderSpendLines(d, Number(m));
 }
 
 function renderSpendTreemap(d){
@@ -2096,10 +2100,16 @@ function renderSpendTreemap(d){
     </span>`).join('');
 }
 
-function renderSpendLines(d){
+function renderSpendLines(d, frameMonths){
   const el = $('spendLines');
   if (!spendLinesChart) spendLinesChart = echarts.init(el);
   const rawMonths = d.months || [];
+  // the year-over-year overlay needs a window at least a year wide to
+  // mean anything; the 6M frame stays the clean recent-terms view
+  const showYoy = frameMonths === 12 || frameMonths === 0;
+  const py = d.prior_year || {};
+  const priorYm = ym => { const [y, m] = String(ym).split('-');
+    return `${+y - 1}-${m}`; };
   // the newest month is partial by construction (data ends mid-month) —
   // plot it with a † marker instead of letting every line fake a cliff
   const partialYm = rawMonths.length ? rawMonths[rawMonths.length - 1] : null;
@@ -2148,6 +2158,32 @@ function renderSpendLines(d){
     data: rawMonths.map(m =>
       cats.reduce((s, c) => s + Number((c.series || {})[m] || 0), 0)),
   });
+  // Year over year: the same calendar months one year earlier, muted and
+  // dashed so it reads as context beside the solid Total. A month whose
+  // prior year the record never covered is null, not 0 — connectNulls
+  // stays off, so the line holds only the months that can be compared
+  // and never draws a cliff into a hole in the data.
+  const yoyMonths = showYoy ? rawMonths.filter(m => py[m]) : [];
+  if (showYoy) {
+    series.push({
+      name: 'Total (prior year)',
+      type: 'line',
+      smooth: 0,
+      symbol: 'circle',
+      symbolSize: 4,
+      z: 9,
+      lineStyle: { width: 1.5, type: 'dashed', color: YOY_COLOR },
+      itemStyle: { color: YOY_COLOR },
+      data: rawMonths.map(m => (py[m] ? Number(py[m].total) : null)),
+    });
+  }
+  $('trendYoyNote').textContent = !showYoy ? '' : (yoyMonths.length
+    ? `· dashed gray is the same month one year earlier — the comparison ` +
+      `covers ${pl(yoyMonths.length, 'month')} of the ${rawMonths.length} ` +
+      `shown (${yoyMonths.map(m => fmtYM(priorYm(m))).join(', ')}), the ` +
+      `months where both years have data`
+    : '· no prior-year data in this window, so there is nothing to compare ' +
+      'year over year yet');
   // shade months before the data exists (history starts partway through)
   let dataStart = null;
   for (let i = 0; i < rawMonths.length; i++) {
@@ -2159,7 +2195,33 @@ function renderSpendLines(d){
     color: PALETTE,
     tooltip: {
       trigger: 'axis',
-      valueFormatter: v => '$' + fmtMoney(Number(v)),
+      // one row per series, except where a prior year exists: then the
+      // two totals read as a labelled pair (this month vs the same
+      // month last year) instead of two anonymous numbers
+      formatter: ps => {
+        const items = Array.isArray(ps) ? ps : [ps];
+        if (!items.length) return '';
+        const idx = items[0].dataIndex;
+        const ym = rawMonths[idx];
+        // gated on the frame like the series itself: in the 6M view there
+        // is no prior-year line to explain, so the tooltip says nothing
+        // about one
+        const pyRow = showYoy && ym ? py[ym] : null;
+        const lines = [`<b>${esc(months[idx] ?? '')}</b>`];
+        for (const p of items) {
+          if (p.seriesName === 'Total (prior year)') continue;
+          const val = '$' + fmtMoney(Number(p.value || 0));
+          if (p.seriesName === 'Total' && pyRow) {
+            lines.push(`${p.marker}${esc(fmtYM(ym))}: ${val}`);
+            lines.push(`<span style="color:${YOY_COLOR}">●</span>` +
+              `${esc(fmtYM(priorYm(ym)))}: ` +
+              `$${fmtMoney(Number(pyRow.total))} (prior year)`);
+            continue;
+          }
+          lines.push(`${p.marker}${esc(p.seriesName)}: ${val}`);
+        }
+        return lines.join('<br/>');
+      },
     },
     legend: {
       type: 'scroll',
@@ -2536,6 +2598,21 @@ async function showFile(name, li){
 (() => {
   const d = new Date(Date.now() - 90*86400000);
   $('rangeStart').value = d.toISOString().slice(0, 10);
+})();
+
+// deep link: /?tab=spending&range=12 pins the view, so a bookmark — or a
+// scripted screenshot — lands on the same thing every time. The range is
+// applied before the spending tab loads, and an unknown or missing value
+// changes nothing (the default dashboard + 6M view still wins).
+(() => {
+  const q = new URLSearchParams(location.search);
+  const r = q.get('range');
+  if (['6', '12', '0'].includes(r)) {
+    document.querySelectorAll('#spendRange button').forEach(b =>
+      b.classList.toggle('on', b.dataset.m === r));
+  }
+  const t = q.get('tab');
+  if (t && document.getElementById('tab-' + t)) showTab(t);
 })();
 
 poll();
