@@ -47,6 +47,9 @@ available — that is the whole point.
   fine).
 - For validating output: `bean-check` from beancount 3.x (the repository-root
   `.venv` already has one; this app does not need beancount to run).
+- Optional, for statement-PDF import (the deep-history path) only:
+  `pdfplumber` (`pip install pdfplumber`). Everything else — including the
+  whole test suite — runs without it.
 
 ## Setup (sandbox first)
 
@@ -121,6 +124,14 @@ the LAN, or pass `--bind 127.0.0.1`). Tabs:
 - **Accounts** — your banks (connect, disconnect), and the Plaid account →
   beancount path mapping (edit per row, or draft paths for unmapped
   accounts).
+- **Import** — the sources without an automatic sync: pick a source from
+  the registry (`config/sources.json`, private config), follow its
+  numbered steps, drop the downloaded file. The first import for an
+  account walks you through confirming the column mapping; after that it
+  is drop-and-go (an optional reported balance anchors the opening).
+  Below that: the **agent fetch** drop zone (fetch-only contract — raw
+  artifacts in, standard code does the rest; see `docs/agent-fetch.md`)
+  and the latest order/receipt details.
 - **Rules** — your rules (add/delete with optional **amount bounds**, e.g.
   "gas station ≤ $12 → Convenience, > $12 → Gas") above the bundled
   read-only defaults, plus a **live preview** that applies your in-progress
@@ -223,6 +234,11 @@ backfill        full history via first-cursor sync → append raw log → recomp
 transactions    fetch a date range into the raw log → recompute  [--start] [--end]
 recompute       rebuild the derived layer from raw log + config (no API calls)
 status          show stored state (items, cursors, account mapping)
+csv-import      import an institution CSV export (synthetic item, row-hash ids)
+statement-import import a statement PDF (deep history; needs pdfplumber)
+                 --source <id> --account <slug> <file.pdf>
+sources-check   read-only Plaid coverage check for config/sources.json
+fetch-artifact  ingest agent-fetched raw artifacts (store + extract + recompute)
 serve           run the web app                   [--port 8899] [--bind 0.0.0.0]
 ```
 
@@ -239,14 +255,19 @@ Example cron (every day at 06:30):
 
 ## Tests
 
-`python3 -m unittest discover -s tests` — 85 tests, all passing. The
+`python3 -m unittest discover -s tests` — 373 tests, all passing. The
 pipeline tests run against temporary `OUT`/`STATE`/`CONFIG` directories (a
 test must never touch a real data store) and cover: replay semantics
 (append/modify/remove, determinism, torn-write safety), recompute
 determinism and no-op detection, rule priority and amount bounds, transfer
 pairing (including the "unpairable debit must not block its amount group"
-regression), credit-card purchase-vs-payment booking, and the account path
-grammar.
+regression), credit-card purchase-vs-payment booking, the account path
+grammar, CSV import (including the mapping wizard's preview path), the
+multipart upload parser, the source registry, the fetch-only ingest
+(artifact storage, Amazon/Kroger extractors, detail-record fold),
+cross-source dedup (multiset semantics, precedence, the recompute
+integration), and statement-PDF extraction + import (synthetic PDFs built
+from scratch; these 17 skip where `pdfplumber` is not installed).
 
 ## What is private, what is public
 
@@ -258,6 +279,8 @@ in any committed file**. The gitignored parts of this app:
 | `.env` | Plaid credentials |
 | `config/accounts.json` | maps your real account ids to your chart of accounts |
 | `config/rules.json` | payee rules embed payee names |
+| `config/sources.json` | your institutions' names (relationship-revealing) + their accounts |
+| `config/mappings/` | per-source CSV column/type maps (institution vocabulary) |
 | `state/*.json` | access tokens per bank (0600) + sync cursors + recompute hash |
 | `out/` | the raw log and derived files — your actual transactions |
 

@@ -63,6 +63,11 @@ sk-proj-syntheticnotarealkey0123456789
 # prove the normalized form strips it while the raw form keeps it verbatim (§8).
 1006222401134
 
+# --- invented UPC, apps/plaid-beangulp/tests/test_fetchers.py -----------------
+# Synthetic product code for the Kroger receipt fixture (the extractor test);
+# 123456789012 above is its sibling line item in the same fixture.
+234567890123
+
 # --- apps/plaid-beangulp: argument pass-throughs, not credential values --------
 # The scanner's secret-assignment shape matches any `password = <12+ chars>`;
 # these two are variable/argument names on the right-hand side, never a value.

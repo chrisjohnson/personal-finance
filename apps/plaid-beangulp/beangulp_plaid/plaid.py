@@ -107,6 +107,22 @@ def account_brief(a: dict) -> dict:
 # --- transactions ----------------------------------------------------------------
 
 
+def search_institutions(env: str, query: str,
+                        products: list[str] | None = None) -> list[dict]:
+    """/institutions/search (read-only). The coverage check for sources the
+    registry wants on Plaid: does Plaid know this institution, and which
+    products does it carry? No credentials of the institution are involved
+    — only the client's own read-only search."""
+    fields: dict[str, object] = {
+        "country_codes": ["US"],
+        "products": products or ["transactions"],
+        "query": query,
+        "count": 10,
+    }
+    payload = plaid_post(env, "/institutions/search", fields)
+    return list(payload.get("institutions") or [])
+
+
 def transactions_get(
     env: str, access_token: str, start: str, end: str, count: int | None = None,
     start_cursor: str | None = None

@@ -355,7 +355,7 @@ class TruthifiSourceTests(unittest.TestCase):
     def test_sign_normalization(self):
         tfs.sync("sandbox")
         from beangulp_plaid import rawlog
-        rows, inv, _s, _sec = rawlog._fold("sandbox")
+        rows, inv, _s, _sec, _o, _r, _sb = rawlog._fold("sandbox")
         inv_by_desc = {}
         for r in inv.values():
             inv_by_desc.setdefault(r["name"], []).append(r)

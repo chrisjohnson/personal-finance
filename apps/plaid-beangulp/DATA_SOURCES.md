@@ -28,16 +28,29 @@ Verified 2026-11-09 against the live Plaid production API (read-only
 |---|---|---|
 | Checking/savings (2 institutions) | transactions | live, full history backfilled |
 | Credit card (1 issuer) | transactions, liabilities | supported; purchase-vs-payment semantics to validate on live data |
-| Retirement: 401k/HSA (1 broker) | investments | supported; 401k-platform depth unverified until connected |
-| Retirement: IRA (1 broker) | investments | supported |
+| Retirement: 401k/HSA (1 broker) | — (Truthifi via ByAllAccounts) | live; 360-day reconsent is the standing chore |
+| Retirement: IRA (1 broker) | investments | live |
+| Credit union (1) | *unverified* — likely | not connected; CSV import is the working path |
+| Community bank (1) | *unverified* — likely | not connected; documented CSV/OFX download is the working path |
+| Retailer: online orders (1) | — (no buyer API exists) | agent fetch-only (HTML artifacts) |
+| Grocer: receipts (1) | — (no consumer receipts API) | agent fetch-only (JSON artifacts) |
 
-Re-verify coverage any time with the same read-only API call. The free
-trial tier allows 10 production items; 5 are planned.
+Re-verify coverage any time with the same read-only API call — now a
+command: `python3 -m beangulp_plaid --env production sources-check`
+searches Plaid for every source named in the private registry. The free
+trial tier allows 10 production items; 7 are planned.
 
 **When Plaid can't (or stops being able to):** a manual CSV export from the
 institution is a *first-class source type in the same raw layer*, not a
-special case. CSVs are also the route to full historical depth beyond
-Plaid's window, and the escape hatch if a source is ever dropped.
+special case. The Import tab drives it end-to-end from a phone: pick the
+source, follow its steps, drop the file (first import confirms the column
+mapping once). CSVs are also the route to full historical depth beyond
+Plaid's window, and the escape hatch if a source is ever dropped. Sources
+with no file export at all (the two retailers) are covered by the
+agent fetch-only contract (`docs/agent-fetch.md`): an agent brings back
+raw bytes; the standard code stores them verbatim with provenance,
+extracts, and recomputes. The access research behind all of this is in
+`docs/source-access.md` (role-based, Rule 1).
 
 ## Provenance strategy
 
@@ -53,11 +66,18 @@ Plaid's window, and the escape hatch if a source is ever dropped.
   `transaction_id`); otherwise a deterministic
   `source + hash(date, amount, normalized description)`. Every derived row
   carries `(source_id, record_id)` — that is the whole provenance chain.
-- **Cross-source dedup**: the same real event arriving from two sources
-  matches on the dedup key (date, amount, normalized description);
-  **Plaid wins over CSV**, always. Conflicts are flagged in the report,
-  never silently merged. The precedence policy is per-source and
-  configurable.
+- **Cross-source dedup** (implemented 2026-11-18, `pipeline.dedup_sources`):
+  the same real event arriving from two sources matches on
+  **(account, date, amount)** — deliberately *not* description, because the
+  institution's own wording and the feed's normalized name differ for the
+  same charge, and a description in the key would miss exactly the
+  duplicates that matter. Within a matching group the number of real
+  events is the largest per-source count (multiset semantics: two genuine
+  $5.00 purchases on one day are two events in every source, and "one per
+  key" would destroy one), and the highest-precedence copies are kept.
+  Precedence default **Plaid > CSV > statement**, configurable in
+  `config/dedup.json`. Every drop is flagged in the report
+  (`categorized.json`: `dedup_dropped` / `dedup_drops`), never silent.
 - Deliberately *not* adopted: the document registry and tax machinery from
   the predecessor pipeline. Identity + verbatim envelope + report flags is
   the entire system.
@@ -87,9 +107,13 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
    snapshots are recorded into the raw log on every sync, so net-worth
    history accumulates from day one. The two derived views (cash flow by
    month/category; net worth over time) are not built yet.
-4. **CSV fallback importer — in progress.** Same raw layer, same
+4. **CSV fallback importer — done, web-driven.** Same raw layer, same
    canonical records, same replay/recompute; a synthetic item per source
-   file set, row-hash identity (CSV rows have no stable id).
+   file set, row-hash identity (CSV rows have no stable id). The Import
+   tab drives it: source registry (private config), per-source guides,
+   first-import mapping confirmation, drag-and-drop upload, optional
+   reported balance, recompute. Files without a type column import via a
+   `type_constant` mapping.
 
 ## Explicitly deferred
 
@@ -100,6 +124,57 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
 
 ## Decisions log
 
+- 2026-11-17: **source registry + guided manual import.** The household's
+  sources are private config (`config/sources.json`, gitignored — names are
+  relationship-revealing, Rule 1): id, name, role, access mode
+  (`plaid` | `truthifi` | `csv` | `fetch`), portal, optional guide
+  override, and accounts. The Import tab lists them, shows the (generic,
+  name-free) steps for the access mode, and takes a dropped file. A CSV
+  source's column/type mapping is per-(source, account) private config
+  under `config/mappings/` — the same file the CLI `csv-import` uses —
+  and the wizard's first import for an account previews the file's shape
+  and walks the user through confirming the mapping (the "what to enter"
+  step); after that the same drop zone is drop-and-go. An optional
+  reported balance entered at import time writes the same
+  balance-snapshot record Plaid sync uses, so the opening-balance policy
+  applies to imported windows unchanged.
+- 2026-11-17: **agent fetch-only contract.** For sources with no API and
+  no file export (the two retailers), an agent fetches RAW artifacts with
+  a real browser session and hands the bytes to the app (`POST
+  /fetch/artifact` or `fetch-artifact`); it parses nothing, judges
+  nothing, and writes no store. The standard code then: stores the files
+  verbatim under the raw layer (append-only, hash-named — a re-fetched
+  identical file is not rewritten), appends a batch carrying each
+  artifact's provenance (kind, name, sha256, size, path), runs the
+  per-kind extractor (public code, fail-loud per record: unparseable
+  records are skipped with a reason, never guessed), and recomputes.
+  Extracted **detail records** (orders by the retailer's order id,
+  receipts by its receiptKey) fold to latest-per-id and are served by
+  `/orders` — they are item-level enrichments of payments the bank feed
+  already carries, so they are NOT booked to the ledger (item-level
+  re-categorization of the matched payment is the follow-up derived
+  feature). Contract: `docs/agent-fetch.md`.
+- 2026-11-17: **access research conclusions** (full report:
+  `docs/source-access.md`, role-based). The five institutions with an
+  automatic rail keep it (Plaid ×4; the 401k/HSA provider on Truthifi via
+  ByAllAccounts). The credit union (Alkami platform) and the community
+  bank (Infor EBC) are file-export institutions: web-app transaction-file
+  download (CSV expected for both; OFX documented for the community
+  bank), PDF eStatements as fallback; Plaid coverage for both is likely
+  but unverified — `sources-check` is the read-only PoC. The retailer has
+  no buyer API (only the semi-manual "request your data" ZIP, kept as a
+  backfill path) → agent fetch of order-history HTML. The grocer's
+  `api.kroger.com/v1/connect/receipts` does not exist (probed: 404) and
+  its official API has no receipts tier → agent fetch of the atlas JSON
+  (`purchase-history-search` + `purchase-history/v2/details`) from inside
+  a real browser session (Akamai blocks scripted logins and the details
+  endpoint is protected beyond cookies).
+- 2026-11-17: **CSV importer accepts type-less files.** Most bank CSVs
+  are date/description/amount with no type column; the mapping's
+  `columns.type` is now optional in favor of a `type_constant`
+  (every row the same type — `cash` for depository exports). The
+  unknown-type hard error applies only to files that DO carry a type
+  column.
 - 2026-11-09: sign convention = Plaid-style outflow-positive across all
   sources; per-source normalization at the raw boundary (flexible to
   whatever format any institution uses).
@@ -346,4 +421,55 @@ Liabilities:CreditCard:<Issuer>          (card balance accrues)
     implemented policy** (Plaid wins over CSV, per the 2026-11-09
     entry). This view measures *coverage* per source, not row identity:
     a month attested by both sources is verified regardless of whether
-    the individual rows were ever deduped.
+    the individual rows were ever deduped. *(Superseded by the 2026-11-18
+    entry below: the policy is now implemented.)*
+- 2026-11-18: **deep history via statement PDFs + cross-source dedup
+  implemented.** The feeds' windows are short (months to ~2 years) and
+  the institutions keep far more on their own statement pages (research:
+  7 years at the online bank, 6+ at the broker, ~2 + older-on-request at
+  the card issuer, unpublished-multi-year at the national bank). The
+  institution's own document now enters the raw layer with the standing
+  of any other source — `beangulp_plaid/statements.py`, the Import tab's
+  PDF path, and `statement-import` CLI. Decisions:
+  - **Two statement shapes.** A **bank table** (depository) parsed with a
+    per-(source, account) *layout config* in `config/statements/`
+    (private: the institution's column vocabulary); and **investment
+    summaries** (self-identifying formats, no config) — the printed
+    period-end account value, verified against the document's own
+    arithmetic where it prints one. The parsers are ports of the
+    reference pipeline's measured statement formats, plus a
+    config-driven table format for the bank/card statements.
+  - **The running balance is the source of truth.** Where a statement
+    prints a running balance, each row's amount is the balance delta and
+    the printed amount must match it — a column shift (the classic
+    misread) is caught row by row, and sectioned layouts (credits and
+    debits in separate blocks) need no special cases. Where there is no
+    balance column (the card issuer's sectioned signed-amount table),
+    the sign comes from the layout's stated convention and the
+    arithmetic check is recorded as absent, not assumed clean.
+  - **Statement balances are history, not the current balance.** They
+    land in their own fold namespace keyed by (account, period-end
+    date) — importing a 2019 statement can never clobber the live
+    snapshot the opening-balance derivation reads.
+  - **Fail-loud, per the reference design.** An unreadable value raises
+    with a specific reason; a document no format claims is a
+    *format-unknown* (a new-layout drift event), which is a different
+    thing from a parse failure and is what should stop ingestion for the
+    source.
+  - **Cross-source dedup is now code, not policy** (the 2026-11-09 entry
+    is implemented, with one documented amendment): the key is
+    **(account, date, amount)** — *not* description, because the
+    institution's own wording and the feed's normalized name differ for
+    the same charge, and description in the key would miss exactly the
+    duplicates that matter. Multiset semantics keep every genuine
+    same-day same-amount event; precedence plaid > csv > stmt
+    (configurable in `config/dedup.json`); every drop is reported in
+    `categorized.json`. A backfilled statement overlapping the live
+    feed is one event, not two.
+  - **`pdfplumber` is the one non-stdlib dependency**, and only for this
+    path: the rest of the app and the whole test suite run on stdlib +
+    PyYAML, and the statement tests skip where it is absent.
+  - **Provenance unchanged.** The PDF is stored verbatim under the item's
+    artifacts with its sha256; rows carry stable `stmt-` ids (a
+    source-scoped row hash) and balance records carry the artifact id —
+    re-importing the same file is a no-op on the fold.

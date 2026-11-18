@@ -39,8 +39,9 @@ from urllib import parse
 
 from decimal import Decimal, InvalidOperation
 
-from .. import (config, engine, pipeline, plaid, rawlog,
-                  recipes, state, truthifi_mcp, views)
+from .. import (config, csvimport, engine, fetchers, multipart, pipeline,
+                   plaid, rawlog, recipes, sources, state, statements,
+                   truthifi_mcp, views)
 from ..plaid import PlaidError
 from .ui import PAGE
 
@@ -502,6 +503,44 @@ class Handler(BaseHTTPRequestHandler):
                     "truthifi": {"connected": bool(
                         truthifi_mcp.load_cred().get("access_token"))},
                 })
+            elif path == "/sources":
+                # the source registry (private config) + per-source raw-log
+                # stats — the Import tab's data
+                try:
+                    srcs = sources.load_sources()
+                except sources.SourceError as e:
+                    self._json({"error": str(e)}, 400)
+                    return
+                out = []
+                for s in srcs:
+                    item = (sources.item_id_for(s)
+                            if s["access"] in ("csv", "fetch") else None)
+                    stmt_item = sources.statement_item_id(s)
+                    out.append({
+                        **s,
+                        "item": item,
+                        "stats": rawlog.item_stats(env, item) if item else None,
+                        "statement_stats": rawlog.item_stats(env, stmt_item),
+                        "guide": sources.guide_for(s),
+                        "statement_guide": sources.DEFAULT_GUIDES["statement"],
+                        "mapping": {slug: sources.mapping_path(s, slug).exists()
+                                    for slug in s["accounts"]},
+                        "layouts": {slug: sources.layout_path(s, slug).exists()
+                                    for slug in s["accounts"]},
+                    })
+                self._json({"sources": out, "configured": bool(srcs),
+                            "sources_file": str(sources.sources_file())})
+            elif path == "/orders":
+                # fetch-only detail records (orders / receipts), newest first
+                orders = sorted(rawlog.replay_orders(env).values(),
+                                key=lambda o: (o.get("date") or "",
+                                               str(o.get("order_id") or "")),
+                                reverse=True)
+                receipts = sorted(rawlog.replay_receipts(env).values(),
+                                  key=lambda r: (r.get("date") or "",
+                                                 str(r.get("receipt_id") or "")),
+                                  reverse=True)
+                self._json({"orders": orders[:50], "receipts": receipts[:50]})
             elif path == "/files":
                 listing = self._legacy_files(env)
                 derived = config.OUT_DIR / "derived" / env / "ledger.bean"
@@ -535,6 +574,144 @@ class Handler(BaseHTTPRequestHandler):
             log(f"unhandled GET {path}:\n" + traceback.format_exc())
             self._json({"error": "internal error"}, 500)
 
+    # -- multipart (file upload) endpoints ----------------------------------------
+
+    def _read_multipart(self) -> tuple[dict[str, str], list[dict]]:
+        ctype = self.headers.get("Content-Type", "")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            raise multipart.MultipartError("empty request body")
+        if length > 64 * 1024 * 1024:
+            raise multipart.MultipartError("upload too large (64 MB max)")
+        raw = self.rfile.read(length)
+        return multipart.parse_multipart(raw, ctype)
+
+    def _recompute_summary(self, env: str) -> dict:
+        result = pipeline.recompute(env)
+        return {k: result.get(k) for k in
+                ("rows", "posted", "review", "transfers_unpaired",
+                 "changed", "hash")}
+
+    def _multipart_post(self, path: str) -> None:
+        try:
+            fields, files = self._read_multipart()
+        except multipart.MultipartError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        env = fields.get("env") or "sandbox"
+        try:
+            if path == "/import/preview":
+                self._import_preview(env, fields, files)
+            elif path == "/import":
+                self._import_run(env, fields, files)
+            elif path == "/fetch/artifact":
+                self._fetch_artifact(env, fields, files)
+        except (sources.SourceError, csvimport.CsvImportError,
+                fetchers.FetchError, statements.StatementError) as e:
+            self._json({"error": str(e)}, 400)
+        except (PlaidError, SystemExit) as e:
+            self._json({"error": str(e)}, 400)
+        except Exception:
+            log(f"unhandled POST {path}:\n" + traceback.format_exc())
+            self._json({"error": "internal error"}, 500)
+
+    def _import_preview(self, env: str, fields: dict, files: list[dict]) -> None:
+        """First-time setup: show the file's shape before the user confirms
+        anything (the wizard's 'what to enter' step). CSVs get a suggested
+        column mapping; statement PDFs get the parsed summary (investment
+        statements need no config) or the header words for drafting a bank
+        table layout."""
+        source = sources.get_source(fields.get("source") or "")
+        account = fields.get("account") or ""
+        if account not in source["accounts"]:
+            self._json({"error": f"source {source['id']!r} has no account "
+                                  f"{account!r}"}, 400)
+            return
+        if not files:
+            self._json({"error": "no file uploaded"}, 400)
+            return
+        data = files[0]["data"]
+        if files[0]["filename"].lower().endswith(".pdf"):
+            layout = sources.load_layout_file(source, account)
+            preview = statements.preview_statement(data, layout)
+            self._json({
+                "preview": preview,
+                "layout_exists": sources.layout_path(source, account).exists(),
+                "account_type": source["accounts"][account]["type"],
+            })
+            return
+        if source["access"] != "csv":
+            self._json({"error": f"source {source['id']!r} is not a CSV "
+                                  f"source (and this file is not a PDF)"}, 400)
+            return
+        preview = csvimport.preview_csv(data)
+        self._json({
+            "preview": preview,
+            "mapping_exists": sources.mapping_path(source, account).exists(),
+            "account_type": source["accounts"][account]["type"],
+            "type_choices": csvimport.TYPE_CHOICES,
+        })
+
+    def _import_run(self, env: str, fields: dict, files: list[dict]) -> None:
+        """Run a file import (CSV mapping or statement layout must already
+        be confirmed) and recompute. The uploaded file is parsed through
+        the same importer the CLI uses — one importer, one identity
+        scheme."""
+        source = sources.get_source(fields.get("source") or "")
+        account = fields.get("account") or ""
+        if account not in source["accounts"]:
+            self._json({"error": f"source {source['id']!r} has no account "
+                                  f"{account!r}"}, 400)
+            return
+        if not files:
+            self._json({"error": "no file uploaded"}, 400)
+            return
+        data = files[0]["data"]
+        if files[0]["filename"].lower().endswith(".pdf"):
+            r = statements.import_statement(env, source, account,
+                                            files[0]["filename"], data)
+            self._json({**r, "recompute": self._recompute_summary(env)})
+            return
+        if source["access"] != "csv":
+            self._json({"error": f"source {source['id']!r} is not a CSV "
+                                  f"source (and this file is not a PDF)"}, 400)
+            return
+        mapping = sources.load_mapping_file(source, account)
+        if mapping is None:
+            self._json({"error": "no mapping saved for this account yet — "
+                                 "upload a file first and confirm the "
+                                 "column mapping"}, 400)
+            return
+        from tempfile import NamedTemporaryFile
+        data = files[0]["data"]
+        with NamedTemporaryFile(suffix=".csv", delete=False) as tf:
+            tf.write(data)
+            tmp = tf.name
+        try:
+            n = csvimport.import_csv(
+                env, tmp, sources.item_id_for(source), account,
+                source["accounts"][account]["name"],
+                source["accounts"][account]["type"], mapping,
+                opening_balance=(Decimal(fields["balance"].strip())
+                                 if fields.get("balance", "").strip()
+                                 else None),
+            )
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        self._json({"rows": n, "recompute": self._recompute_summary(env)})
+
+    def _fetch_artifact(self, env: str, fields: dict, files: list[dict]) -> None:
+        """The fetch-only contract endpoint: raw artifacts in, standard
+        code does the rest (store verbatim + provenance, extract, recompute).
+        The fetcher (agent or human) supplies bytes only — no parsing, no
+        judgment, no store writes of its own."""
+        source = sources.get_source(fields.get("source") or "")
+        kind = fields.get("kind") or ""
+        payload = [(f["filename"], f["data"]) for f in files
+                   if f["name"] == "files" and f["data"]]
+        r = fetchers.ingest(env, source, kind, payload)
+        self._json({**r, "recompute": self._recompute_summary(env)})
+
     def do_HEAD(self):
         # Same status/headers as GET, no body (RFC 9110 §9.3). Proxies and
         # monitors use HEAD; without this the handler 501s.
@@ -549,6 +726,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = parse.urlparse(self.path).path
         try:
+            if path in ("/import/preview", "/import", "/fetch/artifact"):
+                self._multipart_post(path)
+                return
             body = self._body()
             env = body.get("env") or "sandbox"
             if path == "/link/start":
@@ -625,6 +805,40 @@ class Handler(BaseHTTPRequestHandler):
                 mappings[acct_id] = path_val
                 config.save_account_map(mappings)
                 self._json({"ok": True})
+            elif path == "/import/mapping":
+                # save the (user-confirmed) column/type mapping for a
+                # (source, account) — private config, 0600
+                source = sources.get_source(str(body.get("source") or ""))
+                account = str(body.get("account") or "")
+                if account not in source["accounts"]:
+                    self._json({"error": f"unknown account {account!r}"}, 400)
+                    return
+                mapping = body.get("mapping")
+                try:
+                    csvimport.validate_mapping(mapping)
+                except csvimport.CsvImportError as e:
+                    self._json({"error": str(e)}, 400)
+                    return
+                mapping["source"] = source["id"]  # row-hash scope
+                p = sources.save_mapping_file(source, account, mapping)
+                log(f"[{env}] csv mapping saved: {p}")
+                self._json({"ok": True, "path": str(p)})
+            elif path == "/import/statement/layout":
+                # save the (user-confirmed) statement table layout for a
+                # (source, account) — private config, 0600
+                source = sources.get_source(str(body.get("source") or ""))
+                account = str(body.get("account") or "")
+                if account not in source["accounts"]:
+                    self._json({"error": f"unknown account {account!r}"}, 400)
+                    return
+                try:
+                    p = sources.save_layout_file(source, account,
+                                                 body.get("layout"))
+                except statements.StatementError as e:
+                    self._json({"error": str(e)}, 400)
+                    return
+                log(f"[{env}] statement layout saved: {p}")
+                self._json({"ok": True, "path": str(p)})
             elif path == "/sync":
                 mode = body.get("mode") or "cursor"
                 if mode == "range":

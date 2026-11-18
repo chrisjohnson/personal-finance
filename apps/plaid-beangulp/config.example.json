@@ -1,11 +1,38 @@
 {
   "comment": [
-    "Example ONLY — shows the shapes of the two private config files.",
-    "Copy the relevant part into config/accounts.json or config/rules.json",
-    "(both gitignored) and replace every value with your own.",
-    "The ids below are invented; real plaid account ids look like",
-    "'FbGdWc0k1xQpLm3nTz6vHs9yJr4uBw2aEo5t'.",
+    "Example ONLY — shows the shapes of the private config files.",
+    "Copy the relevant part into config/accounts.json, config/rules.json,",
+    "or config/sources.json (all gitignored) and replace every value with",
+    "your own. The ids/names below are invented.",
   ],
+  "sources.json": {
+    "version": 1,
+    "sources": [
+      {
+        "id": "example-bank",
+        "name": "Example Community Bank",
+        "role": "bank",
+        "access": "csv",
+        "portal": "https://onlinebanking.example.com",
+        "formats": ["csv"],
+        "guide": ["Optional: override the generic steps for this source."],
+        "accounts": {
+          "checking": {
+            "name": "Everyday Checking",
+            "type": "depository",
+            "path": "Assets:Bank:Example-Community-Bank:Checking"
+          }
+        }
+      },
+      {
+        "id": "example-retailer",
+        "name": "Example Retailer",
+        "role": "retailer",
+        "access": "fetch",
+        "accounts": {}
+      }
+    ]
+  },
   "accounts.json": {
     "version": 1,
     "accounts": {
@@ -29,5 +56,41 @@
         "account": "Income:Payroll"
       }
     ]
+  },
+  "statements/example-bank-checking.json": [
+    "One layout file per (source, account), under config/statements/ —",
+    "the institution's column vocabulary for its statement table. Created",
+    "by the Import tab (a draft is generated from the document's own",
+    "header) or by hand. The labels must match the statement's header",
+    "exactly (case-insensitive).",
+    "",
+    "{",
+    "  \"format\": \"bank-table\",",
+    "  \"columns\": { \"date\": \"Date\", \"description\": \"Description\",",
+    "                 \"credits\": \"Credits\", \"debits\": \"Debits\",",
+    "                 \"balance\": \"Balance\" },",
+    "  \"amount_style\": \"credit_debit\",",
+    "  \"running_balance\": true,",
+    "  \"date_style\": \"md\",",
+    "  \"period_label\": \"Statement period\",",
+    "  \"beginning_marker\": \"Beginning Balance\",",
+    "  \"ending_marker\": \"Ending Balance\"",
+    "}",
+    "",
+    "A signed-amount table without a balance column (e.g. a card",
+    "statement) instead uses:",
+    "  \"columns\": { \"date\": \"Date\", \"description\": \"Description\",",
+    "                \"amount\": \"Amount\" },",
+    "  \"amount_style\": \"signed\",",
+    "  \"amount_sign\": \"inflow_positive\",   // as printed by the doc",
+    "  \"running_balance\": false",
+    "",
+    "An investment account needs no table layout; if its statements are",
+    "consolidated (several accounts per PDF), the file may be just",
+    "  { \"account_ref\": \"1234\" }   // last four, selects this account"
+  ],
+  "dedup.json": {
+    "comment": "Optional. Cross-source dedup precedence (lower wins). The default (plaid 0, csv 1, stmt 2) applies when the file is absent.",
+    "priority": { "plaid": 0, "csv": 1, "stmt": 2 }
   }
 }

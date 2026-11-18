@@ -18,6 +18,7 @@ import argparse
 import json
 import sys
 from datetime import date, timedelta
+from pathlib import Path
 
 from . import config, engine, plaid, state
 from .plaid import PlaidError
@@ -260,6 +261,82 @@ def cmd_csv_import(args) -> None:
           f"python3 -m beangulp_plaid --env {args.env} map {args.account} \"Assets:…\"")
 
 
+def cmd_sources_check(args) -> None:
+    """Read-only Plaid coverage check for the registry's sources.
+
+    The proof-of-concept for 'can this source sync automatically': a
+    /institutions/search per source name (no institution credentials
+    involved). Run it after editing config/sources.json."""
+    from . import sources as src
+    try:
+        srcs = src.load_sources()
+    except src.SourceError as e:
+        raise SystemExit(str(e))
+    if not srcs:
+        raise SystemExit(f"no sources configured ({src.sources_file()})")
+    for s in srcs:
+        if s["access"] != "plaid" and not args.all:
+            continue
+        try:
+            hits = plaid.search_institutions(args.env, s["name"])
+        except PlaidError as e:
+            print(f"  {s['id']}: search failed: {e}")
+            continue
+        if not hits:
+            print(f"  {s['id']} ({s['name']}): NOT FOUND on Plaid")
+        for h in hits[:3]:
+            prods = ",".join(h.get("products") or [])
+            print(f"  {s['id']} ({s['name']}): {h.get('institution_id')} — "
+                  f"{h.get('name')} [{prods}]")
+
+
+def cmd_fetch_artifact(args) -> None:
+    """The fetch-only contract, CLI side: raw artifact files in, standard
+    code does the rest (store verbatim + provenance, extract, recompute).
+    The agent's whole job is to produce the files and run this."""
+    from . import fetchers, pipeline, sources as src
+    try:
+        s = src.get_source(args.source)
+        files = [(Path(p).name, Path(p).read_bytes()) for p in args.files]
+        r = fetchers.ingest(args.env, s, args.kind, files)
+    except (src.SourceError, fetchers.FetchError) as e:
+        raise SystemExit(f"fetch-artifact failed: {e}")
+    print(f"fetch-artifact({args.env}): {r['artifacts']} artifact(s) "
+          f"({r['kind']}) -> {r['orders']} order(s), {r['receipts']} receipt(s)")
+    for note in r["skipped"]:
+        print(f"  skipped: {note}")
+    rr = pipeline.recompute(args.env)
+    print(f"recompute({args.env}): {rr['rows']} rows, {rr['posted']} posted, "
+          f"{rr['review']} to review; "
+          f"{'changed' if rr['changed'] else 'no change'} (hash {rr['hash']})")
+
+
+def cmd_statement_import(args) -> None:
+    """The deep-history path, CLI side: the institution's own statement
+    PDF in, standard code does the rest (store verbatim + provenance,
+    parse with the source's layout, append to the raw log, recompute).
+    Re-importing the same file is a no-op (stable row ids, stable
+    (account, as_of) balance keys)."""
+    from . import pipeline, sources as src, statements
+    try:
+        s = src.get_source(args.source)
+        data = Path(args.file).read_bytes()
+        r = statements.import_statement(args.env, s, args.account,
+                                        Path(args.file).name, data)
+    except (src.SourceError, statements.StatementError) as e:
+        raise SystemExit(f"statement-import failed: {e}")
+    print(f"statement-import({args.env}): {r['format']} — {r['transactions']} "
+          f"transaction(s), {r['balances']} balance(s), period end "
+          f"{r['period_end']} -> {r['item']}/{r['account']}")
+    for note in r["notes"]:
+        print(f"  note: {note}")
+    rr = pipeline.recompute(args.env)
+    print(f"recompute({args.env}): {rr['rows']} rows, {rr['posted']} posted, "
+          f"{rr['dedup_dropped']} cross-source duplicate(s) dropped, "
+          f"{rr['review']} to review; "
+          f"{'changed' if rr['changed'] else 'no change'} (hash {rr['hash']})")
+
+
 def cmd_serve(args) -> None:
     from .web import server
     server.serve(port=args.port, bind=args.bind)
@@ -358,6 +435,35 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--schema", action="store_true",
                    help="also print each tool's input schema")
     s.set_defaults(func=cmd_truthifi_tools)
+
+    s = sub.add_parser("sources-check",
+                       help="read-only Plaid coverage check for the sources "
+                            "in config/sources.json")
+    s.add_argument("--all", action="store_true",
+                   help="check every source, not just access=plaid ones")
+    s.set_defaults(func=cmd_sources_check)
+
+    from . import fetchers as _fetchers
+    s = sub.add_parser("fetch-artifact",
+                       help="ingest agent-fetched raw artifacts (fetch-only "
+                            "contract): store verbatim + extract + recompute")
+    s.add_argument("--source", required=True, help="source id from config/sources.json")
+    s.add_argument("--kind", required=True,
+                   choices=sorted(_fetchers.KINDS),
+                   help="artifact kind")
+    s.add_argument("files", nargs="+", help="the fetched artifact file(s)")
+    s.set_defaults(func=cmd_fetch_artifact)
+
+    s = sub.add_parser("statement-import",
+                       help="import a statement PDF (the institution's own "
+                            "document) into the raw log: store verbatim, "
+                            "parse, recompute. The deep-history path.")
+    s.add_argument("--source", required=True,
+                   help="source id from config/sources.json")
+    s.add_argument("--account", required=True,
+                   help="the account slug in the source's config")
+    s.add_argument("file", help="the statement PDF")
+    s.set_defaults(func=cmd_statement_import)
 
     s = sub.add_parser("serve", help="run the web app")
     s.add_argument("--port", type=int, default=8899)

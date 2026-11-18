@@ -32,6 +32,7 @@ OUT_DIR = APP_DIR / "out"
 ACCOUNTS_MAP_FILE = CONFIG_DIR / "accounts.json"
 RULES_FILE = CONFIG_DIR / "rules.json"
 PAIRS_FILE = CONFIG_DIR / "pairs.json"
+DEDUP_FILE = CONFIG_DIR / "dedup.json"
 
 BASE_URLS = {
     "sandbox": "https://sandbox.plaid.com",
@@ -232,3 +233,27 @@ def save_pairs(pairs: dict) -> None:
         "manual_pairs": [list(p) for p in pairs.get("manual_pairs") or []],
         "one_sided": list(pairs.get("one_sided") or []),
     })
+
+
+#: Cross-source dedup precedence, lowest number wins. The live feed
+#: (Plaid/Truthifi) is the most current view of a row, so it outranks a
+#: file import; a CSV export outranks a statement PDF (a statement can
+#: omit in-progress items a CSV carries). A household may reorder per
+#: source in config/dedup.json.
+DEFAULT_DEDUP_PRIORITY = {"plaid": 0, "csv": 1, "stmt": 2}
+
+
+def load_dedup() -> dict[str, int]:
+    """source-kind -> precedence (lower wins). config/dedup.json may
+    override per kind; unknown kinds fall back to a low priority."""
+    d = _load_json(DEDUP_FILE)
+    p = d.get("priority")
+    if not isinstance(p, dict) or not p:
+        return dict(DEFAULT_DEDUP_PRIORITY)
+    out = dict(DEFAULT_DEDUP_PRIORITY)
+    for k, v in p.items():
+        try:
+            out[str(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    return out

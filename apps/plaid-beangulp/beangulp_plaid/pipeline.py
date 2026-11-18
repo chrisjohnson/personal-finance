@@ -30,6 +30,80 @@ from pathlib import Path
 from . import config, kinds, rawlog, recipes, render, state, transfers
 
 
+# --- cross-source dedup ----------------------------------------------------------
+
+
+def _source_kind(tx: dict) -> str:
+    """Which source kind wrote a row, from its id namespace.
+
+    Plaid/Truthifi ids are opaque (no prefix); CSV rows are 'csv-…';
+    statement rows are 'stmt-…'. The namespace is the provenance — it is
+    fixed at import time and cannot drift.
+    """
+    tid = str(tx.get("transaction_id") or "")
+    if tid.startswith("csv-"):
+        return "csv"
+    if tid.startswith("stmt-"):
+        return "stmt"
+    return "plaid"
+
+
+def dedup_sources(rows: dict[str, dict],
+                  priority: dict[str, int]) -> tuple[dict[str, dict], list[dict]]:
+    """Drop rows that are the same real event already seen from another
+    source. Returns (kept rows, drop report).
+
+    A backfilled statement (or CSV) covers the same months the live feed
+    already has; without this, recompute would post the same payment
+    twice — once per source. Grouping is by (account, date, amount):
+    within a group, each source's copies of an event are indistinguishable
+    from each other's, so the number of real events is the LARGEST per-
+    source count in the group (every source saw the whole month), and the
+    highest-precedence copies are kept, the rest dropped. Multiset
+    semantics matter: two distinct $5.00 purchases on one day are two
+    events in every source, and a naive "one per key" would destroy one.
+
+    Precedence (config/dedup.json, default plaid > csv > stmt): the live
+    feed is the most current view of a row, so when two sources disagree
+    about what an event is, the live feed's copy is the one kept.
+    Deterministic: ties break on transaction_id, so recompute is
+    byte-stable.
+    """
+    groups: dict[tuple, list[str]] = {}
+    for tid, tx in rows.items():
+        try:
+            amt = str(Decimal(str(tx.get("amount"))))
+        except InvalidOperation:
+            amt = str(tx.get("amount"))
+        key = (str(tx.get("account_id")), str(tx.get("date")), amt)
+        groups.setdefault(key, []).append(tid)
+
+    dropped: dict[str, dict] = {}
+    report: list[dict] = []
+    for key, tids in groups.items():
+        if len(tids) < 2:
+            continue
+        counts: dict[str, int] = {}
+        for t in tids:
+            k = _source_kind(rows[t])
+            counts[k] = counts.get(k, 0) + 1
+        events = max(counts.values())
+        ordered = sorted(tids, key=lambda t: (
+            priority.get(_source_kind(rows[t]), 99), t))
+        for t in ordered[events:]:
+            dropped[t] = rows[t]
+            report.append({
+                "id": t,
+                "source": _source_kind(rows[t]),
+                "account_id": key[0],
+                "date": key[1],
+                "amount": key[2],
+            })
+    kept = {t: rows[t] for t in rows if t not in dropped}
+    report.sort(key=lambda r: (r["account_id"], r["date"], r["id"]))
+    return kept, report
+
+
 # --- classification -----------------------------------------------------------
 
 
@@ -483,7 +557,15 @@ def recompute(env: str) -> dict:
     mappings = config.load_account_map()
     rules = recipes.load_all_rules()
 
-    rows, inv_rows, snapshots, securities = rawlog._fold(env)
+    # orders/receipts (fetch details) are served straight from the raw-log
+    # replay by the /orders endpoint; they do not enter the ledger
+    rows, inv_rows, snapshots, securities, _orders, _receipts, _stmt_bal = \
+        rawlog._fold(env)
+    # Cross-source dedup: the same event from two sources (live feed +
+    # backfilled statement/CSV) is one event. Applied to the depository
+    # rows only — investment rows from different sources are distinct
+    # namespaces the kinds map already separates.
+    rows, dedup_report = dedup_sources(rows, config.load_dedup())
     cats = categorize_all(rows, inv_rows, securities, briefs, mappings, rules)
     pcfg = config.load_pairs()
     cats, pairs, unpaired, one_sided_legs = pair_transfers(
@@ -565,9 +647,15 @@ def recompute(env: str) -> dict:
             "transfers_paired": len(pairs),
             "transfers_unpaired": len(unpaired),
             "transfers_one_sided": len(one_sided_legs),
+            "dedup_dropped": len(dedup_report),
             "by_category": {k: str(v) for k, v in
                             sorted(by_cat.items(), key=lambda kv: -kv[1])},
         },
+        # Which rows lost the cross-source dedup and to whom — the
+        # audit trail for "why is my statement row not in the ledger".
+        # Capped: a first backfill can drop a few hundred, and the UI
+        # wants the count, not the list.
+        "dedup_drops": dedup_report[:200],
         "unpaired_transfers": [
             {"id": str(c.tx["transaction_id"]), "date": c.tx.get("date"),
              "name": c.tx.get("name"), "amount": str(recipes.amount_of(c.tx)),
@@ -611,6 +699,7 @@ def recompute(env: str) -> dict:
         "transfers_paired": len(pairs),
         "transfers_unpaired": len(unpaired),
         "transfers_one_sided": len(one_sided_legs),
+        "dedup_dropped": len(dedup_report),
         "one_sided": report.one_sided_transfers,
         "openings": openings,
         "opening_warnings": report.opening_warnings,

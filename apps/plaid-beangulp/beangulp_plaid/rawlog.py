@@ -17,7 +17,40 @@ Each line is a JSON object:
       "snapshots": [ <balance snapshot records> ]   # optional
       "investment_transactions": [ <raw investment tx objects> ]  # optional
       "securities": [ <raw security reference objects> ]  # optional
+      "artifacts": [ <fetch artifact provenance records> ]  # optional
+      "orders":    [ <canonical order records> ]       # optional (fetch)
+      "receipts":  [ <canonical receipt records> ]     # optional (fetch)
+      "statement_snapshots": [ <statement balance records> ]  # optional
     }
+
+A statement balance record is a period-end (or opening) balance read from
+the institution's own statement PDF, at the statement's own period date:
+
+    {"record_type": "statement_balance", "account_id": "…",
+     "balance": "12345.67", "currency": "USD", "as_of": "2023-03-31",
+     "statement-format": "bank-table", "artifact": "art-<sha16>"}
+
+It is kept in its own fold namespace, separate from balance snapshots:
+a snapshot is *the current reported balance* (latest wins, and the
+opening-balance derivation reads it), while a statement balance is *history*
+(a balance on a past date). If statement balances shared the snapshot
+namespace, importing a 2019 statement after a Plaid sync would silently
+replace the current balance with the 2019 one.
+
+An artifact provenance record references a file stored verbatim under the
+item's ``artifacts/`` directory (written by the fetch-only ingest, see
+``fetchers``):
+
+    {"artifact_id": "art-<sha16>", "name": "orders.html",
+     "sha256": "<full sha256>", "size": 12345,
+     "path": "artifacts/<ts>-<sha16>.html"}
+
+Order and receipt records are canonical detail records (the fetch
+boundary): they carry a stable id (the retailer's own order id / receipt
+key), an ISO date, an exact-decimal total, and item-level lines. They are
+item-level enrichments of payments the bank feed already carries, so the
+derived layer keeps them alongside the ledger rows — it does not book them
+as transactions.
 
 A balance snapshot record is a point-in-time account balance captured at
 fetch time (from /accounts/get):
@@ -80,13 +113,19 @@ def append_batch(env: str, item_id: str, payload: dict, *,
                  cursor_end: str = "",
                  snapshots: list[dict] | None = None,
                  investment_transactions: list[dict] | None = None,
-                 securities: list[dict] | None = None) -> Path:
+                 securities: list[dict] | None = None,
+                 artifacts: list[dict] | None = None,
+                 orders: list[dict] | None = None,
+                 receipts: list[dict] | None = None,
+                 statement_snapshots: list[dict] | None = None) -> Path:
     """Append one fetch run to the raw log. Returns the batch file path.
 
     ``payload`` is the raw API response (added/modified/removed are stored
     verbatim). ``snapshots`` is an optional list of balance snapshot
     records captured at the same moment; ``investment_transactions`` an
-    optional list of raw /investments/transactions objects. The file is
+    optional list of raw /investments/transactions objects; ``artifacts``
+    the fetch artifact provenance records; ``orders`` / ``receipts`` the
+    canonical detail records the fetch extractors produced. The file is
     created, never modified; a name collision (two runs in the same
     second) gets a numeric suffix.
     """
@@ -109,6 +148,10 @@ def append_batch(env: str, item_id: str, payload: dict, *,
         "snapshots": list(snapshots or []),
         "investment_transactions": list(investment_transactions or []),
         "securities": list(securities or []),
+        "artifacts": list(artifacts or []),
+        "orders": list(orders or []),
+        "receipts": list(receipts or []),
+        "statement_snapshots": list(statement_snapshots or []),
     }
     path.write_text(json.dumps(record, sort_keys=True) + "\n")
     return path
@@ -138,21 +181,34 @@ def batch_files(env: str) -> list[Path]:
 
 
 def _fold(env: str) -> tuple[dict[str, dict], dict[str, dict],
-                             dict[str, dict], dict[str, dict]]:
-    """Fold the raw log into (rows, inv_rows, snapshots, securities).
+                             dict[str, dict], dict[str, dict],
+                             dict[str, dict], dict[str, dict],
+                             dict[tuple[str, str], dict]]:
+    """Fold the raw log into (rows, inv_rows, snapshots, securities,
+    orders, receipts, statement_balances).
 
     Rows: transaction_id -> row. added inserts, modified replaces (or
     inserts), removed deletes. Inv rows: investment_transaction_id -> raw
     investment transaction (last batch in replay order wins — this is what
     makes overlapping date windows safe). Snapshots: account_id -> latest
     balance snapshot record. Securities: security_id -> latest reference
-    record. Nothing is mutated in place: each version is a distinct raw
-    record, and the fold produces fresh dicts on every call.
+    record. Orders: order_id -> latest detail record; receipts:
+    receipt_id -> latest detail record (a re-fetched page supersedes its
+    earlier extraction, exactly as a bank correction supersedes a row).
+    Statement balances: (account_id, as_of) -> latest record — a balance
+    is a fact about one date, so the key carries the date (re-importing
+    the same statement re-asserts the same key; see the module docstring
+    for why this is a namespace of its own).
+    Nothing is mutated in place: each version is a distinct raw record,
+    and the fold produces fresh dicts on every call.
     """
     rows: dict[str, dict] = {}
     inv_rows: dict[str, dict] = {}
     snaps: dict[str, dict] = {}
     securities: dict[str, dict] = {}
+    orders: dict[str, dict] = {}
+    receipts: dict[str, dict] = {}
+    stmt_bal: dict[tuple[str, str], dict] = {}
     for path in batch_files(env):
         try:
             record = json.loads(path.read_text())
@@ -178,7 +234,19 @@ def _fold(env: str) -> tuple[dict[str, dict], dict[str, dict],
             sid = str(sec.get("security_id") or "")
             if sid:
                 securities[sid] = sec
-    return rows, inv_rows, snaps, securities
+        for o in record.get("orders") or []:
+            oid = str(o.get("order_id") or "")
+            if oid:
+                orders[oid] = o
+        for rc in record.get("receipts") or []:
+            rid = str(rc.get("receipt_id") or "")
+            if rid:
+                receipts[rid] = rc
+        for sb in record.get("statement_snapshots") or []:
+            key = (str(sb.get("account_id") or ""), str(sb.get("as_of") or ""))
+            if key[0] and key[1]:
+                stmt_bal[key] = sb
+    return rows, inv_rows, snaps, securities, orders, receipts, stmt_bal
 
 
 def replay(env: str) -> dict[str, dict]:
@@ -199,6 +267,47 @@ def replay_snapshots(env: str) -> dict[str, dict]:
 def replay_securities(env: str) -> dict[str, dict]:
     """Fold the raw log into security_id -> latest reference record."""
     return _fold(env)[3]
+
+
+def replay_orders(env: str) -> dict[str, dict]:
+    """Fold the raw log into order_id -> latest order detail record."""
+    return _fold(env)[4]
+
+
+def replay_receipts(env: str) -> dict[str, dict]:
+    """Fold the raw log into receipt_id -> latest receipt detail record."""
+    return _fold(env)[5]
+
+
+def replay_statement_balances(env: str) -> dict[tuple[str, str], dict]:
+    """Fold the raw log into (account_id, as_of) -> statement balance."""
+    return _fold(env)[6]
+
+
+def item_stats(env: str, item_id: str) -> dict:
+    """Per-item raw-log summary for the UI: batches, rows, last batch time."""
+    root = _raw_root(env) / item_id
+    files = sorted(root.glob("sync-*.jsonl")) if root.is_dir() else []
+    rows = 0
+    for path in files:
+        try:
+            record = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        rows += (len(record.get("added") or [])
+                 + len(record.get("modified") or [])
+                 + len(record.get("snapshots") or [])
+                 + len(record.get("investment_transactions") or [])
+                 + len(record.get("orders") or [])
+                 + len(record.get("receipts") or [])
+                 + len(record.get("artifacts") or []))
+    last = None
+    if files:
+        try:
+            last = json.loads(files[-1].read_text()).get("fetched_at")
+        except (json.JSONDecodeError, OSError):
+            pass
+    return {"batches": len(files), "rows": rows, "last": last}
 
 
 def all_snapshots(env: str) -> list[dict]:
@@ -291,7 +400,10 @@ def log_stats(env: str) -> dict:
                      + len(record.get("removed") or [])
                      + len(record.get("snapshots") or [])
                      + len(record.get("investment_transactions") or [])
-                     + len(record.get("securities") or []))
+                     + len(record.get("securities") or [])
+                     + len(record.get("orders") or [])
+                     + len(record.get("receipts") or [])
+                     + len(record.get("artifacts") or []))
     return {
         "batches": len(files),
         "raw_rows": raw_rows,

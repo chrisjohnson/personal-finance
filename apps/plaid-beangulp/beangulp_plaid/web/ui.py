@@ -141,6 +141,25 @@ PAGE = r"""<!doctype html>
   .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
   .kv { font-size: .86rem; }
   .kv b { font-variant-numeric: tabular-nums; }
+  .chips { display: flex; gap: .4rem; flex-wrap: wrap; margin: .4rem 0 .9rem; }
+  .chip { cursor: pointer; color: var(--ink); font-weight: 550; }
+  .chip .dot { width: .55rem; height: .55rem; border-radius: 50%; display: inline-block; }
+  .chip:hover { border-color: #c9cdd6; }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 650; }
+  .steps { margin: .3rem 0 .9rem; padding-left: 1.35rem; }
+  .steps li { margin: .3rem 0; font-size: .88rem; }
+  .dz { border: 2px dashed var(--line); border-radius: 12px; padding: 1rem;
+        text-align: center; background: #fafbfd; margin-top: .7rem; }
+  .dz.over { border-color: var(--accent); background: var(--accent-soft); }
+  .dz-text { font-size: .88rem; color: var(--muted); }
+  .dz a { color: var(--accent-ink); font-weight: 650; }
+  .sel, .inp { font: inherit; font-size: .85rem; padding: .38rem .6rem;
+               border: 1px solid var(--line); border-radius: 8px;
+               background: var(--card); color: var(--ink); }
+  .maptable { width: 100%; border-collapse: collapse; margin: .5rem 0; }
+  .maptable th, .maptable td { text-align: left; font-size: .82rem;
+               padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
+  .maptable th { color: var(--muted); font-weight: 600; }
   .chip { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--line);
           border-radius: 99px; padding: .22rem .7rem; margin: .15rem .3rem .15rem 0;
           font-size: .82rem; background: var(--card); }
@@ -242,6 +261,7 @@ PAGE = r"""<!doctype html>
   <button data-tab="spending">Spending</button>
   <button data-tab="completeness">Completeness</button>
   <button data-tab="accounts">Accounts</button>
+  <button data-tab="import">Import</button>
   <button data-tab="transfers">Transfers</button>
   <button data-tab="review">Review</button>
   <button data-tab="rules">Rules</button>
@@ -513,6 +533,81 @@ PAGE = r"""<!doctype html>
   </div>
 </section>
 
+<!-- IMPORT -->
+<section id="tab-import" class="view">
+  <div class="card">
+    <h3>Import a file</h3>
+    <p class="sub">For sources without automatic sync — and for deep history:
+        download the file from the institution's own online banking
+        (CSV export, or a statement PDF), follow the steps, drop it here.
+        The first import for an account confirms the mapping (CSV columns
+        or the PDF table layout) once; after that it is drop-and-go.</p>
+    <div id="srcChips" class="chips"></div>
+    <p class="muted" id="srcSetupHint" hidden>No sources configured yet. Create
+       <code>config/sources.json</code> next to the app (see
+       <code>config.example.json</code> in the repo) listing each source: id,
+       name, access mode (<code>csv</code> / <code>fetch</code> /
+       <code>plaid</code> / <code>truthifi</code>) and its accounts.</p>
+    <div id="importWizard" hidden>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h3 id="wizTitle" style="margin:0"></h3>
+        <span class="badge" id="wizStats"></span>
+      </div>
+      <ol id="wizGuide" class="steps"></ol>
+      <div class="row" style="flex-wrap:wrap" id="wizCsvRow">
+        <label class="muted">Account
+          <select id="wizAccount" class="sel"></select>
+        </label>
+        <label class="muted" id="wizBalanceLabel">Balance at the export date (optional — anchors the opening)
+          <input type="text" id="wizBalance" class="inp" placeholder="e.g. 1234.56">
+        </label>
+      </div>
+      <div id="dropzone" class="dz">
+        <input type="file" id="wizFile" accept=".csv,text/csv,.pdf,application/pdf" hidden>
+        <div class="dz-text" id="dzText">Drop a CSV or statement PDF here, or
+          <a href="#" onclick="pickFile();return false">choose a file</a></div>
+        <span class="status" id="wizStatus"></span>
+      </div>
+      <div id="mapSetup" class="kv" style="margin-top:.8rem" hidden></div>
+      <div class="row" style="margin-top:.7rem">
+        <button class="act" id="wizGo" onclick="doImport()" disabled>Import</button>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Agent fetch (fetch-only)</h3>
+    <p class="muted">For retailers with no file export, an agent logs into the
+       web property in a real browser session and downloads the raw pages —
+       <b>fetch only</b>: it parses nothing, judges nothing, and writes no
+       data store. The bytes land in the same raw log: stored verbatim with
+       their hash, extracted by the standard code, recomputed.</p>
+    <div class="row" style="flex-wrap:wrap">
+      <label class="muted">Source <select id="fetchSource" class="sel"></select></label>
+      <label class="muted">Artifact kind
+        <select id="fetchKind" class="sel">
+          <option value="amazon-order-list">amazon-order-list</option>
+          <option value="amazon-order-detail">amazon-order-detail</option>
+          <option value="kroger-receipts">kroger-receipts</option>
+          <option value="raw">raw (store only)</option>
+        </select>
+      </label>
+    </div>
+    <div class="dz" id="fetchZone" style="margin-top:.7rem">
+      <input type="file" id="fetchFiles" multiple hidden>
+      <div class="dz-text">Drop the fetched file(s), or
+        <a href="#" onclick="$('fetchFiles').click();return false">choose files</a></div>
+      <span class="status" id="fetchStatus"></span>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Latest details</h3>
+    <p class="sub">Item-level enrichments from the fetch artifacts (orders /
+       receipts). These are NOT booked to the ledger — they break down
+       payments the bank feed already carries.</p>
+    <div id="detailsList" class="kv"></div>
+  </div>
+</section>
+
 <!-- RULES -->
 <section id="tab-rules" class="view">
   <div class="grid2" style="align-items:start">
@@ -761,6 +856,7 @@ function showTab(name){
   if (name === 'spending') loadSpending();
   if (name === 'completeness') loadCompleteness();
   if (name === 'accounts') { loadItems(); loadAccounts(); }
+  if (name === 'import') { loadSources(); loadDetails(); }
   if (name === 'rules') { loadRules(); loadPreview(); }
   if (name === 'review') loadReview();
   if (name === 'transfers') loadTransfers();
@@ -2447,6 +2543,400 @@ async function showFile(name, li){
   const d = new Date(Date.now() - 90*86400000);
   $('rangeStart').value = d.toISOString().slice(0, 10);
 })();
+
+// --- Import tab ------------------------------------------------------------------
+// The guided manual flow: pick a source, follow its steps, drop the file.
+// First import for an account confirms the column mapping (the "what to
+// enter" part); after that the same drop zone is drop-and-go.
+let SOURCES = [];
+let WIZ = null;        // the selected source
+let WIZ_FILE = null;   // the picked File, awaiting import
+let WIZ_PREVIEW = null;
+const ACCESS_DOT = {plaid:'#15803d', truthifi:'#7d6b9e', csv:'#c98a2c', fetch:'#3b6ea5'};
+
+async function loadSources(){
+  let d;
+  try { d = await api(`/sources?env=${ENV}`); }
+  catch(e){ $('srcChips').innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  SOURCES = d.sources || [];
+  $('srcSetupHint').hidden = SOURCES.length > 0;
+  $('srcChips').innerHTML = SOURCES.map(s =>
+    `<button class="chip${WIZ && WIZ.id === s.id ? ' on' : ''}" ` +
+    `onclick="selectSource('${s.id}')">` +
+    `<span class="dot" style="background:${ACCESS_DOT[s.access] || '#b6bac2'}" ` +
+    `title="access: ${s.access}"></span>${esc(s.name)}</button>`).join('');
+  const fsrc = SOURCES.filter(s => s.access === 'fetch');
+  $('fetchSource').innerHTML = fsrc.length
+    ? fsrc.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')
+    : '<option value="">(no fetch sources configured)</option>';
+  if (WIZ) renderWizard();
+}
+
+function selectSource(id){
+  WIZ = SOURCES.find(s => s.id === id) || null;
+  WIZ_FILE = null; WIZ_PREVIEW = null;
+  renderWizard();
+  loadSources();  // refresh the chip highlight
+}
+
+function renderWizard(){
+  const w = $('importWizard');
+  if (!WIZ) { w.hidden = true; return; }
+  w.hidden = false;
+  $('wizTitle').textContent = WIZ.name + (WIZ.role ? ` · ${WIZ.role}` : '');
+  const st = WIZ.stats || {};
+  $('wizStats').textContent = st.last
+    ? `${st.rows} row(s) · last ${String(st.last).slice(0,10)}` : 'no data yet';
+  $('wizGuide').innerHTML = (WIZ.guide || []).map(g => `<li>${esc(g)}</li>`).join('');
+  // the file drop zone is for any source with accounts: CSV exports for
+  // csv sources, statement PDFs for any source (the institution's own
+  // document is the deep-history source). plaid/truthifi also connect
+  // from the Accounts tab.
+  const isCsv = WIZ.access === 'csv';
+  const accts = Object.entries(WIZ.accounts || {});
+  const canImport = accts.length > 0;
+  $('wizCsvRow').style.display = canImport ? '' : 'none';
+  // a statement PDF carries its own balances; the entered balance is a
+  // CSV-export anchor
+  $('wizBalanceLabel').style.display = isCsv ? '' : 'none';
+  $('dropzone').style.display = canImport ? '' : 'none';
+  $('wizGo').style.display = canImport ? '' : 'none';
+  $('wizAccount').innerHTML = accts.map(([slug, a]) =>
+    `<option value="${slug}">${esc(a.name)} (${a.type})</option>`).join('')
+    || '<option value="">(no accounts)</option>';
+  $('wizBalance').value = '';
+  $('mapSetup').hidden = true;
+  $('mapSetup').innerHTML = '';
+  $('dzText').innerHTML = 'Drop a CSV or statement PDF here, or ' +
+    '<a href="#" onclick="pickFile();return false">choose a file</a>';
+  $('wizStatus').textContent = '';
+  $('wizGo').disabled = true;
+}
+
+function pickFile(){ $('wizFile').click(); }
+
+$('wizFile').addEventListener('change', () => {
+  const f = $('wizFile').files[0];
+  if (f) onWizFile(f);
+});
+function wireDrop(zone, input, onFiles){
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => {
+    e.preventDefault(); zone.classList.remove('over');
+    if (e.dataTransfer && e.dataTransfer.files.length) onFiles(e.dataTransfer.files);
+  });
+  if (input) input.addEventListener('change', () => {
+    if (input.files.length) onFiles(input.files);
+    input.value = '';
+  });
+}
+wireDrop($('dropzone'), null, fs => onWizFile(fs[0]));
+
+function onWizFile(file){
+  if (!WIZ) return;
+  WIZ_FILE = file;
+  const isPdf = /\.pdf$/i.test(file.name);
+  const acct = $('wizAccount').value;
+  $('dzText').textContent = `📄 ${file.name} (${Math.max(1, Math.round(file.size/1024))} KB)`;
+  $('wizStatus').textContent = '';
+  // a statement PDF replaces the access-mode steps with the statement steps
+  $('wizGuide').innerHTML = (isPdf && WIZ.statement_guide ? WIZ.statement_guide
+    : (WIZ.guide || [])).map(g => `<li>${esc(g)}</li>`).join('');
+  if (!acct) { $('wizStatus').textContent = 'pick an account first'; return; }
+  if (!isPdf && WIZ.mapping && WIZ.mapping[acct]) {
+    $('wizGo').disabled = false;
+    $('wizStatus').innerHTML = '<span class="ok">mapping on file — ready to import</span>';
+    return;
+  }
+  // first time for this account (or any PDF: a cheap ready-check that also
+  // shows the parsed figure): preview the shape
+  $('wizStatus').innerHTML = '<span class="wait">first import here — checking the file shape…</span>';
+  const fd = new FormData();
+  fd.append('env', ENV); fd.append('source', WIZ.id);
+  fd.append('account', acct); fd.append('file', file);
+  fetch('/import/preview', {method: 'POST', body: fd})
+    .then(r => r.json().then(j => ({ok: r.ok, j})))
+    .then(({ok, j}) => {
+      if (!ok) { $('wizStatus').innerHTML = `<span class="err">${esc(j.error || 'preview failed')}</span>`; return; }
+      WIZ_PREVIEW = j;
+      renderMapSetup(j);
+    })
+    .catch(e => { $('wizStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`; });
+}
+
+function renderMapSetup(p){
+  const box = $('mapSetup');
+  box.hidden = false;
+  const pv = p.preview || {};
+  if (pv.kind === 'investment') {
+    const ss = (pv.summaries || []).map(s =>
+      `<div class="txrow"><b>${esc(s.as_of)}</b>` +
+      `<span>${esc(pv.format)}${s.account_ref ? ` · ····${esc(s.account_ref)}` : ''}</span>` +
+      `<span class="amt">$${fmtMoney(s.total || 0)}</span></div>`).join('');
+    const notes = (pv.summaries || []).flatMap(s => s.warnings || [])
+      .map(w => `<div class="muted" style="font-size:.8rem">${esc(w)}</div>`).join('');
+    box.innerHTML = `<h3>Statement — ${esc(WIZ.name)}</h3>` +
+      `<p class="muted">The document states its own balance; nothing to confirm. ` +
+      `It will be stored verbatim with its hash and the figure recorded as a ` +
+      `statement balance.</p>` + ss + notes +
+      `<div class="row" style="margin-top:.6rem">` +
+      `<button class="act" onclick="armWiz('statement summary ready — press Import')">Use this statement</button></div>`;
+    return;
+  }
+  if (pv.kind === 'bank-table' && !pv.needs_layout) {
+    box.innerHTML = `<h3>Statement — ${esc(WIZ.name)}</h3>` +
+      `<p class="muted">Layout on file. Parsed: <b>${pv.transactions}</b> row(s), ` +
+      `period ${esc(pv.period_start || '?')} → ${esc(pv.period_end || '?')}, ` +
+      `ending balance ${pv.closing ? '$' + fmtMoney(pv.closing) : 'n/a'} ` +
+      `(${esc(pv.arithmetic)}).</p>` +
+      (pv.warnings || []).map(w => `<div class="muted" style="font-size:.8rem">${esc(w)}</div>`).join('') +
+      `<div class="row" style="margin-top:.6rem">` +
+      `<button class="act" onclick="armWiz('statement ready — press Import')">Use this statement</button></div>`;
+    return;
+  }
+  if (pv.kind === 'bank-table' && pv.needs_layout) {
+    renderLayoutSetup(pv);
+    return;
+  }
+  const sug = p.suggested || {};
+  const cols = sug.columns || {};
+  const roleOpts = role => (p.preview.headers || []).map(h =>
+    `<option value="${esc(h)}"${h === cols[role] ? ' selected' : ''}>${esc(h)}</option>`).join('');
+  let html = `<h3>Confirm the column mapping — ${esc(WIZ.name)}</h3>` +
+    `<p class="muted">This is the file's own vocabulary, saved once for this account. ` +
+    `Check each column; the first rows below are a sample of the file.</p>` +
+    `<table class="maptable"><tr><th>Field</th><th>Column in your file</th></tr>` +
+    `<tr><td>date</td><td><select id="mp_date">${roleOpts('date')}</select></td></tr>` +
+    (p.preview.type_values && p.preview.type_values.length
+      ? `<tr><td>type</td><td><select id="mp_type">${roleOpts('type')}</select></td></tr>`
+      : `<tr><td>type</td><td class="muted">file has no type column — every row is a regular transaction</td></tr>`) +
+    `<tr><td>description</td><td><select id="mp_description">${roleOpts('description')}</select></td></tr>` +
+    `<tr><td>amount</td><td><select id="mp_amount">${roleOpts('amount')}</select></td></tr></table>` +
+    `<div class="row" style="flex-wrap:wrap">` +
+    `<label class="muted">date format <input class="inp" id="mp_datefmt" value="${esc(sug.date_format || '%m/%d/%Y')}"></label>` +
+    `<label class="muted"><input type="radio" name="mp_sign" value="outflow_positive" checked> money OUT is positive</label>` +
+    `<label class="muted"><input type="radio" name="mp_sign" value="inflow_positive"> money IN is positive</label>` +
+    `</div>`;
+  if (p.preview.type_values && p.preview.type_values.length) {
+    const optFor = v => (p.type_choices || []).map(([t, st, label]) =>
+      `<option value="${t}|${st || ''}"${(v === 'cash') ? ' selected' : ''}>${esc(label)}</option>`).join('');
+    html += `<table class="maptable"><tr><th>Type value in your file</th><th>Means</th></tr>` +
+      p.preview.type_values.map(v =>
+        `<tr><td>${esc(v)}</td><td><select data-mp-type="${esc(v)}">${optFor(v)}</select></td></tr>`
+      ).join('') + `</table>`;
+  }
+  html += `<details><summary class="muted">Sample rows</summary><table class="maptable">` +
+    `<tr>${(p.preview.headers || []).map(h => `<th>${esc(h)}</th>`).join('')}</tr>` +
+    (p.preview.rows || []).map(r =>
+      `<tr>${(p.preview.headers || []).map(h => `<td>${esc(r[h] || '')}</td>`).join('')}</tr>`).join('') +
+    `</table></details>` +
+    `<div class="row" style="margin-top:.6rem">` +
+    `<button class="act" onclick="saveMapping()">Save mapping &amp; continue</button>` +
+    `<span class="status" id="mpStatus"></span></div>`;
+  box.innerHTML = html;
+}
+
+function armWiz(msg){
+  $('mapSetup').hidden = true;
+  $('wizGo').disabled = false;
+  $('wizStatus').innerHTML = `<span class="ok">${esc(msg)}</span>`;
+}
+
+// --- statement PDF: first-time bank-table layout -------------------------------
+
+function draftLayout(headerWords){
+  // a starting point from the header words the preview found: the user
+  // confirms or edits it, the server validates it
+  const find = re => (headerWords || []).find(w => re.test(w)) || '';
+  const cols = {};
+  const d = find(/\bdate\b/i); if (d) cols.date = d;
+  const ds = find(/description|details|memo|payee|name/i); if (ds) cols.description = ds;
+  const c = find(/credit/i); if (c) cols.credits = c;
+  const db = find(/debit/i); if (db) cols.debits = db;
+  const a = find(/amount/i); if (a) cols.amount = a;
+  const b = find(/balance/i); if (b) cols.balance = b;
+  const layout = {
+    format: 'bank-table',
+    columns: cols,
+    amount_style: (c && db) ? 'credit_debit' : 'signed',
+    amount_sign: 'outflow_positive',
+    running_balance: Boolean(b),
+    date_style: 'md',
+  };
+  return layout;
+}
+
+function renderLayoutSetup(pv){
+  const box = $('mapSetup');
+  const draft = draftLayout(pv.header_words);
+  box.innerHTML = `<h3>Statement — ${esc(WIZ.name)}</h3>` +
+    `<p class="muted">This statement's table needs a one-time layout (its column ` +
+    `vocabulary, saved for this account). A draft from the header is below — ` +
+    `check it against the sample, edit if needed.</p>` +
+    `<textarea id="lyJson" class="inp" rows="12" style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(draft, null, 2))}</textarea>` +
+    `<details style="margin-top:.5rem"><summary class="muted">Sample (first page text)</summary>` +
+    `<pre style="font-size:.75rem;white-space:pre-wrap">${esc(pv.first_page_text || '')}</pre></details>` +
+    `<div class="row" style="margin-top:.6rem">` +
+    `<button class="act" onclick="saveLayout()">Save layout &amp; continue</button>` +
+    `<span class="status" id="lyStatus"></span></div>`;
+}
+
+async function saveLayout(){
+  const acct = $('wizAccount').value;
+  let layout;
+  try { layout = JSON.parse($('lyJson').value); }
+  catch(e) { $('lyStatus').innerHTML = `<span class="err">not valid JSON: ${esc(e.message)}</span>`; return; }
+  $('lyStatus').innerHTML = '<span class="wait">saving…</span>';
+  try {
+    await api('/import/statement/layout', {
+      env: ENV, source: WIZ.id, account: acct, layout});
+    // re-check the file against the saved layout
+    $('lyStatus').innerHTML = '<span class="wait">re-checking the file…</span>';
+    const fd = new FormData();
+    fd.append('env', ENV); fd.append('source', WIZ.id);
+    fd.append('account', acct); fd.append('file', WIZ_FILE);
+    const r = await fetch('/import/preview', {method: 'POST', body: fd})
+      .then(x => x.json().then(j => ({ok: x.ok, j})));
+    if (!r.ok) throw new Error(r.j.error || 'layout check failed');
+    armWiz(`layout saved — ${r.j.preview.transactions} row(s) ready, press Import`);
+  } catch(e) {
+    $('lyStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+function collectMapping(){
+  const p = WIZ_PREVIEW;
+  const m = {
+    source: WIZ.id,
+    date_format: $('mp_datefmt').value.trim() || '%m/%d/%Y',
+    amount_sign: document.querySelector('input[name=mp_sign]:checked').value,
+    columns: {
+      date: $('mp_date').value,
+      description: $('mp_description').value,
+      amount: $('mp_amount').value,
+    },
+  };
+  if ($('mp_type')) {
+    m.columns.type = $('mp_type').value;
+    m.types = {};
+    document.querySelectorAll('select[data-mp-type]').forEach(sel => {
+      const [t, st] = sel.value.split('|');
+      m.types[sel.dataset.mpType] = st ? {type: t, subtype: st} : {type: t};
+    });
+  } else {
+    m.type_constant = {type: 'cash', subtype: null};
+  }
+  return m;
+}
+
+async function saveMapping(){
+  const m = collectMapping();
+  $('mpStatus').innerHTML = '<span class="wait">saving…</span>';
+  try {
+    const r = await api('/import/mapping', {
+      env: ENV, source: WIZ.id, account: $('wizAccount').value, mapping: m});
+    $('mpStatus').innerHTML = '<span class="ok">mapping saved</span>';
+    WIZ.mapping = {...(WIZ.mapping || {}), [$('wizAccount').value]: true};
+    setTimeout(() => { $('mapSetup').hidden = true;
+      $('wizGo').disabled = false;
+      $('wizStatus').innerHTML = '<span class="ok">ready — press Import</span>'; }, 400);
+  } catch(e) {
+    $('mpStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+async function doImport(){
+  if (!WIZ || !WIZ_FILE) return;
+  $('wizGo').disabled = true;
+  $('wizStatus').innerHTML = '<span class="wait">importing…</span>';
+  const fd = new FormData();
+  fd.append('env', ENV); fd.append('source', WIZ.id);
+  fd.append('account', $('wizAccount').value);
+  const bal = $('wizBalance').value.trim();
+  if (bal) fd.append('balance', bal);
+  fd.append('file', WIZ_FILE);
+  try {
+    const r = await fetch('/import', {method: 'POST', body: fd}).then(x =>
+      x.json().then(j => ({ok: x.ok, j})));
+    if (!r.ok) throw new Error(r.j.error || 'import failed');
+    const what = r.j.rows != null
+      ? `${r.j.rows} row(s) imported`
+      : `statement imported — ${r.j.transactions} row(s), ${r.j.balances} balance(s), ` +
+        `period end ${esc(r.j.period_end)}`;
+    const rc = r.j.recompute || {};
+    $('wizStatus').innerHTML =
+      `<span class="ok">✓ ${what}` +
+      (rc.rows != null ? ` · ${rc.rows} total rows` +
+        (rc.changed ? ' · ledger updated' : ' · no ledger change') : '') +
+      (rc.dedup_dropped ? ` · ${rc.dedup_dropped} duplicate(s) already had a live-feed copy` : '') +
+      `</span>`;
+    WIZ_FILE = null;
+    $('dzText').innerHTML = 'Drop a CSV or statement PDF here, or ' +
+      '<a href="#" onclick="pickFile();return false">choose a file</a>';
+    loadSources();
+  } catch(e) {
+    $('wizStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  } finally { $('wizGo').disabled = false; }
+}
+
+wireDrop($('fetchZone'), null, fs => doFetch(fs));
+$('fetchFiles').addEventListener('change', () => {
+  const f = $('fetchFiles');
+  if (f.files.length) doFetch(f.files);
+  f.value = '';
+});
+
+async function doFetch(files){
+  const sid = $('fetchSource').value;
+  if (!sid) { $('fetchStatus').innerHTML = '<span class="err">no fetch source configured</span>'; return; }
+  $('fetchStatus').innerHTML = '<span class="wait">ingesting…</span>';
+  const fd = new FormData();
+  fd.append('env', ENV); fd.append('source', sid);
+  fd.append('kind', $('fetchKind').value);
+  for (const f of files) fd.append('files', f, f.name);
+  try {
+    const r = await fetch('/fetch/artifact', {method: 'POST', body: fd})
+      .then(x => x.json().then(j => ({ok: x.ok, j})));
+    if (!r.ok) throw new Error(r.j.error || 'fetch ingest failed');
+    const notes = (r.j.skipped || []).slice(0, 3)
+      .map(s => `<div class="err" style="font-size:.8rem">${esc(s)}</div>`).join('');
+    $('fetchStatus').innerHTML =
+      `<span class="ok">✓ ${r.j.artifacts} artifact(s) · ${r.j.orders} order(s) · ` +
+      `${r.j.receipts} receipt(s)` +
+      (r.j.recompute && r.j.recompute.changed ? ' · ledger recomputed' : '') +
+      `</span>${notes}`;
+    loadDetails();
+  } catch(e) {
+    $('fetchStatus').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+}
+
+async function loadDetails(){
+  let d;
+  try { d = await api(`/orders?env=${ENV}`); } catch(e) { return; }
+  const box = $('detailsList');
+  const rows = [];
+  for (const o of d.orders || []) rows.push({
+    kind: 'order', date: o.date, id: o.order_id, total: o.total,
+    extra: `${(o.items || []).length} item(s)`, o});
+  for (const r of d.receipts || []) rows.push({
+    kind: 'receipt', date: r.date, id: r.receipt_id, total: r.total,
+    extra: `${r.store ? esc(r.store) + ' · ' : ''}${(r.items || []).length} item(s)`, r});
+  rows.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  if (!rows.length) { box.innerHTML = '<span class="muted">no fetch details yet — ' +
+    'import artifacts above and they will appear here.</span>'; return; }
+  box.innerHTML = rows.slice(0, 30).map(x => {
+    const items = (x.r.items || x.o.items || []).slice(0, 4)
+      .map(i => esc(i.name || i.title || i.upc || ''))
+      .filter(Boolean).join(', ');
+    return `<div class="txrow"><b>${fmtDate(x.date)}</b>` +
+      `<span>${x.kind} <code>${esc(x.id)}</code>` +
+      (items ? ` — ${items}${(x.r.items || x.o.items || []).length > 4 ? '…' : ''}` : '') +
+      `</span><span class="muted">${x.extra}</span>` +
+      `<span class="amt">$${fmtMoney(x.total || 0)}</span></div>`;
+  }).join('');
+}
 
 poll();
 loadDashboard();

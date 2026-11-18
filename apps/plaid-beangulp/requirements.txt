@@ -5,3 +5,9 @@
 # generated .bean) uses the repository-root .venv (beancount 3.x), not a
 # dependency of this app.
 PyYAML>=6.0,<7
+
+# Optional — statement PDF import only (the deep-history path,
+# beangulp_plaid/statements.py). The rest of the app, and the whole test
+# suite, run without it; the statement tests skip where it is absent.
+#   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pdfplumber
+# pdfplumber>=0.11

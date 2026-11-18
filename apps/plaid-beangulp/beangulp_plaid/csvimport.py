@@ -44,6 +44,29 @@ OPTIONAL_FIELDS = ("units", "price")
 
 _AMOUNT_SIGNS = ("outflow_positive", "inflow_positive", "per_type")
 
+#: The pipeline's type vocabulary, for the wizard's mapping UI. A
+#: depository CSV needs only "cash"; the rest matter for investment
+#: accounts. (type, subtype, label)
+TYPE_CHOICES = (
+    ("cash", None, "regular transaction (depository)"),
+    ("cash", "deposit", "deposit / inflow"),
+    ("cash", "withdrawal", "withdrawal / outflow"),
+    ("buy", "buy", "purchase of securities"),
+    ("sell", "sell", "sale of securities"),
+    ("dividend", "dividend", "dividend / reinvestment"),
+    ("contribution", "contribution", "contribution"),
+    ("distribution", "distribution", "distribution / withdrawal"),
+    ("sweep-in", "sweep-in", "sweep into money market"),
+    ("sweep-out", "sweep-out", "sweep out of money market"),
+    ("conversion", "conversion", "conversion between funds"),
+    ("interest", None, "interest"),
+    ("fee", None, "fee"),
+)
+
+#: Candidate date formats for the preview's inference (US orders first).
+_DATE_FORMATS = ("%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d",
+                 "%m-%d-%Y", "%m/%d/%Y %H:%M:%S")
+
 
 class CsvImportError(ValueError):
     """A mapping or CSV problem that must be fixed, not guessed over."""
@@ -57,8 +80,9 @@ def _row_hash(source: str, account: str, fields: dict) -> str:
     return f"csv-{digest[:16]}"
 
 
-def load_mapping(path: str | Path) -> dict:
-    """Load and validate a CSV mapping file.
+def validate_mapping(m: object) -> dict:
+    """Validate a mapping dict (the shared validator for files and the
+    wizard's save path).
 
     Schema:
         {
@@ -71,22 +95,39 @@ def load_mapping(path: str | Path) -> dict:
           "types": {"Contribution": {"type": "cash", "subtype": "contribution"},
                     "Purchase": {"type": "buy", "subtype": "buy", "sign": -1},
                     ...}                     # sign only used with per_type
+          "type_constant": {"type": "cash", "subtype": null}      # optional
         }
+
+    ``columns.type`` is optional when the CSV has no type column: then
+    ``type_constant`` supplies the type for every row (most bank CSVs are
+    date/description/amount only).
     """
-    m = json.loads(Path(path).read_text())
-    for key in ("source", "date_format", "amount_sign", "columns", "types"):
+    if not isinstance(m, dict):
+        raise CsvImportError("mapping must be an object")
+    for key in ("source", "date_format", "amount_sign", "columns"):
         if key not in m:
-            raise CsvImportError(f"mapping file missing {key!r}")
+            raise CsvImportError(f"mapping missing {key!r}")
     if m["amount_sign"] not in _AMOUNT_SIGNS:
         raise CsvImportError(
             f"amount_sign must be one of {_AMOUNT_SIGNS}, got {m['amount_sign']!r}")
     cols = m["columns"]
-    missing = [f for f in CANONICAL_FIELDS if f not in cols]
+    missing = [f for f in ("date", "description", "amount") if f not in cols]
     if missing:
         raise CsvImportError(f"mapping columns missing: {missing}")
-    if not m["types"]:
-        raise CsvImportError("mapping types table is empty")
+    if "type" not in cols:
+        tc = m.get("type_constant")
+        if not (isinstance(tc, dict) and tc.get("type")):
+            raise CsvImportError(
+                "mapping has no type column and no type_constant")
+    else:
+        if not m.get("types"):
+            raise CsvImportError("mapping types table is empty")
     return m
+
+
+def load_mapping(path: str | Path) -> dict:
+    """Load and validate a CSV mapping file."""
+    return validate_mapping(json.loads(Path(path).read_text()))
 
 
 def _parse_amount(value: object) -> Decimal:
@@ -115,6 +156,7 @@ def parse_rows(path: str | Path, mapping: dict) -> list[dict]:
     anything else malformed is a hard error with the row number.
     """
     cols = mapping["columns"]
+    type_constant = mapping.get("type_constant")
     out: list[dict] = []
     with open(path, newline="") as f:
         reader = csv.DictReader(f)
@@ -137,12 +179,16 @@ def parse_rows(path: str | Path, mapping: dict) -> list[dict]:
                     fields.pop(f, None)
             fields["amount"] = _parse_amount(fields["amount"])
             fields["date"] = _parse_date(fields["date"], mapping["date_format"])
-            t = mapping["types"].get(fields["type"])
-            if t is None:
-                raise CsvImportError(
-                    f"row {n}: unknown transaction type {fields['type']!r} "
-                    f"— add it to the mapping's types table "
-                    f"(found types: {sorted(mapping['types'])})")
+            if "type" in cols:
+                t = mapping["types"].get(fields["type"])
+                if t is None:
+                    raise CsvImportError(
+                        f"row {n}: unknown transaction type "
+                        f"{fields['type']!r} — add it to the mapping's "
+                        f"types table (found types: {sorted(mapping['types'])})")
+            else:
+                t = type_constant
+                fields.pop("type", None)
             fields["_type"] = t["type"]
             fields["_subtype"] = t.get("subtype")
             fields["_sign"] = t.get("sign", 1)
@@ -185,7 +231,7 @@ def canonical_records(fields_list: list[dict], mapping: dict,
     securities: dict[str, dict] = {}
     for fields in fields_list:
         amount = _normalize_amount(fields, mapping)
-        description = fields.get("description") or fields["type"]
+        description = fields.get("description") or fields.get("type") or ""
         base = {
             "date": fields["date"],
             "name": description,
@@ -215,6 +261,104 @@ def canonical_records(fields_list: list[dict], mapping: dict,
                 **base,
             }))
     return out, list(securities.values())
+
+
+_HEADER_HINTS = (
+    ("date", ("date", "posted", "transaction date", "post date")),
+    ("description", ("description", "memo", "payee", "name", "details",
+                     "transaction info", "narrative")),
+    ("amount", ("amount", "amt", "value")),
+    ("type", ("type", "status", "transaction type", "category")),
+)
+
+
+def _guess_column(header: list[str], role: str) -> str | None:
+    """The header cell that most plausibly holds a canonical role.
+
+    Exact (case-folded) matches first, then substring hints. A guess only —
+    the wizard shows it for confirmation, the user's edit wins.
+    """
+    for h in header:
+        if h.lower().strip() == role:
+            return h
+    hints = dict(_HEADER_HINTS)[role]
+    for hint in hints:
+        for h in header:
+            if hint in h.lower().strip():
+                return h
+    return None
+
+
+def _guess_date_format(samples: list[str]) -> str | None:
+    """The first candidate format that parses every sample date."""
+    samples = [s for s in samples if s.strip()][:10]
+    if not samples:
+        return None
+    for fmt in _DATE_FORMATS:
+        ok = True
+        for s in samples:
+            try:
+                datetime.strptime(s.strip(), fmt)
+            except ValueError:
+                ok = False
+                break
+        if ok:
+            return fmt
+    return None
+
+
+def preview_csv(data: bytes) -> dict:
+    """The wizard's first-time setup: the CSV's shape plus a suggested
+    mapping draft.
+
+    Returns {headers, rows (first 8), type_values, suggested} where
+    `suggested` is a mapping-shaped dict (columns + date_format + a types
+    table seeded with "cash" per distinct type value, or a type_constant
+    when the file has no type column). Nothing here is trusted: it is a
+    starting point the user confirms or edits before import.
+    """
+    text = data.decode("utf-8-sig", "replace")
+    import io
+    reader = csv.DictReader(io.StringIO(text))
+    header = reader.fieldnames or []
+    if not header:
+        raise CsvImportError("CSV has no header row")
+    rows = []
+    type_values: list[str] = []
+    date_samples: list[str] = []
+    date_col = _guess_column(header, "date")
+    type_col = _guess_column(header, "type")
+    for i, row in enumerate(reader):
+        if i >= 50:
+            break
+        rows.append({k: (v or "") for k, v in row.items() if k is not None})
+        if date_col and (row.get(date_col) or "").strip():
+            date_samples.append(row[date_col].strip())
+        if type_col and (row.get(type_col) or "").strip():
+            v = row[type_col].strip()
+            if v not in type_values:
+                type_values.append(v)
+    columns = {}
+    for role in ("date", "type", "description", "amount"):
+        col = _guess_column(header, role)
+        if col:
+            columns[role] = col
+    suggested = {
+        "source": "draft",  # replaced by the server with the source id
+        "date_format": _guess_date_format(date_samples) or "%m/%d/%Y",
+        "amount_sign": "outflow_positive",
+        "columns": columns,
+    }
+    if "type" in columns:
+        suggested["types"] = {v: {"type": "cash"} for v in type_values}
+    else:
+        suggested["type_constant"] = {"type": "cash", "subtype": None}
+    return {
+        "headers": header,
+        "rows": rows[:8],
+        "type_values": type_values[:30],
+        "suggested": suggested,
+    }
 
 
 def register_csv_item(env: str, item_id: str, institution: str,
