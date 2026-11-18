@@ -145,7 +145,7 @@ Software may contain logic specific to an institution's or payroll provider's *f
 
 Test fixtures are synthetic. They may imitate real formats but must not be derived from real documents by redaction, because redaction is error-prone.
 
-The public repository includes safeguards against accidental leakage: its `.gitignore` excludes `data/`, and a pre-commit check refuses commits that add files with data-like extensions outside `tests/fixtures/`, or content matching account-number or SSN patterns.
+The public repository includes safeguards against accidental leakage: its `.gitignore` excludes `data/`, and a pre-commit check refuses commits that add files with data-like extensions outside `tests/fixtures/`, or content matching account-number or SSN patterns. It also refuses content whose amounts collide with the household's real figures: the check reads the private raw log at run time — every non-round balance and every non-round absolute transaction amount in it — and rejects a committed file containing one of those numbers, naming only the file and the line, never the value. The set is computed, never stored, so the checker itself publishes nothing. Only money-shaped literals are compared: two decimal places, at least a dollar, and not a section reference or a version — whole-dollar values, sub-dollar rates, and §9.6 are generic, and a check that cries wolf gets bypassed. Where no private store is present the rule is vacuous, and it never needs the network. It is a backstop, not a substitute for the rule: an amount that has never appeared in a statement can still be personal, and Rule 1 forbids amounts regardless of whether this check can recognize one.
 
 ### 5.3 The private data repository
 

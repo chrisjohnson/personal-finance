@@ -20,7 +20,9 @@ TOP-LEVEL category (``Expenses:Shopping:Amazon`` buckets as
 ``Shopping`` now and keeps its full path in the row detail, so future
 sub-category sources — paystub withholdings, Amazon breakdowns — slot
 in without view changes) and, optionally, investment outflows
-(fund purchases + fees, bucketed per security).
+(fund purchases + fees, bucketed per security). It also returns the
+year-over-year overlay the monthly trend draws: the same calendar month
+one year earlier, present only where the data reaches back that far.
 
 Credit card status reads each mapped ``credit``-type account from the
 raw balance snapshots (current balance and the change against the
@@ -209,13 +211,26 @@ def _month_range(end_ym: str, n: int) -> list[str]:
 
 def spending_summary(rows: list[dict], months: int = 12,
                      include_investments: bool = False) -> dict:
-    """Categorized rows -> {months, categories} for the charts.
+    """Categorized rows -> {months, categories, prior_year} for the charts.
 
     Each category carries its total, a zero-filled monthly series over
     the window, and its complete transaction list (date, name, amount,
     account path, full category path). The window is data-driven: the
     ``months`` months ending at the newest row date, so the output is
     a pure function of the data.
+
+    ``prior_year`` is the year-over-year overlay for the monthly trend:
+    for a window month ``YYYY-MM`` it holds the expense total of the
+    SAME calendar month one year earlier, and only for those months —
+    ``{"2026-11": {"total": "1234.56"}}`` when Nov 2025 has rows, no key
+    at all when it does not. A month with no rows is a hole in the data,
+    not a $0 month (the same rule :func:`spend_pace` applies to its
+    year-over-year baseline), so the caller can draw a line through the
+    overlapping months and leave the rest absent rather than inventing a
+    cliff. Totals are counted over ALL rows with the same bucketing
+    filter the categories use — including months outside the window,
+    which is the whole point: the prior year is always older than the
+    window's oldest month.
     """
     # data-driven "now": the newest month among non-pending rows
     end_ym = None
@@ -229,7 +244,7 @@ def spending_summary(rows: list[dict], months: int = 12,
             end_ym = ym if end_ym is None else max(end_ym, ym)
             start_ym = ym if start_ym is None else min(start_ym, ym)
     if end_ym is None:
-        return {"months": [], "categories": []}
+        return {"months": [], "categories": [], "prior_year": {}}
     # "all" arrives as a large sentinel: the whole span the data covers —
     # never an unbounded window. Normal windows keep their requested
     # length and are zero-filled (a month with no rows is a real zero).
@@ -238,6 +253,9 @@ def spending_summary(rows: list[dict], months: int = 12,
     window = _month_range(end_ym, months)
 
     buckets: dict[str, dict] = {}
+    # every counted month, inside the window or not — the year-over-year
+    # overlay needs last year, which by definition sits outside it
+    month_totals: dict[str, Decimal] = {}
 
     def bucket(name: str) -> dict:
         b = buckets.get(name)
@@ -273,6 +291,7 @@ def spending_summary(rows: list[dict], months: int = 12,
             continue
         b = bucket(name)
         b["total"] += amt
+        month_totals[ym] = month_totals.get(ym, Decimal(0)) + amt
         if ym in b["series"]:
             b["series"][ym] += amt
         b["rows"].append({
@@ -294,7 +313,16 @@ def spending_summary(rows: list[dict], months: int = 12,
                            key=lambda r: (r["date"], r["name"]),
                            reverse=True),
         })
-    return {"months": window, "categories": categories}
+    # year-over-year overlay, in window order so the output is
+    # deterministic: a window month gets an entry only when the same
+    # calendar month last year actually has counted rows
+    prior_year: dict[str, dict] = {}
+    for ym in window:
+        src = f"{int(ym[:4]) - 1:04d}-{ym[5:7]}"
+        if src in month_totals:
+            prior_year[ym] = {"total": str(month_totals[src])}
+    return {"months": window, "categories": categories,
+            "prior_year": prior_year}
 
 
 def portfolio_allocation(rows: list[dict]) -> list[dict]:

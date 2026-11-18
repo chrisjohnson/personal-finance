@@ -167,7 +167,113 @@ class SpendingSummaryTests(unittest.TestCase):
 
     def test_empty(self):
         s = views.spending_summary([])
-        self.assertEqual(s, {"months": [], "categories": []})
+        self.assertEqual(s, {"months": [], "categories": [],
+                             "prior_year": {}})
+
+    # --- the year-over-year overlay -------------------------------------
+    #
+    # The overlay exists so the monthly trend can answer "is this
+    # November normal for me?" — and it can only do that honestly by
+    # omitting months whose prior year has no data. A hole in the record
+    # is not a $0 month (see the gap rule in spend_pace): zero-filling
+    # the missing year would draw a line down to nothing and call it
+    # history.
+
+    def _two_years_with_a_gap(self):
+        """Prior year Aug–Nov 2025, gap Dec 2025–Jun 2026, current Jul–Nov 2026.
+
+        Shaped like the real record: a short first tail of months, a hole
+        where nothing was synced, then dense recent data.
+        """
+        return [
+            row("2025-08-10", "10.00", "Expenses:Groceries"),
+            row("2025-09-05", "20.00", "Expenses:Auto"),
+            row("2025-09-20", "5.00", "Expenses:Groceries"),
+            row("2025-11-11", "1.00", "Expenses:Groceries"),
+            # not spending: never counted, in the window or out of it
+            row("2025-11-15", "-900.00", "Income:Salary", "income"),
+            row("2025-11-16", "40.00", None, "transfer"),
+            row("2025-11-17", "30.00", "Expenses:Auto", "pending",
+                pending=True),
+            # current year: Jul and Oct have rows, Dec–Jun has none
+            row("2026-07-01", "30.00", "Expenses:Groceries"),
+            row("2026-08-01", "40.00", "Expenses:Groceries"),
+            row("2026-09-01", "50.00", "Expenses:Auto"),
+            row("2026-10-01", "60.00", "Expenses:Auto"),
+            row("2026-11-01", "70.00", "Expenses:Groceries"),
+        ]
+
+    def test_prior_year_covers_only_the_overlapping_months(self):
+        s = views.spending_summary(self._two_years_with_a_gap(), months=12)
+        # window is Dec 2025 – Nov 2026; last year exists for Aug, Sep
+        # and Nov 2025 only, and each total is that month's expenses
+        self.assertEqual(s["prior_year"], {
+            "2026-08": {"total": "10.00"},
+            "2026-09": {"total": "25.00"},
+            "2026-11": {"total": "1.00"},
+        })
+        # window order, so the payload is byte-stable for a given input
+        self.assertEqual(list(s["prior_year"]),
+                         ["2026-08", "2026-09", "2026-11"])
+
+    def test_prior_year_omits_gap_months_rather_than_zero_filling(self):
+        s = views.spending_summary(self._two_years_with_a_gap(), months=12)
+        # Oct 2026 has spending but Oct 2025 has none: the bucket
+        # zero-fills its own series, the overlay says nothing at all
+        self.assertIn("2026-10", s["months"])
+        self.assertNotIn("2026-10", s["prior_year"])
+        self.assertEqual([c["series"]["2026-10"] for c in s["categories"]],
+                         ["0", "60.00"])
+        # and the months inside the hole have no prior year either
+        for ym in ("2025-12", "2026-01", "2026-06", "2026-07"):
+            self.assertNotIn(ym, s["prior_year"])
+
+    def test_prior_year_empty_when_history_is_shorter_than_a_year(self):
+        self.assertEqual(views.spending_summary(self._rows())["prior_year"],
+                         {})
+        s = views.spending_summary(self._two_years_with_a_gap(), months=3)
+        # window Sep–Nov 2026: Sep and Nov have prior-year data, Oct does not
+        self.assertEqual(s["prior_year"], {"2026-09": {"total": "25.00"},
+                                           "2026-11": {"total": "1.00"}})
+
+    def test_prior_year_pairs_the_same_calendar_month_across_the_year(self):
+        rows = [
+            row("2024-12-31", "7.00", "Expenses:Groceries"),
+            row("2025-01-05", "8.00", "Expenses:Groceries"),
+            row("2025-12-31", "9.00", "Expenses:Auto"),
+            row("2026-01-05", "11.00", "Expenses:Auto"),
+        ]
+        s = views.spending_summary(rows, months=3)
+        self.assertEqual(s["months"], ["2025-11", "2025-12", "2026-01"])
+        # Dec 2025 reaches back to Dec 2024, Jan 2026 to Jan 2025 — the
+        # year decrements, the month does not shift
+        self.assertEqual(s["prior_year"], {"2025-12": {"total": "7.00"},
+                                           "2026-01": {"total": "8.00"}})
+
+    def test_prior_year_follows_the_investment_toggle(self):
+        rows = [
+            {"date": "2025-10-15", "amount": "1000.00", "category": None,
+             "kind": "investment", "pending": False, "inv_kind": "purchase",
+             "security": "Target 2055"},
+            {"date": "2025-10-16", "amount": "-900.00", "category": None,
+             "kind": "investment", "pending": False, "inv_kind": "sale",
+             "security": "Target 2055"},
+            row("2025-10-20", "5.00", "Expenses:Groceries"),
+            row("2026-10-20", "7.00", "Expenses:Groceries"),
+        ]
+        off = views.spending_summary(rows, months=12)
+        self.assertEqual(off["prior_year"], {"2026-10": {"total": "5.00"}})
+        on = views.spending_summary(rows, months=12,
+                                    include_investments=True)
+        # purchases count as spending when the toggle is on, sales never do
+        self.assertEqual(on["prior_year"], {"2026-10": {"total": "1005.00"}})
+
+    def test_prior_year_is_pure_and_byte_stable(self):
+        rows = self._two_years_with_a_gap()
+        a = json.dumps(views.spending_summary(rows, months=12), sort_keys=True)
+        b = json.dumps(views.spending_summary(list(reversed(rows)),
+                                              months=12), sort_keys=True)
+        self.assertEqual(a, b)
 
 
 class PartialMonthTests(unittest.TestCase):

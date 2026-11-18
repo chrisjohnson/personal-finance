@@ -45,6 +45,20 @@ def sandbox(tmp_path: Path) -> Path:
     scripts = repo / "scripts"
     scripts.mkdir()
     shutil.copy(REAL_REPO / "scripts" / "leakcheck.py", scripts / "leakcheck.py")
+    # A fresh clone also has the app, and the guard's real-amount rule imports
+    # `beangulp_plaid.rawlog` to read the private store, so the sandbox needs
+    # that import to resolve. Only the modules the import chain touches are
+    # copied: the rest of the package is application code, and its own shapes
+    # (a `password=` pass-through in the CLI, a vendored JS bundle under web/)
+    # are already allowlisted in the real repository's leakcheck.allow. Putting
+    # them here would make every must-pass test fail on unrelated findings.
+    app_pkg = repo / "apps" / "plaid-beangulp" / "beangulp_plaid"
+    app_pkg.mkdir(parents=True)
+    for module in ("__init__.py", "config.py", "rawlog.py"):
+        shutil.copy(
+            REAL_REPO / "apps/plaid-beangulp/beangulp_plaid" / module,
+            app_pkg / module,
+        )
     return repo
 
 

@@ -96,9 +96,16 @@ Before any commit, confirm nothing above is present. Two automated guards exist:
 the `.gitignore` rule for `data/`, and `.githooks/pre-commit`, which runs
 `scripts/leakcheck.py` over staged content and refuses data-like filenames
 outside `tests/fixtures/` and `reference/`, plus content matching account-number,
-SSN, and credential shapes. A synthetic value that legitimately trips the check
-belongs in `leakcheck.allow` with a comment saying what it is — never behind a
-`--no-verify`.
+SSN, and credential shapes. It enforces the ban on **amounts** mechanically too:
+it reads the household's private raw log at run time and refuses any committed
+file containing a money-shaped decimal (two places, at least a dollar, not a
+section reference or a version) that equals a real balance or transaction
+amount. Whole-dollar values and sub-dollar rates are generic and stay allowed.
+The checker embeds no amounts, and its output names file and line only, never
+the value; where no private store is present the rule is vacuous, and it never
+needs the network. A synthetic value that
+legitimately trips the check belongs in `leakcheck.allow` with a comment saying
+what it is — never behind a `--no-verify`.
 
 ## Rule 2 — tier discipline
 

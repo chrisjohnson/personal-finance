@@ -346,9 +346,10 @@ PAGE = r"""<!doctype html>
       </div>
       <div class="card">
         <h3>Cash flow by month</h3>
-        <div id="dashCashflow" class="kv"></div>
+        <div id="dashCashflow" style="width:100%;height:230px"></div>
         <div class="muted" style="font-size:.75rem;margin-top:.5rem">
-          the selected month · a month with no transactions shows 0 · † partial month</div>
+          the 6 months up to the selected month
+          · a month with no transactions shows 0 · † partial month</div>
       </div>
     </div>
     <div class="card">
@@ -418,6 +419,7 @@ PAGE = r"""<!doctype html>
   <div class="card">
     <h3>Monthly trend</h3>
     <div class="sub">total + top 3 categories; the rest roll into “Other” <span id="trendPartial"></span></div>
+    <div class="sub" id="trendYoyNote" style="margin:.15rem 0 0"></div>
     <div id="spendLines" style="width:100%;height:380px"></div>
   </div>
 </section>
@@ -788,6 +790,9 @@ const PALETTE = ['#0f766e','#3b6ea5','#c98a2c','#b0564a','#7d6b9e',
                  '#7a8450','#6e6259'];
 // the roll-up cell is deliberately neutral gray (it is not a category)
 const OTHER_COLOR = '#b6bac2';
+// the prior-year line is muted on purpose: it is context, not the number
+// the eye should land on (that is the solid ink Total line)
+const YOY_COLOR = '#9aa1ad';
 const fmtDate = d => {
   const m = String(d || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return String(d || '');
@@ -1333,24 +1338,113 @@ function renderDashDonut(){
 }
 
 function renderDashCashflow(){
-  const sel = DASH_MONTH;
+  const box = $('dashCashflow');
+  // same dispose/re-init idiom as the donut: one live chart per container,
+  // disposed before the container is reused for the empty-state text
+  if (window.__dashCashflowChart) {
+    window.__dashCashflowChart.dispose(); window.__dashCashflowChart = null;
+  }
   if (!dashMonths().length){
-    $('dashCashflow').innerHTML = '<div class="muted">no categorized activity yet</div>';
+    // the box is a fixed 230px now, so the empty state centers inside it
+    // rather than sitting at the top of a tall card
+    box.innerHTML = '<div class="muted" style="height:100%;display:flex;' +
+      'align-items:center;justify-content:center">no categorized activity yet</div>';
     return;
   }
-  // a single-month frame: the card shows the month on screen, nothing else
-  const row = dashEntry(sel);
-  const inc = Number(row.income), exp = Number(row.expense_total);
-  const net = Number(row.net);
-  const top = Object.entries(row.expenses || {}).slice(0, 2)
-    .map(([k, v]) => `${esc(k)} $${fmtMoney(Number(v))}`).join(' · ');
-  $('dashCashflow').innerHTML =
-    `<div class="row" style="justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--line)">` +
-    `<div><b>${fmtYM(sel)}${dashIsPartial(sel) ? " †" : ""}</b><div class="muted" style="font-size:.8em">${top || 'no categorized spending'}</div></div>` +
-    `<div style="text-align:right">` +
-    `<span class="${inc < 1 ? 'muted' : 'ok'}">${inc >= 1 ? '+' : ''}$${fmtMoney(inc)}</span> ` +
-    `<span>−$${fmtMoney(exp)}</span>` +
-    `<div class="${Math.abs(net) < 1 ? 'muted' : 'ok'}" style="font-size:.8em">net ${net >= 0 ? '+' : '−'}$${fmtMoney(Math.abs(net))}</div></div></div>`;
+  // Panel round: this card was a single line of signed text and the most
+  // scannable real estate on the dashboard was spent on prose. It is now a
+  // grouped bar chart — income up, spending down, a thin net line over the
+  // pair — showing the 6 calendar months ending at the selected month, so
+  // the month navigation slides it the way it already slides the KPI row
+  // and the donut.
+  //
+  // The window is computed from DASH_MONTH, not from the newest data month:
+  // stepping back must move the six bars, not leave them frozen on "now".
+  // dashMonths() is the gap-filled range, so a month with no rows still
+  // gets a bar — an honest zero (muted label, no ink) rather than a hole in
+  // the axis the reader has to notice is missing.
+  const ms = dashMonths();
+  const at = ms.indexOf(DASH_MONTH);
+  const end = at < 0 ? ms.length : at + 1;
+  const win = ms.slice(Math.max(0, end - 6), end);
+  const rows = win.map(ym => {
+    const e = dashEntry(ym);
+    return { ym, e, inc: Number(e.income), exp: Number(e.expense_total),
+             net: Number(e.net) };
+  });
+  const empty = r => r.inc === 0 && r.exp === 0;
+  // axis ticks are round money, so thousands read as "$2k"; below a
+  // thousand the k rounding would flatten everything to "$0k"
+  const kfmt = v => {
+    const s = v < 0 ? '−' : '', a = Math.abs(v);
+    return a >= 1000 ? `${s}$${Math.round(a / 100) / 10}k` : `${s}$${Math.round(a)}`;
+  };
+  box.innerHTML = '';
+  const chart = echarts.init(box);
+  window.__dashCashflowChart = chart;
+  chart.setOption({
+    grid: { left: 48, right: 8, top: 10, bottom: 34 },
+    legend: {
+      bottom: 0, left: 'center', itemWidth: 10, itemHeight: 8, itemGap: 14,
+      textStyle: { fontSize: 9, color: '#69707d' },
+      data: ['Income', 'Spending', 'Net'],
+    },
+    // The tooltip carries the detail the removed text rows used to: exact
+    // Decimal amounts formatted from the payload strings (never from the
+    // float the bars are drawn with) plus the month's top-2 categories.
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: ps => {
+        const r = rows[ps && ps[0] ? ps[0].dataIndex : 0] || rows[0];
+        const cats = Object.entries(r.e.expenses || {}).slice(0, 2)
+          .map(([k, v]) => `${esc(k)} $${fmtMoney(v)}`).join(' · ');
+        const line = (label, v, color) =>
+          `<div style="display:flex;gap:.8rem;justify-content:space-between">` +
+          `<span style="color:${color}">${label}</span>` +
+          `<b style="font-variant-numeric:tabular-nums">${v}</b></div>`;
+        return `<div style="font-weight:650;margin-bottom:.2rem">` +
+               `${fmtYM(r.ym)}${dashIsPartial(r.ym) ? ' †' : ''}</div>` +
+          line('Income', (r.inc > 0 ? '+' : '') + '$' + fmtMoney(r.e.income), '#0f766e') +
+          line('Spending', (r.exp > 0 ? '−' : '') + '$' + fmtMoney(r.e.expense_total), '#b0564a') +
+          line('Net', (r.net > 0 ? '+' : r.net < 0 ? '−' : '') + '$' + fmtMoney(Math.abs(r.net)), '#3c4250') +
+          `<div style="color:#69707d;margin-top:.25rem;font-size:.85em">` +
+          `${cats || 'no categorized spending'}</div>`;
+      },
+    },
+    xAxis: {
+      type: 'category',
+      // per-label color: a month with nothing in it is grayed out on the
+      // axis, so the zero reads as "no data", not "no money"
+      data: rows.map(r => ({
+        value: fmtYM(r.ym) + (dashIsPartial(r.ym) ? ' †' : ''),
+        textStyle: { color: empty(r) ? '#aeb5c2' : '#69707d' },
+      })),
+      axisTick: { alignWithLabel: true, lineStyle: { color: '#d7dae0' } },
+      axisLine: { lineStyle: { color: '#d7dae0' } },
+      // the label interval is left on its automatic default: on a narrow
+      // card six "Sep 2026" labels do not fit side by side, and ECharts
+      // then thins them to every other month rather than overprinting them
+      axisLabel: { fontSize: 9, hideOverlap: true },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { fontSize: 9, color: '#69707d', formatter: kfmt },
+      splitLine: { lineStyle: { color: '#eceef1' } },
+    },
+    series: [
+      { name: 'Income', type: 'bar', data: rows.map(r => r.inc),
+        maxBarWidth: 24, barGap: '12%', barCategoryGap: '38%',
+        itemStyle: { color: '#0f766e', borderRadius: [3, 3, 0, 0] } },
+      { name: 'Spending', type: 'bar', data: rows.map(r => r.exp ? -r.exp : 0),
+        maxBarWidth: 24,
+        itemStyle: { color: '#b0564a', borderRadius: [0, 0, 3, 3] } },
+      { name: 'Net', type: 'line', data: rows.map(r => r.net),
+        z: 3, showSymbol: false, symbol: 'circle', symbolSize: 5,
+        lineStyle: { width: 1.5, type: 'dashed', color: '#3c4250' },
+        itemStyle: { color: '#3c4250' } },
+    ],
+  });
 }
 
 function renderDashStatus(d, bits){
@@ -2031,7 +2125,7 @@ async function loadSpending(){
     ? `${fmtYM(d.months[0])} – ${fmtYM(d.months[d.months.length - 1])} · ` +
       `$${fmtMoney(total)} spent` : '';
   renderSpendTreemap(d);
-  renderSpendLines(d);
+  renderSpendLines(d, Number(m));
 }
 
 function renderSpendTreemap(d){
@@ -2102,10 +2196,16 @@ function renderSpendTreemap(d){
     </span>`).join('');
 }
 
-function renderSpendLines(d){
+function renderSpendLines(d, frameMonths){
   const el = $('spendLines');
   if (!spendLinesChart) spendLinesChart = echarts.init(el);
   const rawMonths = d.months || [];
+  // the year-over-year overlay needs a window at least a year wide to
+  // mean anything; the 6M frame stays the clean recent-terms view
+  const showYoy = frameMonths === 12 || frameMonths === 0;
+  const py = d.prior_year || {};
+  const priorYm = ym => { const [y, m] = String(ym).split('-');
+    return `${+y - 1}-${m}`; };
   // the newest month is partial by construction (data ends mid-month) —
   // plot it with a † marker instead of letting every line fake a cliff
   const partialYm = rawMonths.length ? rawMonths[rawMonths.length - 1] : null;
@@ -2154,6 +2254,32 @@ function renderSpendLines(d){
     data: rawMonths.map(m =>
       cats.reduce((s, c) => s + Number((c.series || {})[m] || 0), 0)),
   });
+  // Year over year: the same calendar months one year earlier, muted and
+  // dashed so it reads as context beside the solid Total. A month whose
+  // prior year the record never covered is null, not 0 — connectNulls
+  // stays off, so the line holds only the months that can be compared
+  // and never draws a cliff into a hole in the data.
+  const yoyMonths = showYoy ? rawMonths.filter(m => py[m]) : [];
+  if (showYoy) {
+    series.push({
+      name: 'Total (prior year)',
+      type: 'line',
+      smooth: 0,
+      symbol: 'circle',
+      symbolSize: 4,
+      z: 9,
+      lineStyle: { width: 1.5, type: 'dashed', color: YOY_COLOR },
+      itemStyle: { color: YOY_COLOR },
+      data: rawMonths.map(m => (py[m] ? Number(py[m].total) : null)),
+    });
+  }
+  $('trendYoyNote').textContent = !showYoy ? '' : (yoyMonths.length
+    ? `· dashed gray is the same month one year earlier — the comparison ` +
+      `covers ${pl(yoyMonths.length, 'month')} of the ${rawMonths.length} ` +
+      `shown (${yoyMonths.map(m => fmtYM(priorYm(m))).join(', ')}), the ` +
+      `months where both years have data`
+    : '· no prior-year data in this window, so there is nothing to compare ' +
+      'year over year yet');
   // shade months before the data exists (history starts partway through)
   let dataStart = null;
   for (let i = 0; i < rawMonths.length; i++) {
@@ -2165,7 +2291,33 @@ function renderSpendLines(d){
     color: PALETTE,
     tooltip: {
       trigger: 'axis',
-      valueFormatter: v => '$' + fmtMoney(Number(v)),
+      // one row per series, except where a prior year exists: then the
+      // two totals read as a labelled pair (this month vs the same
+      // month last year) instead of two anonymous numbers
+      formatter: ps => {
+        const items = Array.isArray(ps) ? ps : [ps];
+        if (!items.length) return '';
+        const idx = items[0].dataIndex;
+        const ym = rawMonths[idx];
+        // gated on the frame like the series itself: in the 6M view there
+        // is no prior-year line to explain, so the tooltip says nothing
+        // about one
+        const pyRow = showYoy && ym ? py[ym] : null;
+        const lines = [`<b>${esc(months[idx] ?? '')}</b>`];
+        for (const p of items) {
+          if (p.seriesName === 'Total (prior year)') continue;
+          const val = '$' + fmtMoney(Number(p.value || 0));
+          if (p.seriesName === 'Total' && pyRow) {
+            lines.push(`${p.marker}${esc(fmtYM(ym))}: ${val}`);
+            lines.push(`<span style="color:${YOY_COLOR}">●</span>` +
+              `${esc(fmtYM(priorYm(ym)))}: ` +
+              `$${fmtMoney(Number(pyRow.total))} (prior year)`);
+            continue;
+          }
+          lines.push(`${p.marker}${esc(p.seriesName)}: ${val}`);
+        }
+        return lines.join('<br/>');
+      },
     },
     legend: {
       type: 'scroll',
@@ -2937,6 +3089,20 @@ async function loadDetails(){
       `<span class="amt">$${fmtMoney(x.total || 0)}</span></div>`;
   }).join('');
 }
+// deep link: /?tab=spending&range=12 pins the view, so a bookmark — or a
+// scripted screenshot — lands on the same thing every time. The range is
+// applied before the spending tab loads, and an unknown or missing value
+// changes nothing (the default dashboard + 6M view still wins).
+(() => {
+  const q = new URLSearchParams(location.search);
+  const r = q.get('range');
+  if (['6', '12', '0'].includes(r)) {
+    document.querySelectorAll('#spendRange button').forEach(b =>
+      b.classList.toggle('on', b.dataset.m === r));
+  }
+  const t = q.get('tab');
+  if (t && document.getElementById('tab-' + t)) showTab(t);
+})();
 
 poll();
 loadDashboard();

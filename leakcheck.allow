@@ -12,7 +12,9 @@
 #
 # An entry must match the scanner's matched text exactly. If a finding reports
 # a longer string than what is listed, the pattern is matching past the value
-# and the pattern should be tightened, not the entry padded.
+# and the pattern should be tightened, not the entry padded. The one exception
+# is `real-amount`, where the amount rather than its spelling is the thing being
+# declared fake: an entry there covers the signed forms of the number too.
 
 # --- invented account numbers, used in tests/test_leakcheck.py ---------------
 123456789012
@@ -76,3 +78,40 @@ sk-proj-syntheticnotarealkey0123456789
 # is a tuple unpack of the (client_id, secret) pair loaded from the env file.
 password=args.password
 secret = config.credentials
+
+# --- invented fixture amounts that coincide with real transaction amounts ------
+# The `real-amount` rule compares money-shaped decimals against the household's
+# private raw log. These seven are fixtures invented long before that rule
+# existed — a fee here, a dividend there — and each one happens to equal a real
+# small transaction amount, so the guard cannot tell them apart from a leak.
+# Declared here rather than rewritten so the coincidence is on the record; a
+# reviewer can see what each one is and where it appears.
+#
+# Deliberately NOT listed: the two amounts in comments in
+# src/personal_finance/pdfstat.py (a parsed-statement difference and a label
+# example). Those describe real documents, so they are not obviously synthetic,
+# and only the household can say whether they are its own figures.
+#
+# A fixture amount: tests/test_rawlog.py, apps/plaid-beangulp/tests/test_rawlog.py
+2.50
+# A fixture fee: tests/test_csvextract.py
+5.25
+# A fixture amount: tests/test_generate.py
+7.25
+# A fixture amount: tests/test_extract_cli.py, tests/test_extraction.py,
+# tests/test_pdfstat.py
+10.50
+# A fixture amount: tests/test_csvextract.py, tests/test_extraction.py,
+# apps/plaid-beangulp/tests/test_plaid_investments.py
+12.34
+# A fixture amount: tests/test_extraction.py
+12.35
+# A fixture dividend: apps/plaid-beangulp/tests/test_csvimport.py,
+# test_truthifi_mcp.py, test_views.py
+12.50
+
+# --- a minified library constant, not data ------------------------------------
+# Number.MAX_SAFE_INTEGER, as it appears in the minified ECharts bundle
+# (apps/plaid-beangulp/beangulp_plaid/web/static/echarts.min.js). A universal
+# JavaScript constant; the 16-digit run trips the account-number shape.
+9007199254740991

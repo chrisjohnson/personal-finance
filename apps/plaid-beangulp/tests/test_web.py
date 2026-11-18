@@ -82,6 +82,24 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertEqual(body, b"")
 
+    def test_index_has_the_year_over_year_trend_markers(self):
+        """The YoY overlay ships in the served page, not just in ui.PAGE.
+
+        The series name is what the legend and the tooltip key on, and
+        the note element is where the coverage sentence lands; the
+        deep-link hook is what makes a screenshot of one exact frame
+        reproducible.
+        """
+        import beangulp_plaid.web.ui as ui
+        self.assertIn("'Total (prior year)'", ui.PAGE)
+        self.assertIn('id="trendYoyNote"', ui.PAGE)
+        self.assertIn("URLSearchParams", ui.PAGE)
+        status, headers, body = self._request("GET", "/?tab=spending&range=12")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "text/html; charset=utf-8")
+        self.assertIn(b"Total (prior year)", body)
+        self.assertIn(b"trendYoyNote", body)
+
 
 class TransferEndpointsTests(unittest.TestCase):
     """/transfers/* contract tests against an ISOLATED data store.
