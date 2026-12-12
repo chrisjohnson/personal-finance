@@ -17,10 +17,10 @@ credentials shown on the page.
 
 Run:  python3 -m beangulp_plaid serve [--port 8899] [--bind 0.0.0.0]
 
-Security note: this is a single-user home-network tool. It binds where told
-(the user's standing choice is 0.0.0.0, reached via an SSH tunnel) and has no
-authentication of its own; nothing sensitive is shown in the UI beyond what
-the owner already sees in their own bank accounts.
+Security note: this is a single-user tool. It binds where told. By default it has
+no authentication of its own (the standing home-network setup). Set
+BEANGULP_AUTH_USER / BEANGULP_AUTH_PASSWORD to require a login (see web/auth.py):
+a login page + session cookie for browsers, HTTP Basic for scripts.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from .. import (config, csvimport, engine, fetchers, multipart, pipeline,
                    plaid, rawlog, recipes, sources, state, statements,
                    truthifi_mcp, views)
 from ..plaid import PlaidError
+from . import auth as authmod
 from .ui import PAGE
 
 CLIENT_USER_ID = "home-user-1"  # opaque Plaid log-search key, not PII
@@ -50,6 +51,8 @@ DEFAULT_PRODUCTS = ["transactions"]
 
 _lock = threading.Lock()
 SESSIONS: dict[str, dict] = {}  # env -> session
+
+AUTH: authmod.Auth | None = None  # set by serve() from the environment; None = no login
 
 
 def _session(env: str) -> dict:
@@ -228,6 +231,78 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    # -- optional login (web/auth.py) ----------------------------------------------
+
+    def _secure_request(self) -> bool:
+        return (self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                or os.environ.get("BEANGULP_COOKIE_SECURE") == "1")
+
+    def _redirect(self, location: str, cookie: str | None = None, code: int = 302) -> None:
+        self.send_response(code)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+
+    def _auth_gate(self, method: str, path: str) -> bool:
+        """True = carry on with the request. False = the response (login page, redirect, 401, ...) was already sent."""
+        a = AUTH
+        if a is None or path == "/healthz":
+            return True
+        if path == "/login":
+            if method == "POST":
+                self._login_post()
+            else:
+                nxt = authmod.safe_next(dict(parse.parse_qsl(parse.urlparse(self.path).query)).get("next", "/"))
+                self._send(200, authmod.login_page(nxt).encode(), "text/html; charset=utf-8")
+            return False
+        if path == "/logout":
+            self._redirect("/login", a.cookie_header("", self._secure_request(), clear=True))
+            return False
+        basic = a.check_basic(self.headers.get("Authorization", ""))
+        cookie_ok = a.session_from_cookie_header(self.headers.get("Cookie", ""))
+        if not (basic or cookie_ok):
+            wants_html = method in ("GET", "HEAD") and "text/html" in self.headers.get("Accept", "")
+            if wants_html:
+                target = parse.quote(self.path, safe="/?=&")
+                self._redirect("/login?next=" + target)
+            else:
+                self._json({"error": "login required"}, 401)
+            return False
+        # cookie-authenticated writes must come from this site (CSRF); Basic credentials are not ambient, so they skip this
+        if method == "POST" and not basic and not authmod.origin_ok(self.headers):
+            self._json({"error": "cross-site request refused"}, 403)
+            return False
+        return True
+
+    def _login_post(self) -> None:
+        a = AUTH
+        length = int(self.headers.get("Content-Length") or 0)
+        form = dict(parse.parse_qsl(self.rfile.read(min(length, 8192)).decode(errors="replace")))
+        nxt = authmod.safe_next(form.get("next", "/"))
+        if not authmod.origin_ok(self.headers):
+            self._json({"error": "cross-site request refused"}, 403)
+            return
+        wait = a.locked_for()
+        if wait:
+            self.send_response(429)
+            self.send_header("Retry-After", str(wait))
+            body = authmod.login_page(nxt, f"Too many failed attempts. Try again in {wait} s.").encode()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if a.check_credentials(form.get("user", ""), form.get("password", "")):
+            a.record_success()
+            self._redirect(nxt, a.cookie_header(a.new_session(), self._secure_request()), code=303)
+            return
+        a.record_failure()
+        time.sleep(authmod.FAIL_DELAY)
+        self._send(401, authmod.login_page(nxt, "Wrong user or password.").encode(), "text/html; charset=utf-8")
+
     def log_message(self, fmt, *args):
         log(f"http {self.address_string()} {fmt % args}")
 
@@ -261,6 +336,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = parse.urlparse(self.path)
         path = url.path
+        if not self._auth_gate("GET", path):
+            return
         qs = dict(parse.parse_qsl(url.query))
         env = qs.get("env") or "sandbox"
         try:
@@ -725,6 +802,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = parse.urlparse(self.path).path
+        if not self._auth_gate("POST", path):
+            return
         try:
             if path in ("/import/preview", "/import", "/fetch/artifact"):
                 self._multipart_post(path)
@@ -1019,8 +1098,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port: int, bind: str) -> None:
+    global AUTH
+    AUTH = authmod.from_env()  # raises (and the server does not start) if a user is set without a password
     httpd = ThreadingHTTPServer((bind, port), Handler)
-    log(f"listening on {bind}:{port} (environments: sandbox, production)")
+    log(f"listening on {bind}:{port} (environments: sandbox, production; login: "
+        f"{'required, user ' + AUTH.user if AUTH else 'off'})")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
