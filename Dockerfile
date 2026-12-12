@@ -13,6 +13,12 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     BEANGULP_DATA_DIR=/data
 
+# age: the deployment's nightly backup job encrypts the data directory with it (to a public recipient key, so the job itself
+# cannot read old backups). tar is already in the base image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends age \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app/apps/plaid-beangulp
 
 COPY apps/plaid-beangulp/requirements.txt ./requirements.txt
