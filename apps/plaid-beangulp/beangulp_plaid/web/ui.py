@@ -899,6 +899,10 @@ async function api(path, body){
     headers: {'Content-Type':'application/json'},
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (r.status === 401) {  // login enabled and the session ended: back to the login page
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+    throw new Error('login required');
+  }
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.status);
   return j;

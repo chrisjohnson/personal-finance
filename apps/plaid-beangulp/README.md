@@ -159,6 +159,29 @@ Why Hosted Link: a home box behind NAT has no public HTTPS hostname, so
 Plaid hosts the login page itself. No redirect to register, no JS SDK to
 bundle, and the bank credentials never touch this app.
 
+### Login (optional)
+
+By default the web app has no login (the standing home-network setup). Set these environment variables to require one,
+for an instance that is reachable by more than yourself (`web/auth.py` has the details):
+
+```
+BEANGULP_AUTH_USER=<the one user name for this instance>
+BEANGULP_AUTH_PASSWORD=<its password>          # required when the user is set; the server refuses to start without it
+BEANGULP_SESSION_SECRET=<optional signing key>  # default: derived from the password (changing it signs everyone out)
+BEANGULP_SESSION_HOURS=12
+```
+
+Browsers get a login page and a signed, HttpOnly, `SameSite=Lax` cookie; scripts and agents can send the same credentials as
+HTTP Basic. `/healthz` stays open. Failed attempts are slowed down and, after five in a row, refused for a minute. Cookie-
+authenticated writes from another site are refused. Behind HTTPS (`X-Forwarded-Proto: https`) the cookie is also `Secure`.
+
+### Running in a container
+
+The repository-root `Dockerfile` builds the app with **code only**. The household's data lives on a volume mounted at `/data`
+(`BEANGULP_DATA_DIR`: `config/`, `state/`, `out/` and an optional `.env` under it), and credentials come from the environment.
+Runs as uid 1000 with a read-only root filesystem (give it a writable `/tmp`). CI publishes `ghcr.io/<repo>` on push to main.
+`TRUTHIFI_REDIRECT_URI` must be this instance's public URL + `/truthifi/callback`.
+
 ## The rules engine
 
 Rules are regexes tested case-insensitively against the full transaction
