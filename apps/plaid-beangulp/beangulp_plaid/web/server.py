@@ -39,7 +39,7 @@ from urllib import parse
 
 from decimal import Decimal, InvalidOperation
 
-from .. import (config, csvimport, engine, fetchers, multipart, pipeline,
+from .. import (config, csvimport, engine, fetchers, lock, multipart, pipeline,
                    plaid, rawlog, recipes, sources, state, statements,
                    truthifi_mcp, views)
 from ..plaid import PlaidError
@@ -126,9 +126,12 @@ def advance_session(env: str) -> None:
     log(f"[{env}] {len(tokens)} public_token(s) received; exchanging")
     item_ids = []
     try:
-        for pt in tokens:
-            payload = plaid.exchange_public_token(env, pt)
-            item_ids.append(engine.connect(env, payload))
+        with lock.data_lock():
+            for pt in tokens:
+                payload = plaid.exchange_public_token(env, pt)
+                item_ids.append(engine.connect(env, payload))
+    except lock.Busy:
+        return  # a write is running: the page polls /status again and retries the exchange
     except PlaidError as e:
         with _lock:
             s.update(state="error",
@@ -804,6 +807,15 @@ class Handler(BaseHTTPRequestHandler):
         path = parse.urlparse(self.path).path
         if not self._auth_gate("POST", path):
             return
+        try:
+            # Every POST can write (state, raw log, config): one writer at a time, across
+            # processes too (a cron `fetch` holds the same lock). Never wait: say so.
+            with lock.data_lock():
+                self._handle_post(path)
+        except lock.Busy as e:
+            self._json({"error": f"busy: {e}"}, 409)
+
+    def _handle_post(self, path: str) -> None:
         try:
             if path in ("/import/preview", "/import", "/fetch/artifact"):
                 self._multipart_post(path)

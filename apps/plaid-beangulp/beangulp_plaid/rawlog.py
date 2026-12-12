@@ -93,7 +93,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config
+from . import atomic, config
 
 
 def _raw_root(env: str) -> Path:
@@ -131,10 +131,6 @@ def append_batch(env: str, item_id: str, payload: dict, *,
     """
     base_ts = _now()
     path = batch_path(env, item_id, base_ts)
-    n = 1
-    while path.exists():
-        n += 1
-        path = _raw_root(env) / item_id / f"sync-{base_ts}-{n}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -153,7 +149,11 @@ def append_batch(env: str, item_id: str, payload: dict, *,
         "receipts": list(receipts or []),
         "statement_snapshots": list(statement_snapshots or []),
     }
-    path.write_text(json.dumps(record, sort_keys=True) + "\n")
+    text = json.dumps(record, sort_keys=True) + "\n"
+    n = 1
+    while not atomic.create_text(path, text):  # never overwrites; a taken name gets the next suffix
+        n += 1
+        path = _raw_root(env) / item_id / f"sync-{base_ts}-{n}.jsonl"
     return path
 
 

@@ -11,7 +11,8 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    BEANGULP_DATA_DIR=/data
+    BEANGULP_DATA_DIR=/data \
+    BEANGULP_ALLOWED_ENVS=sandbox
 
 # age: the deployment's nightly backup job encrypts the data directory with it (to a public recipient key, so the job itself
 # cannot read old backups). tar is already in the base image.
