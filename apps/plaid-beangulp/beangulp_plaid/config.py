@@ -5,7 +5,8 @@ Public repository vs. private data
 This package is public code. Everything that identifies *this household's*
 money is private and lives in gitignored files next to the app:
 
-    .env                 PLAID_CLIENT_ID / PLAID_*_SECRET  (credentials)
+    .env                 PLAID_CLIENT_ID / PLAID_*_SECRET  (credentials; the same names
+                         in the process environment win over the file)
     config/accounts.json plaid account id -> beancount path (relationship-revealing)
     config/rules.json    payee -> account recipes (payee names)
     state/               access tokens, item ids, cursors      (0600)
@@ -25,10 +26,17 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent  # apps/plaid-beangulp/
 
-ENV_FILE = APP_DIR / ".env"
-CONFIG_DIR = APP_DIR / "config"
-STATE_DIR = APP_DIR / "state"
-OUT_DIR = APP_DIR / "out"
+# Where the household's private files live. By default next to the app (the standing
+# setup: a checkout on one machine). Set BEANGULP_DATA_DIR to put ``config/``, ``state/``,
+# ``out/`` and the optional ``.env`` under another directory instead: that is how the
+# container image runs (code in the image, data on a mounted volume), and how a test or a
+# second instance points at its own data without touching the real one.
+DATA_DIR = Path(os.environ["BEANGULP_DATA_DIR"]).resolve() if os.environ.get("BEANGULP_DATA_DIR") else APP_DIR
+
+ENV_FILE = DATA_DIR / ".env"
+CONFIG_DIR = DATA_DIR / "config"
+STATE_DIR = DATA_DIR / "state"
+OUT_DIR = DATA_DIR / "out"
 ACCOUNTS_MAP_FILE = CONFIG_DIR / "accounts.json"
 RULES_FILE = CONFIG_DIR / "rules.json"
 PAIRS_FILE = CONFIG_DIR / "pairs.json"

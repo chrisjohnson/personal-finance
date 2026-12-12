@@ -1,0 +1,12 @@
+# Code only: never let data, secrets or build junk into the image.
+data/
+**/.env
+**/config/accounts.json
+**/config/rules.json
+**/config/sources.json
+**/state/
+**/out/
+**/__pycache__/
+.git/
+.venv/
+.notes/
