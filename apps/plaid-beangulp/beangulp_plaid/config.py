@@ -85,10 +85,32 @@ def load_env_file() -> dict[str, str]:
     return values
 
 
+def allowed_envs() -> set[str]:
+    """Plaid environments this instance may talk to: BEANGULP_ALLOWED_ENVS (comma-separated),
+    default all. The container image defaults it to ``sandbox``, so a copy of the production
+    data in a dev instance cannot reach the real accounts unless the deployment says so."""
+    raw = os.environ.get("BEANGULP_ALLOWED_ENVS", "").strip()
+    if not raw:
+        return set(BASE_URLS)
+    names = {n.strip() for n in raw.split(",") if n.strip()}
+    unknown = names - set(BASE_URLS)
+    if unknown:
+        raise SystemExit(f"BEANGULP_ALLOWED_ENVS names unknown environment(s) {sorted(unknown)} "
+                         f"(want some of {sorted(BASE_URLS)})")
+    return names
+
+
+def require_env_allowed(env: str) -> None:
+    if env in BASE_URLS and env not in allowed_envs():
+        raise SystemExit(f"the {env!r} Plaid environment is not enabled on this instance "
+                         f"(BEANGULP_ALLOWED_ENVS={sorted(allowed_envs())})")
+
+
 def credentials(env: str) -> tuple[str, str]:
     """(client_id, secret) for env. Process environment wins over .env."""
     if env not in BASE_URLS:
         raise ValueError(f"unknown environment {env!r} (want one of {sorted(BASE_URLS)})")
+    require_env_allowed(env)
     env_values = load_env_file()
 
     def pick(key: str) -> str:

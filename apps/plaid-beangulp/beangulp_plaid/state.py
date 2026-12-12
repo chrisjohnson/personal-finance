@@ -31,7 +31,7 @@ import os
 import stat
 from pathlib import Path
 
-from . import config
+from . import atomic, config
 
 
 def state_path(env: str) -> Path:
@@ -87,8 +87,8 @@ def load_state(env: str) -> dict:
 def save_state(env: str, state: dict) -> None:
     config.STATE_DIR.mkdir(parents=True, exist_ok=True)
     path = state_path(env)
-    path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # 0600
+    atomic.write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n",
+                      stat.S_IRUSR | stat.S_IWUSR)  # 0600
 
 
 def items(st: dict) -> dict[str, dict]:

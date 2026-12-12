@@ -182,6 +182,23 @@ The repository-root `Dockerfile` builds the app with **code only**. The househol
 Runs as uid 1000 with a read-only root filesystem (give it a writable `/tmp`). CI publishes `ghcr.io/<repo>` on push to main.
 `TRUTHIFI_REDIRECT_URI` must be this instance's public URL + `/truthifi/callback`.
 
+### Several instances, several writers
+
+Plaid's cursor is only a bookmark in `state/`; Plaid does not notice two fetchers. The app therefore protects itself:
+
+- **One writer at a time.** Anything that writes (every CLI command except `status`, and every POST in the web app) holds an exclusive
+  `flock` on `state/.lock` while it runs. A second writer does **not** wait: the CLI exits **3** ("busy"), the web app answers **409**.
+  The kernel releases the lock if the process dies. It is a local-filesystem lock: two *machines* sharing one NFS directory are not protected.
+- **Crash-safe writes.** `state/<env>.json` is replaced atomically (temp file, fsync, rename) and raw-log batches are created atomically
+  and never overwritten, so a crash cannot leave a half-written file.
+- **Which Plaid environments an instance may use**: `BEANGULP_ALLOWED_ENVS` (comma-separated, from `sandbox`, `production`). Unset in a
+  source checkout means both; **the container image defaults to `sandbox`**, so a dev instance holding a copy of the real data, access tokens
+  included, cannot call the real accounts. The production deployment sets `BEANGULP_ALLOWED_ENVS=production` explicitly (and so must its fetch job).
+  The guard sits in front of every credential read, so it covers `fetch`, the web app, and `link`. It does not cover the Truthifi connection.
+
+Two instances with *separate* copies of the data are each consistent: each advances its own cursor and keeps its own raw log (the log is
+replayed by transaction id, so the same change fetched twice is harmless), but the logs differ.
+
 ## The rules engine
 
 Rules are regexes tested case-insensitively against the full transaction
@@ -276,9 +293,11 @@ Example cron (every day at 06:30):
 30 6 * * * cd /path/to/repo/apps/plaid-beangulp && /usr/bin/python3 -m beangulp_plaid --env production fetch >> out/cron.log 2>&1
 ```
 
+Exit codes: 0 ok, 1 error (Plaid or configuration), **3 busy** (another run or the web app holds the data lock; the next run catches up).
+
 ## Tests
 
-`python3 -m unittest discover -s tests` — 373 tests, all passing. The
+`python3 -m unittest discover -s tests` — 433 tests, all passing. The
 pipeline tests run against temporary `OUT`/`STATE`/`CONFIG` directories (a
 test must never touch a real data store) and cover: replay semantics
 (append/modify/remove, determinism, torn-write safety), recompute

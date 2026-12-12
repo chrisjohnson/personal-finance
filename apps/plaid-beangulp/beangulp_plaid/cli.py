@@ -20,7 +20,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import config, engine, plaid, state
+from . import config, engine, lock, plaid, state
 from .plaid import PlaidError
 
 
@@ -474,7 +474,14 @@ def main(argv: list[str] | None = None) -> None:
 
     args = p.parse_args(argv)
     try:
-        args.func(args)
+        if args.func in (cmd_status, cmd_serve):
+            args.func(args)  # read-only / long-running: serve locks per request instead
+        else:
+            with lock.data_lock():
+                args.func(args)
+    except lock.Busy as e:
+        print(f"busy: {e}", file=sys.stderr)
+        sys.exit(3)
     except PlaidError as e:
         print(f"plaid error: {e}", file=sys.stderr)
         sys.exit(1)
