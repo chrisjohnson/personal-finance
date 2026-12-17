@@ -31,11 +31,13 @@ from . import config
 MCP_BASE = os.environ.get("TRUTHIFI_BASE_URL", "https://api.truthifi.com")
 MCP_URL = MCP_BASE + "/mcp"
 CLIENT_NAME = "beangulp-plaid"
-# The web flow's redirect lands on this app's public URL (served through
-# Caddy); the browser stays in the user's hands the whole time.
+# The web flow's redirect lands on this app's public URL; the browser stays in
+# the user's hands the whole time. Set TRUTHIFI_REDIRECT_URI to the instance's
+# own URL + /truthifi/callback (a deployment always does); the default is the
+# local development server.
 PUBLIC_REDIRECT_URI = os.environ.get(
     "TRUTHIFI_REDIRECT_URI",
-    "https://personal-finance.local-ai-machine.johnsonlab.dev/truthifi/callback")
+    "http://localhost:8899/truthifi/callback")
 
 
 class TruthifiError(RuntimeError):
